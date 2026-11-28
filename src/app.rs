@@ -238,7 +238,9 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
             match res {
                 Ok(()) => {
                     if first {
-                        *first_sub.lock().unwrap() = Some(started.elapsed());
+                        let d = started.elapsed();
+                        *first_sub.lock().unwrap() = Some(d);
+                        eprintln!("{}: {:.1} sn", messages::INFO_FIRST_SUB, d.as_secs_f64());
                     }
                     ControlFlow::Continue(())
                 }

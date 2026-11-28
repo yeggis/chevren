@@ -104,9 +104,6 @@ async fn main() -> ExitCode {
             };
             match run(&input, opts, &Deps::real()).await {
                 Ok(report) => {
-                    if let Some(d) = report.first_sub_after {
-                        eprintln!("{}: {:.1} sn", messages::INFO_FIRST_SUB, d.as_secs_f64());
-                    }
                     if report.untranslated > 0 {
                         eprintln!("{}: {}", messages::INFO_UNTRANSLATED, report.untranslated);
                     }
