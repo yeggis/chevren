@@ -66,7 +66,11 @@ pub fn parse_vtt(s: &str, origin: Origin) -> Result<Vec<Cue>, SubtitleError> {
         return Err(malformed(1, "missing WEBVTT header"));
     }
     let mut cues = Vec::new();
+    // The header block (WEBVTT plus optional metadata) runs to the first blank line.
     let mut i = 1;
+    while i < lines.len() && !lines[i].is_empty() {
+        i += 1;
+    }
     while i < lines.len() {
         if lines[i].is_empty() {
             i += 1;
@@ -77,13 +81,15 @@ pub fn parse_vtt(s: &str, origin: Origin) -> Result<Vec<Cue>, SubtitleError> {
             i += 1;
         }
         let block = &lines[start..i];
-        let Some(t) = block.iter().position(|l| l.contains("-->")) else {
-            // NOTE / STYLE / REGION blocks, or a stray identifier: not a cue.
-            continue;
-        };
-        if t > 1 || block[0].starts_with("NOTE") {
+        let kw = block[0].split_whitespace().next().unwrap_or("");
+        if matches!(kw, "NOTE" | "STYLE" | "REGION") && !block[0].starts_with(' ') {
             continue;
         }
+        let t = match block.iter().position(|l| l.contains("-->")) {
+            Some(t) if t <= 1 => t,
+            Some(_) => return Err(malformed(start + 1, "cue timing line too far into block")),
+            None => return Err(malformed(start + 1, "block without timing line")),
+        };
         let (start_ms, end_ms) = parse_timing(block[t], start + t + 1)?;
         let text = block[t + 1..]
             .iter()
@@ -109,19 +115,19 @@ pub fn clean_auto(cues: Vec<Cue>) -> Vec<Cue> {
             continue;
         }
         let mut lines: Vec<&str> = cue.text.lines().collect();
-        if let (Some(prev), Some(first)) = (out.last(), lines.first())
-            && prev.text.lines().next_back() == Some(*first)
-        {
-            lines.remove(0);
+        if let (Some(prev), Some(first)) = (out.last(), lines.first()) {
+            if prev.text.lines().next_back() == Some(*first) {
+                lines.remove(0);
+            }
         }
         if lines.is_empty() {
             continue;
         }
         cue.text = lines.join("\n");
-        if let Some(prev) = out.last_mut()
-            && prev.end_ms > cue.start_ms
-        {
-            prev.end_ms = cue.start_ms;
+        if let Some(prev) = out.last_mut() {
+            if prev.end_ms > cue.start_ms {
+                prev.end_ms = cue.start_ms;
+            }
         }
         out.push(cue);
     }
@@ -190,5 +196,41 @@ mod tests {
             assert!(w[0].start_ms < w[1].start_ms);
             assert!(w[0].end_ms <= w[1].start_ms);
         }
+    }
+
+    #[test]
+    fn parse_vtt_skips_note_style_region_but_not_similar_ids() {
+        let vtt = "WEBVTT\n\nNOTE hi\n\nSTYLE\n::cue {}\n\nREGION\nid:a\n\nNOTES1\n00:00:01.000 --> 00:00:02.000\nx\n";
+        let cues = parse_vtt(vtt, Origin::Channel).unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "x");
+    }
+
+    #[test]
+    fn parse_vtt_rejects_malformed_blocks() {
+        let late = "WEBVTT\n\nid\nextra\n00:00:01.000 --> 00:00:02.000\nx\n";
+        assert!(matches!(
+            parse_vtt(late, Origin::Channel).unwrap_err(),
+            SubtitleError::Malformed { line: 3, .. }
+        ));
+        let stray = "WEBVTT\n\njust text\n";
+        assert!(matches!(
+            parse_vtt(stray, Origin::Channel).unwrap_err(),
+            SubtitleError::Malformed { line: 3, .. }
+        ));
+    }
+
+    #[test]
+    fn clean_auto_clips_overlapping_end() {
+        let c = |s, e, t: &str| Cue {
+            start_ms: s,
+            end_ms: e,
+            text: t.into(),
+            origin: Origin::Auto,
+        };
+        let out = clean_auto(vec![c(0, 3_000, "one"), c(2_000, 4_000, "two")]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].end_ms, 2_000);
+        assert_eq!(out[1].end_ms, 4_000);
     }
 }

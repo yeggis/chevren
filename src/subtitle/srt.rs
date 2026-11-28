@@ -44,6 +44,10 @@ pub fn to_srt(cues: &[Cue]) -> String {
             format_ts(c.start_ms),
             format_ts(c.end_ms),
             c.text
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
         ));
     }
     out
@@ -147,5 +151,14 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("out.srt")]);
+    }
+
+    #[test]
+    fn to_srt_collapses_blank_lines_in_text() {
+        let c = vec![cue(0, 1_000, "a\n\nb"), cue(2_000, 3_000, "c")];
+        let back = parse_srt(&to_srt(&c), Origin::Channel).unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0].text, "a\nb");
+        assert_eq!(back[1].text, "c");
     }
 }
