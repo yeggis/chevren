@@ -24,7 +24,7 @@ pub enum EngineKind {
     OpenaiCompat,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineConfig {
     pub kind: EngineKind,
     #[serde(default)]
@@ -33,6 +33,20 @@ pub struct EngineConfig {
     pub models: Vec<String>,
     #[serde(default)]
     pub api_keys: Vec<String>,
+}
+
+impl std::fmt::Debug for EngineConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineConfig")
+            .field("kind", &self.kind)
+            .field("base_url", &self.base_url)
+            .field("models", &self.models)
+            .field(
+                "api_keys",
+                &format_args!("[REDACTED; {}]", self.api_keys.len()),
+            )
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,7 +89,7 @@ impl Config {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(path, messages::DEFAULT_CONFIG)?;
+            write_private(path, messages::DEFAULT_CONFIG)?;
             return Ok(Config::default());
         }
         let text = std::fs::read_to_string(path)?;
@@ -99,6 +113,19 @@ impl Config {
             Ok(())
         }
     }
+}
+
+/// Writes a new file readable only by the owner on Unix (it may hold API keys).
+fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)?.write_all(contents.as_bytes())
 }
 
 #[cfg(test)]
@@ -190,5 +217,34 @@ models = ["llama"]
             Config::load_or_init(&path),
             Err(ConfigError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn debug_output_redacts_api_keys() {
+        let e = EngineConfig {
+            kind: EngineKind::Gemini,
+            base_url: None,
+            models: vec!["m".into()],
+            api_keys: vec!["SECRET_KEY_ONE".into(), "SECRET_KEY_TWO".into()],
+        };
+        let out = format!("{e:?}");
+        assert!(!out.contains("SECRET_KEY"));
+        assert!(out.contains("REDACTED; 2"));
+        let cfg = Config {
+            engines: vec![e],
+            ..Config::default()
+        };
+        assert!(!format!("{cfg:?}").contains("SECRET_KEY"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn created_config_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Config::load_or_init(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }
