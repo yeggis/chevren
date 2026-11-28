@@ -24,7 +24,7 @@ pub const DEFAULT_CONFIG: &str = r#"# chevren ayar dosyası
 #
 # [[engines]]
 # kind = "gemini"
-# models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+# models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
 # api_keys = ["YOUR_GEMINI_KEY"]
 #
 # [[engines]]

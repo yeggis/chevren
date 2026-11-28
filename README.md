@@ -22,7 +22,8 @@ target_lang = "tr"
 
 [[engines]]
 kind = "gemini"
-models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+# Backup keys only add quota if they come from a different Google Cloud project (limits are per project).
 api_keys = ["YOUR_GEMINI_KEY"]
 
 # Local model through an OpenAI-compatible server (e.g. Ollama)

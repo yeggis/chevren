@@ -22,7 +22,8 @@ target_lang = "tr"
 
 [[engines]]
 kind = "gemini"
-models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+# Yedek anahtarlar yalnızca farklı bir Google Cloud projesinden geliyorsa kota ekler (limitler proje başınadır).
 api_keys = ["YOUR_GEMINI_KEY"]
 
 # OpenAI uyumlu yerel sunucu (ör. Ollama)
