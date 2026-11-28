@@ -1,1 +1,194 @@
-//! WebVTT parsing.
+//! WebVTT parsing and YouTube auto-caption cleanup.
+
+use super::SubtitleError;
+use crate::cue::{Cue, Origin};
+
+fn malformed(line: usize, reason: &str) -> SubtitleError {
+    SubtitleError::Malformed {
+        line,
+        reason: reason.to_string(),
+    }
+}
+
+/// Parses `[hh:]mm:ss.mmm` into milliseconds.
+fn parse_ts(s: &str) -> Option<u64> {
+    let (hms, ms) = s.split_once('.')?;
+    if ms.len() != 3 {
+        return None;
+    }
+    let nums: Vec<u64> = hms
+        .split(':')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    let (h, m, sec) = match nums[..] {
+        [m, s] => (0, m, s),
+        [h, m, s] => (h, m, s),
+        _ => return None,
+    };
+    if m > 59 || sec > 59 {
+        return None;
+    }
+    Some(((h * 60 + m) * 60 + sec) * 1_000 + ms.parse::<u64>().ok()?)
+}
+
+/// Removes `<...>` tags (timestamps, `<c>`, `<i>`, ...) and decodes basic entities.
+fn strip_tags(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut in_tag = false;
+    for ch in line.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn parse_timing(line: &str, n: usize) -> Result<(u64, u64), SubtitleError> {
+    let (a, rest) = line
+        .split_once("-->")
+        .ok_or_else(|| malformed(n, "missing '-->'"))?;
+    let b = rest.split_whitespace().next().unwrap_or("");
+    let start = parse_ts(a.trim()).ok_or_else(|| malformed(n, "bad start timestamp"))?;
+    let end = parse_ts(b).ok_or_else(|| malformed(n, "bad end timestamp"))?;
+    Ok((start, end))
+}
+
+pub fn parse_vtt(s: &str, origin: Origin) -> Result<Vec<Cue>, SubtitleError> {
+    let s = s.strip_prefix('\u{feff}').unwrap_or(s);
+    let lines: Vec<&str> = s.lines().map(|l| l.trim_end_matches('\r')).collect();
+    if !lines.first().is_some_and(|l| l.starts_with("WEBVTT")) {
+        return Err(malformed(1, "missing WEBVTT header"));
+    }
+    let mut cues = Vec::new();
+    let mut i = 1;
+    while i < lines.len() {
+        if lines[i].is_empty() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < lines.len() && !lines[i].is_empty() {
+            i += 1;
+        }
+        let block = &lines[start..i];
+        let Some(t) = block.iter().position(|l| l.contains("-->")) else {
+            // NOTE / STYLE / REGION blocks, or a stray identifier: not a cue.
+            continue;
+        };
+        if t > 1 || block[0].starts_with("NOTE") {
+            continue;
+        }
+        let (start_ms, end_ms) = parse_timing(block[t], start + t + 1)?;
+        let text = block[t + 1..]
+            .iter()
+            .map(|l| strip_tags(l).trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        cues.push(Cue {
+            start_ms,
+            end_ms,
+            text,
+            origin,
+        });
+    }
+    Ok(cues)
+}
+
+/// Collapses YouTube's rolling auto-caption cues into one cue per phrase.
+pub fn clean_auto(cues: Vec<Cue>) -> Vec<Cue> {
+    let mut out: Vec<Cue> = Vec::new();
+    for mut cue in cues {
+        if cue.end_ms.saturating_sub(cue.start_ms) < 50 {
+            continue;
+        }
+        let mut lines: Vec<&str> = cue.text.lines().collect();
+        if let (Some(prev), Some(first)) = (out.last(), lines.first())
+            && prev.text.lines().next_back() == Some(*first)
+        {
+            lines.remove(0);
+        }
+        if lines.is_empty() {
+            continue;
+        }
+        cue.text = lines.join("\n");
+        if let Some(prev) = out.last_mut()
+            && prev.end_ms > cue.start_ms
+        {
+            prev.end_ms = cue.start_ms;
+        }
+        out.push(cue);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AUTO: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/auto.vtt"
+    ));
+    const MANUAL: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/manual.vtt"
+    ));
+
+    #[test]
+    fn parse_vtt_reads_header_cues_and_settings() {
+        let cues = parse_vtt(MANUAL, Origin::Channel).unwrap();
+        assert_eq!(cues.len(), 3);
+        assert_eq!((cues[0].start_ms, cues[0].end_ms), (1_000, 3_500));
+        assert_eq!(cues[0].text, "Hello and welcome.");
+        assert_eq!((cues[1].start_ms, cues[1].end_ms), (4_000, 6_250));
+        assert_eq!(cues[1].text, "This is a manual caption\nwith two lines.");
+        assert_eq!((cues[2].start_ms, cues[2].end_ms), (65_000, 67_000));
+        assert!(cues.iter().all(|c| c.origin == Origin::Channel));
+        assert!(
+            cues.iter()
+                .all(|c| !c.text.contains("NOTE") && !c.text.contains("align"))
+        );
+    }
+
+    #[test]
+    fn parse_vtt_strips_inline_tags() {
+        let vtt =
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<00:00:01.120><c> hello</c><c> there</c>\n";
+        let cues = parse_vtt(vtt, Origin::Auto).unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "hello there");
+    }
+
+    #[test]
+    fn parse_vtt_rejects_missing_header() {
+        let err = parse_vtt("00:00:01.000 --> 00:00:02.000\nx\n", Origin::Auto).unwrap_err();
+        assert!(matches!(err, SubtitleError::Malformed { line: 1, .. }));
+    }
+
+    #[test]
+    fn clean_auto_removes_rolling_duplicates() {
+        let raw = parse_vtt(AUTO, Origin::Auto).unwrap();
+        assert_eq!(raw.len(), 6);
+        let cues = clean_auto(raw);
+        let texts: Vec<&str> = cues.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["hello everyone", "welcome back to", "the channel today"]
+        );
+        for c in &cues {
+            assert!(c.end_ms - c.start_ms >= 50);
+            assert_eq!(c.origin, Origin::Auto);
+        }
+        for w in cues.windows(2) {
+            assert!(w[0].start_ms < w[1].start_ms);
+            assert!(w[0].end_ms <= w[1].start_ms);
+        }
+    }
+}

@@ -1,0 +1,16 @@
+WEBVTT
+
+NOTE
+This block is a comment and must not become a cue.
+
+1
+00:00:01.000 --> 00:00:03.500 align:start position:0%
+Hello and welcome.
+
+2
+00:00:04.000 --> 00:00:06.250 line:90%
+This is a manual caption
+with two lines.
+
+00:01:05.000 --> 00:01:07.000
+Hour-less timestamps work.
