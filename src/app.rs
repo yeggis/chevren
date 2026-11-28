@@ -529,7 +529,7 @@ mod tests {
 
     #[tokio::test]
     async fn gemini_engine_without_keys_reports_no_engine() {
-        let mut f = fx(info(&["en"]), 3, false, false);
+        let f = fx(info(&["en"]), 3, false, false);
         let cfg = Config {
             engines: vec![EngineConfig {
                 kind: EngineKind::Gemini,
@@ -545,6 +545,5 @@ mod tests {
             matches!(err, AppError::Config(ConfigError::NoEngine)),
             "{err:?}"
         );
-        f.deps.chain = None;
     }
 }

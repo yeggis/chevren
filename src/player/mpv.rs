@@ -16,8 +16,17 @@ pub struct MpvIpc {
     stream: tokio::io::BufReader<tokio::net::UnixStream>,
     #[cfg_attr(not(unix), allow(dead_code))]
     next_id: u64,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    timeout: Duration,
 }
 
+/// Longest wait for mpv to answer one command.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+/// `sub-add` is retried while mpv is still loading the media.
+const ADD_SUB_RETRY_EVERY: Duration = Duration::from_millis(250);
+const ADD_SUB_RETRY_TOTAL: Duration = Duration::from_secs(30);
+
+#[cfg(unix)]
 fn io_err(e: std::io::Error) -> PlayerError {
     use std::io::ErrorKind::*;
     match e.kind() {
@@ -35,6 +44,7 @@ impl MpvIpc {
         Ok(MpvIpc {
             stream: tokio::io::BufReader::new(s),
             next_id: 1,
+            timeout: COMMAND_TIMEOUT,
         })
     }
 
@@ -43,9 +53,42 @@ impl MpvIpc {
         Err(PlayerError::Unsupported)
     }
 
-    /// Sends a command and waits for the reply with the matching request id.
+    /// Overrides the per-command reply timeout.
+    pub fn with_timeout(mut self, timeout: Duration) -> MpvIpc {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Sends a command and waits for the matching reply, at most `timeout`.
     #[cfg(unix)]
     pub async fn command(&mut self, args: &[&str]) -> Result<(), PlayerError> {
+        match tokio::time::timeout(self.timeout, self.command_inner(args)).await {
+            Ok(r) => r,
+            Err(_) => Err(PlayerError::Io("timeout".into())),
+        }
+    }
+
+    /// Like `command`, but retries mpv-reported errors (`Io`) until `total`
+    /// has passed. `Closed` and other errors are returned at once.
+    pub async fn command_retry(
+        &mut self,
+        args: &[&str],
+        every: Duration,
+        total: Duration,
+    ) -> Result<(), PlayerError> {
+        let deadline = tokio::time::Instant::now() + total;
+        loop {
+            match self.command(args).await {
+                Err(PlayerError::Io(_)) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(every).await;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    async fn command_inner(&mut self, args: &[&str]) -> Result<(), PlayerError> {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let id = self.next_id;
         self.next_id += 1;
@@ -125,7 +168,14 @@ impl Mpv {
 
     pub async fn add_sub(&mut self, path: &Path) -> Result<(), PlayerError> {
         let p = path.to_string_lossy();
-        self.ipc.command(&["sub-add", &p, "select"]).await
+        // mpv accepts IPC before the media (yt-dlp resolution) is loaded.
+        self.ipc
+            .command_retry(
+                &["sub-add", &p, "select"],
+                ADD_SUB_RETRY_EVERY,
+                ADD_SUB_RETRY_TOTAL,
+            )
+            .await
     }
 
     pub async fn reload_sub(&mut self) -> Result<(), PlayerError> {
@@ -211,6 +261,57 @@ mod tests {
             server.await.unwrap();
             let err = ipc.command(&["sub-reload"]).await.unwrap_err();
             assert!(matches!(err, PlayerError::Closed), "{err:?}");
+        }
+
+        #[tokio::test]
+        async fn command_times_out_when_mpv_never_replies() {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("m.sock");
+            let listener = UnixListener::bind(&sock).unwrap();
+            let _server = tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut r = BufReader::new(s);
+                let mut l = String::new();
+                r.read_line(&mut l).await.unwrap();
+                std::future::pending::<()>().await;
+            });
+            let mut ipc = MpvIpc::connect(&sock)
+                .await
+                .unwrap()
+                .with_timeout(Duration::from_millis(100));
+            let err = ipc.command(&["sub-reload"]).await.unwrap_err();
+            assert!(matches!(err, PlayerError::Io(m) if m == "timeout"));
+        }
+
+        #[tokio::test]
+        async fn command_retry_survives_errors_then_succeeds() {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("m.sock");
+            let listener = UnixListener::bind(&sock).unwrap();
+            let server = tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut r = BufReader::new(s);
+                for i in 0..3 {
+                    let mut l = String::new();
+                    r.read_line(&mut l).await.unwrap();
+                    let err = if i < 2 {
+                        "error running command"
+                    } else {
+                        "success"
+                    };
+                    let reply = format!("{{\"request_id\":{},\"error\":\"{err}\"}}\n", i + 1);
+                    r.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                }
+            });
+            let mut ipc = MpvIpc::connect(&sock).await.unwrap();
+            ipc.command_retry(
+                &["sub-add", "/x.srt", "select"],
+                Duration::from_millis(10),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            server.await.unwrap();
         }
 
         #[tokio::test]
