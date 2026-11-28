@@ -1,0 +1,148 @@
+//! Google Gemini `generateContent` adapter.
+
+use serde_json::{Value, json};
+
+use super::engine::{Engine, EngineError, build_client, network_error, status_error};
+
+const DEFAULT_BASE: &str = "https://generativelanguage.googleapis.com";
+
+pub struct GeminiEngine {
+    base: String,
+    client: reqwest::Client,
+}
+
+impl GeminiEngine {
+    pub fn new(base_url: Option<String>) -> Self {
+        let base = base_url.unwrap_or_else(|| DEFAULT_BASE.to_string());
+        Self {
+            base: base.trim_end_matches('/').to_string(),
+            client: build_client(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Engine for GeminiEngine {
+    async fn complete(&self, model: &str, key: &str, prompt: &str) -> Result<String, EngineError> {
+        let url = format!("{}/v1beta/models/{}:generateContent", self.base, model);
+        let body = json!({
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3}
+        });
+        let resp = self
+            .client
+            .post(url)
+            .header("x-goog-api-key", key)
+            .json(&body)
+            .send()
+            .await
+            .map_err(network_error)?;
+        if let Some(err) = status_error(resp.status()) {
+            return Err(err);
+        }
+        let value: Value = resp
+            .json()
+            .await
+            .map_err(|e| EngineError::BadResponse(e.without_url().to_string()))?;
+        value["candidates"][0]["content"]["parts"][0]["text"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| {
+                EngineError::BadResponse("missing candidates[0].content.parts[0].text".into())
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{body_partial_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    async fn engine_with(status: u16, body: Value) -> (MockServer, GeminiEngine) {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1beta/models/m1:generateContent"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .mount(&server)
+            .await;
+        let engine = GeminiEngine::new(Some(format!("{}/", server.uri())));
+        (server, engine)
+    }
+
+    #[tokio::test]
+    async fn sends_expected_request_and_reads_text() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1beta/models/m1:generateContent"))
+            .and(header("x-goog-api-key", "test-key"))
+            .and(body_partial_json(json!({
+                "contents": [{"parts": [{"text": "hi"}]}],
+                "generationConfig": {"responseMimeType": "application/json"}
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "candidates": [{"content": {"parts": [{"text": "{\"lines\":[]}"}]}}]
+            })))
+            .mount(&server)
+            .await;
+        let engine = GeminiEngine::new(Some(server.uri()));
+        let out = engine.complete("m1", "test-key", "hi").await.unwrap();
+        assert_eq!(out, "{\"lines\":[]}");
+    }
+
+    #[tokio::test]
+    async fn key_never_in_url() {
+        let (server, engine) = engine_with(
+            200,
+            json!({"candidates":[{"content":{"parts":[{"text":"x"}]}}]}),
+        )
+        .await;
+        engine.complete("m1", "test-key", "p").await.unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        assert!(!reqs[0].url.as_str().contains("test-key"));
+    }
+
+    #[tokio::test]
+    async fn maps_429_to_rate_limited() {
+        let (_s, e) = engine_with(429, json!({})).await;
+        assert_eq!(
+            e.complete("m1", "test-key", "p").await,
+            Err(EngineError::RateLimited)
+        );
+    }
+
+    #[tokio::test]
+    async fn maps_403_to_auth() {
+        let (_s, e) = engine_with(403, json!({})).await;
+        assert_eq!(
+            e.complete("m1", "test-key", "p").await,
+            Err(EngineError::Auth)
+        );
+    }
+
+    #[tokio::test]
+    async fn maps_500_to_http() {
+        let (_s, e) = engine_with(500, json!({})).await;
+        assert_eq!(
+            e.complete("m1", "test-key", "p").await,
+            Err(EngineError::Http(500))
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_field_is_bad_response() {
+        let (_s, e) = engine_with(200, json!({"candidates": []})).await;
+        assert!(matches!(
+            e.complete("m1", "test-key", "p").await,
+            Err(EngineError::BadResponse(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn connection_refused_is_network() {
+        let e = GeminiEngine::new(Some("http://127.0.0.1:1".into()));
+        let err = e.complete("m1", "test-key", "p").await.unwrap_err();
+        assert!(matches!(err, EngineError::Network(_)));
+        assert!(!err.to_string().contains("test-key"));
+    }
+}
