@@ -5,3 +5,4 @@ pub mod cue;
 pub mod messages;
 pub mod source;
 pub mod subtitle;
+pub mod translate;
