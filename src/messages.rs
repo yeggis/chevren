@@ -2,3 +2,34 @@
 
 /// Short program description shown in `--help`.
 pub const ABOUT: &str = "YouTube altyazılarını gerçek zamanlı çevirir";
+
+/// Commented default config file written on first run.
+pub const DEFAULT_CONFIG: &str = r#"# chevren ayar dosyası
+# Silinen veya boş bırakılan alanlar varsayılana döner.
+
+# Kaynak ve hedef dil kodları (--from / --to bayrakları bunları ezer).
+# source_lang = "en"
+# target_lang = "tr"
+
+# Çeviri toplu iş boyutları.
+# batch_lines = 30
+# first_batch_lines = 8
+# context_lines = 5
+
+# Çevrilmeden bırakılacak özel adlar.
+# protected_names = []
+
+# Çeviri motorları, sırayla denenir. En az bir motor gerekir.
+# Anahtarlarınızı buraya yazın; asla paylaşmayın.
+#
+# [[engines]]
+# kind = "gemini"
+# models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+# api_keys = ["YOUR_GEMINI_KEY"]
+#
+# [[engines]]
+# kind = "openai_compat"
+# base_url = "http://localhost:11434/v1"
+# models = ["YOUR_MODEL_NAME"]
+# api_keys = []
+"#;

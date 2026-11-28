@@ -1,0 +1,194 @@
+//! TOML configuration: languages, batching and the translation engine list.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::messages;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("config io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("config parse error: {0}")]
+    Parse(String),
+    #[error("no translation engine configured")]
+    NoEngine,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EngineKind {
+    #[serde(rename = "gemini")]
+    Gemini,
+    #[serde(rename = "openai_compat")]
+    OpenaiCompat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineConfig {
+    pub kind: EngineKind,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub api_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub source_lang: String,
+    pub target_lang: String,
+    pub batch_lines: usize,
+    pub first_batch_lines: usize,
+    pub context_lines: usize,
+    pub protected_names: Vec<String>,
+    pub engines: Vec<EngineConfig>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            source_lang: "en".into(),
+            target_lang: "tr".into(),
+            batch_lines: 30,
+            first_batch_lines: 8,
+            context_lines: 5,
+            protected_names: Vec::new(),
+            engines: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    pub fn default_path() -> PathBuf {
+        match directories::ProjectDirs::from("", "", "chevren") {
+            Some(dirs) => dirs.config_dir().join("config.toml"),
+            None => PathBuf::from("config.toml"),
+        }
+    }
+
+    /// Loads the config, writing a commented default file if none exists.
+    pub fn load_or_init(path: &Path) -> Result<Config, ConfigError> {
+        if !path.exists() {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, messages::DEFAULT_CONFIG)?;
+            return Ok(Config::default());
+        }
+        let text = std::fs::read_to_string(path)?;
+        toml::from_str(&text).map_err(|e| ConfigError::Parse(e.to_string()))
+    }
+
+    pub fn with_langs(mut self, from: Option<String>, to: Option<String>) -> Config {
+        if let Some(f) = from {
+            self.source_lang = f;
+        }
+        if let Some(t) = to {
+            self.target_lang = t;
+        }
+        self
+    }
+
+    pub fn require_engine(&self) -> Result<(), ConfigError> {
+        if self.engines.is_empty() {
+            Err(ConfigError::NoEngine)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_or_init_creates_commented_default_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub").join("config.toml");
+        let cfg = Config::load_or_init(&path).unwrap();
+        assert_eq!(cfg, Config::default());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# [[engines]]"));
+        // The written file must itself parse back to defaults.
+        assert_eq!(Config::load_or_init(&path).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn partial_toml_falls_back_to_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "target_lang = \"en\"\n").unwrap();
+        let cfg = Config::load_or_init(&path).unwrap();
+        assert_eq!(cfg.target_lang, "en");
+        assert_eq!(cfg.source_lang, "en");
+        assert_eq!(cfg.batch_lines, 30);
+    }
+
+    #[test]
+    fn engines_parse_both_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+[[engines]]
+kind = "gemini"
+models = ["m1", "m2"]
+api_keys = ["k1", "k2"]
+
+[[engines]]
+kind = "openai_compat"
+base_url = "http://localhost:11434/v1"
+models = ["llama"]
+"#,
+        )
+        .unwrap();
+        let cfg = Config::load_or_init(&path).unwrap();
+        assert_eq!(cfg.engines.len(), 2);
+        assert_eq!(cfg.engines[0].kind, EngineKind::Gemini);
+        assert_eq!(cfg.engines[0].models.len(), 2);
+        assert_eq!(cfg.engines[0].api_keys.len(), 2);
+        assert_eq!(cfg.engines[1].kind, EngineKind::OpenaiCompat);
+        assert_eq!(
+            cfg.engines[1].base_url.as_deref(),
+            Some("http://localhost:11434/v1")
+        );
+    }
+
+    #[test]
+    fn with_langs_overrides_only_given() {
+        let c = Config::default().with_langs(Some("tr".into()), Some("en".into()));
+        assert_eq!(
+            (c.source_lang.as_str(), c.target_lang.as_str()),
+            ("tr", "en")
+        );
+        let c = Config::default().with_langs(None, Some("de".into()));
+        assert_eq!(
+            (c.source_lang.as_str(), c.target_lang.as_str()),
+            ("en", "de")
+        );
+    }
+
+    #[test]
+    fn require_engine_errors_when_empty() {
+        assert!(matches!(
+            Config::default().require_engine(),
+            Err(ConfigError::NoEngine)
+        ));
+    }
+
+    #[test]
+    fn invalid_toml_is_parse_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "batch_lines = [").unwrap();
+        assert!(matches!(
+            Config::load_or_init(&path),
+            Err(ConfigError::Parse(_))
+        ));
+    }
+}
