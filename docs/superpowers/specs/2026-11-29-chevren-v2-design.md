@@ -1,7 +1,7 @@
 # chevren v2 — Tasarım Belgesi
 
 - **Tarih:** 2026-11-29
-- **Durum:** Taslak, kullanıcı onayı bekliyor
+- **Durum:** Onaylandı (2026-11-29)
 - **Kapsam:** chevren'in Rust ile sıfırdan yeniden yazımı (`rewrite` dalı). v1 (Python) `v1-python` etiketinde donduruldu.
 
 İşaretler: **[K]** kullanıcının kararı · **[Ö]** tasarımcının önerisi/kararı (kullanıcı düzeltebilir) · **[İ]** inşa edene bırakıldı.
@@ -143,7 +143,9 @@ v1 bunun en alt sınırını yapıyordu ama kırılgandı: 4 dil / 4 süreç (Py
 - YouTube otomatik altyazı VTT'sinde tekrar eden/boşluklu satırlar sorun çıkarmıştı (v1'de aynı gün eklenip kaldırıldı) → birleştirme/temizleme adımı gerekir.
 - Cookie: yaş kısıtlı videolar için `cookies.txt` veya tarayıcıdan (Firefox/Zen/Librewolf) okuma; Chromium keyring'i otomatik okumayı engeller.
 
-## 8. Başarı ölçütleri [Ö — kullanıcı onaylamalı]
+## 8. Başarı ölçütleri [K — onaylandı]
+
+Süreler **tavan**dır, hedef değil: daha hızlı yapılabiliyorsa hızlandırılır. [K]
 
 1. Altyazılı bir YouTube videosunda, `chevren://` tıklamasından ilk Türkçe satırın görünmesine kadar **≤10 sn**.
 2. Altyazısız videoda (yalnız Whisper, RTX 2070) ilk Türkçe satır **≤30 sn**; sonrasında müdahalesiz izlemede altyazı hiç beklenmez.
