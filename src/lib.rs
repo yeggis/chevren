@@ -1,3 +1,5 @@
 //! chevren engine: subtitle sources, translation, cache and player integration.
 
+pub mod cue;
 pub mod messages;
+pub mod subtitle;
