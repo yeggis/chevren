@@ -1,0 +1,23 @@
+{
+  "id": "dQw4w9WgXcQ",
+  "title": "Sample Video",
+  "duration": 212,
+  "uploader": "Sample Channel",
+  "subtitles": {
+    "en-US": [
+      {"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en-US&fmt=vtt", "name": "English (United States)"},
+      {"ext": "json3", "url": "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en-US&fmt=json3", "name": "English (United States)"}
+    ]
+  },
+  "automatic_captions": {
+    "en-orig": [
+      {"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en&kind=asr&fmt=vtt&name=orig", "name": "English (Original)"}
+    ],
+    "en": [
+      {"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en&kind=asr&fmt=vtt", "name": "English"}
+    ],
+    "tr": [
+      {"ext": "vtt", "url": "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en&kind=asr&fmt=vtt&tlang=tr", "name": "Turkish"}
+    ]
+  }
+}
