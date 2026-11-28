@@ -1,0 +1,236 @@
+//! mpv control over its JSON IPC socket.
+
+use std::path::Path;
+use std::time::Duration;
+
+use super::{PlayerError, SubPlayer};
+
+/// One IPC command line: `{"command":[...],"request_id":n}\n`.
+pub fn command_json(args: &[&str], request_id: u64) -> String {
+    let v = serde_json::json!({ "command": args, "request_id": request_id });
+    format!("{v}\n")
+}
+
+pub struct MpvIpc {
+    #[cfg(unix)]
+    stream: tokio::io::BufReader<tokio::net::UnixStream>,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    next_id: u64,
+}
+
+fn io_err(e: std::io::Error) -> PlayerError {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        BrokenPipe | ConnectionReset | ConnectionAborted | UnexpectedEof => PlayerError::Closed,
+        _ => PlayerError::Io(e.to_string()),
+    }
+}
+
+impl MpvIpc {
+    #[cfg(unix)]
+    pub async fn connect(socket: &Path) -> Result<MpvIpc, PlayerError> {
+        let s = tokio::net::UnixStream::connect(socket)
+            .await
+            .map_err(|e| PlayerError::Io(e.to_string()))?;
+        Ok(MpvIpc {
+            stream: tokio::io::BufReader::new(s),
+            next_id: 1,
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub async fn connect(_socket: &Path) -> Result<MpvIpc, PlayerError> {
+        Err(PlayerError::Unsupported)
+    }
+
+    /// Sends a command and waits for the reply with the matching request id.
+    #[cfg(unix)]
+    pub async fn command(&mut self, args: &[&str]) -> Result<(), PlayerError> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let id = self.next_id;
+        self.next_id += 1;
+        let line = command_json(args, id);
+        self.stream
+            .get_mut()
+            .write_all(line.as_bytes())
+            .await
+            .map_err(io_err)?;
+        let mut buf = String::new();
+        loop {
+            buf.clear();
+            if self.stream.read_line(&mut buf).await.map_err(io_err)? == 0 {
+                return Err(PlayerError::Closed);
+            }
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(buf.trim()) else {
+                continue;
+            };
+            // Event lines carry no request_id; skip them.
+            if v["request_id"].as_u64() != Some(id) {
+                continue;
+            }
+            return match v["error"].as_str() {
+                Some("success") => Ok(()),
+                Some(other) => Err(PlayerError::Io(other.to_string())),
+                None => Err(PlayerError::Io("malformed reply".into())),
+            };
+        }
+    }
+
+    #[cfg(not(unix))]
+    pub async fn command(&mut self, _args: &[&str]) -> Result<(), PlayerError> {
+        Err(PlayerError::Unsupported)
+    }
+}
+
+pub struct Mpv {
+    child: tokio::process::Child,
+    ipc: MpvIpc,
+}
+
+impl Mpv {
+    /// Starts mpv on `media` and connects to its IPC socket.
+    pub async fn launch(media: &str, socket: &Path) -> Result<Mpv, PlayerError> {
+        let _ = std::fs::remove_file(socket);
+        let mut child = tokio::process::Command::new("mpv")
+            .arg(format!("--input-ipc-server={}", socket.display()))
+            .arg("--force-window=yes")
+            .arg(media)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    PlayerError::MpvMissing
+                } else {
+                    PlayerError::Launch(e.to_string())
+                }
+            })?;
+        // mpv needs a moment to create the socket.
+        let mut last = PlayerError::Launch("mpv socket did not appear".into());
+        for _ in 0..100 {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(PlayerError::Launch(format!("mpv exited early: {status}")));
+            }
+            match MpvIpc::connect(socket).await {
+                Ok(ipc) => return Ok(Mpv { child, ipc }),
+                Err(PlayerError::Unsupported) => return Err(PlayerError::Unsupported),
+                Err(e) => last = e,
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err(PlayerError::Launch(format!("could not connect: {last}")))
+    }
+
+    pub async fn add_sub(&mut self, path: &Path) -> Result<(), PlayerError> {
+        let p = path.to_string_lossy();
+        self.ipc.command(&["sub-add", &p, "select"]).await
+    }
+
+    pub async fn reload_sub(&mut self) -> Result<(), PlayerError> {
+        self.ipc.command(&["sub-reload"]).await
+    }
+}
+
+#[async_trait::async_trait]
+impl SubPlayer for Mpv {
+    async fn add_sub(&mut self, path: &Path) -> Result<(), PlayerError> {
+        Mpv::add_sub(self, path).await
+    }
+    async fn reload_sub(&mut self) -> Result<(), PlayerError> {
+        Mpv::reload_sub(self).await
+    }
+    async fn wait(&mut self) {
+        let _ = self.child.wait().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_json_shape() {
+        assert_eq!(
+            command_json(&["sub-add", "/a b.srt", "select"], 7),
+            "{\"command\":[\"sub-add\",\"/a b.srt\",\"select\"],\"request_id\":7}\n"
+        );
+    }
+
+    #[cfg(unix)]
+    mod unix {
+        use super::super::*;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixListener;
+
+        #[tokio::test]
+        async fn ipc_sends_commands_and_reads_success() {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("m.sock");
+            let listener = UnixListener::bind(&sock).unwrap();
+            let server = tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut r = BufReader::new(s);
+                let mut got = Vec::new();
+                for _ in 0..2 {
+                    let mut l = String::new();
+                    r.read_line(&mut l).await.unwrap();
+                    let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+                    let id = v["request_id"].as_u64().unwrap();
+                    got.push(l);
+                    // An event line first: the client must skip it.
+                    let reply = format!(
+                        "{{\"event\":\"idle\"}}\n{{\"request_id\":{id},\"error\":\"success\"}}\n"
+                    );
+                    r.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                }
+                got
+            });
+            let mut ipc = MpvIpc::connect(&sock).await.unwrap();
+            ipc.command(&["sub-add", "/x.srt", "select"]).await.unwrap();
+            ipc.command(&["sub-reload"]).await.unwrap();
+            let got = server.await.unwrap();
+            assert_eq!(
+                got[0],
+                "{\"command\":[\"sub-add\",\"/x.srt\",\"select\"],\"request_id\":1}\n"
+            );
+            assert_eq!(got[1], "{\"command\":[\"sub-reload\"],\"request_id\":2}\n");
+        }
+
+        #[tokio::test]
+        async fn ipc_reports_closed_when_peer_goes_away() {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("m.sock");
+            let listener = UnixListener::bind(&sock).unwrap();
+            let server = tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                drop(s);
+            });
+            let mut ipc = MpvIpc::connect(&sock).await.unwrap();
+            server.await.unwrap();
+            let err = ipc.command(&["sub-reload"]).await.unwrap_err();
+            assert!(matches!(err, PlayerError::Closed), "{err:?}");
+        }
+
+        #[tokio::test]
+        async fn ipc_error_reply_is_io_error() {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("m.sock");
+            let listener = UnixListener::bind(&sock).unwrap();
+            tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut r = BufReader::new(s);
+                let mut l = String::new();
+                r.read_line(&mut l).await.unwrap();
+                r.get_mut()
+                    .write_all(b"{\"request_id\":1,\"error\":\"property unavailable\"}\n")
+                    .await
+                    .unwrap();
+            });
+            let mut ipc = MpvIpc::connect(&sock).await.unwrap();
+            let err = ipc.command(&["sub-reload"]).await.unwrap_err();
+            assert!(matches!(err, PlayerError::Io(m) if m == "property unavailable"));
+        }
+    }
+}

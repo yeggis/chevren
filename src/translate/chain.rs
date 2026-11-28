@@ -81,6 +81,10 @@ impl EngineChain {
         Ok(Self::new(slots))
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
     /// Always returns exactly `req.lines.len()` items, in input order.
     pub async fn translate(&self, req: &BatchRequest) -> Vec<Translated> {
         self.translate_boxed(req).await

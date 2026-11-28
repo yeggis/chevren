@@ -1,6 +1,7 @@
 //! Progressive batched translation: a small first batch for fast first
 //! output, regular batches after, each with preceding source lines as context.
 
+use std::future::Future;
 use std::ops::ControlFlow;
 
 use crate::config::Config;
@@ -12,20 +13,22 @@ pub struct PipelineOutput {
     pub cues: Vec<Cue>,
     /// Lines left in the source language because no engine could translate them.
     pub untranslated: usize,
-    /// True when `on_batch` asked to stop before all cues were processed.
+    /// True when `on_batch` asked to stop while cues were still unprocessed.
     pub stopped: bool,
 }
 
 /// Translates `source` batch by batch. `on_batch` receives all output so far
-/// after each batch; returning `Break` stops immediately.
-pub async fn translate_cues<F>(
+/// after each batch; returning `Break` stops immediately. A `Break` after the
+/// final batch does not count as stopped: the run is complete.
+pub async fn translate_cues<F, Fut>(
     source: &[Cue],
     chain: &EngineChain,
     cfg: &Config,
     mut on_batch: F,
 ) -> PipelineOutput
 where
-    F: FnMut(&[Cue]) -> ControlFlow<()>,
+    F: FnMut(&[Cue]) -> Fut,
+    Fut: Future<Output = ControlFlow<()>>,
 {
     let first = cfg.first_batch_lines.max(1);
     let regular = cfg.batch_lines.max(1);
@@ -61,8 +64,8 @@ where
             });
         }
         start = end;
-        if on_batch(&cues).is_break() {
-            stopped = true;
+        if on_batch(&cues).await.is_break() {
+            stopped = start < source.len();
             break;
         }
     }
@@ -170,7 +173,7 @@ mod tests {
         let mut seen = Vec::new();
         let out = translate_cues(&cues(50), &chain, &cfg(8, 30, 5), |o| {
             seen.push(o.len());
-            ControlFlow::Continue(())
+            std::future::ready(ControlFlow::Continue(()))
         })
         .await;
         assert_eq!(sizes(&f), vec![8, 30, 12]);
@@ -184,7 +187,7 @@ mod tests {
     async fn context_is_previous_source_lines() {
         let (f, chain) = setup(|_| Ok(()));
         translate_cues(&cues(20), &chain, &cfg(8, 30, 5), |_| {
-            ControlFlow::Continue(())
+            std::future::ready(ControlFlow::Continue(()))
         })
         .await;
         let calls = f.calls.lock().unwrap().clone();
@@ -197,7 +200,10 @@ mod tests {
     async fn timings_and_count_preserved() {
         let (_f, chain) = setup(|_| Ok(()));
         let src = cues(50);
-        let out = translate_cues(&src, &chain, &cfg(8, 30, 5), |_| ControlFlow::Continue(())).await;
+        let out = translate_cues(&src, &chain, &cfg(8, 30, 5), |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
         assert_eq!(out.cues.len(), src.len());
         for (a, b) in out.cues.iter().zip(&src) {
             assert_eq!(
@@ -217,7 +223,10 @@ mod tests {
             }
         });
         let src = cues(38);
-        let out = translate_cues(&src, &chain, &cfg(8, 30, 5), |_| ControlFlow::Continue(())).await;
+        let out = translate_cues(&src, &chain, &cfg(8, 30, 5), |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
         assert_eq!(out.untranslated, 30);
         assert_eq!(out.cues.len(), 38);
         assert_eq!(out.cues[10].text, "line10");
@@ -227,12 +236,9 @@ mod tests {
     #[tokio::test]
     async fn stops_when_callback_breaks() {
         let (f, chain) = setup(|_| Ok(()));
-        let out = translate_cues(
-            &cues(50),
-            &chain,
-            &cfg(8, 30, 5),
-            |_| ControlFlow::Break(()),
-        )
+        let out = translate_cues(&cues(50), &chain, &cfg(8, 30, 5), |_| {
+            std::future::ready(ControlFlow::Break(()))
+        })
         .await;
         assert_eq!(sizes(&f), vec![8]);
         assert!(out.stopped);
@@ -240,10 +246,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn break_after_final_batch_is_not_stopped() {
+        let (f, chain) = setup(|_| Ok(()));
+        let out = translate_cues(&cues(8), &chain, &cfg(8, 30, 5), |_| {
+            std::future::ready(ControlFlow::Break(()))
+        })
+        .await;
+        assert_eq!(sizes(&f), vec![8]);
+        assert!(!out.stopped);
+        assert_eq!(out.cues.len(), 8);
+    }
+
+    #[tokio::test]
     async fn zero_batch_sizes_are_clamped() {
         let (f, chain) = setup(|_| Ok(()));
         let out = translate_cues(&cues(3), &chain, &cfg(0, 0, 0), |_| {
-            ControlFlow::Continue(())
+            std::future::ready(ControlFlow::Continue(()))
         })
         .await;
         assert_eq!(sizes(&f), vec![1, 1, 1]);

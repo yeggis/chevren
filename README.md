@@ -6,4 +6,48 @@ chevren translates YouTube subtitles on the fly so you can watch videos in a lan
 
 ## Installation
 
+Requires [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`mpv`](https://mpv.io) on your `PATH`.
+
+```sh
+cargo install --path .
+```
+
+## Configuration
+
+Find the config file with `chevren config path`. It is created with commented defaults on first run. Add at least one `[[engines]]` block; engines are tried in order, with fallback across models and keys:
+
+```toml
+source_lang = "en"
+target_lang = "tr"
+
+[[engines]]
+kind = "gemini"
+models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+api_keys = ["YOUR_GEMINI_KEY"]
+
+# Local model through an OpenAI-compatible server (e.g. Ollama)
+[[engines]]
+kind = "openai_compat"
+base_url = "http://localhost:11434/v1"
+models = ["YOUR_MODEL_NAME"]
+api_keys = []
+```
+
+**Privacy warning:** on the Gemini free tier, Google may use your submitted text (the subtitles) to improve its products and train models. Use a paid key or a local engine if that matters to you. Never share your config file; it holds your API keys.
+
 ## Usage
+
+```sh
+chevren <URL>                       # translate and watch in mpv
+chevren <URL> --no-play             # only write the translated .srt to the cache
+chevren <URL> --from tr --to en     # override the configured languages
+chevren cache list                  # list cached videos
+chevren cache clear                 # delete all cached subtitles
+chevren config path                 # print the config file location
+```
+
+The first translated lines appear in mpv within seconds; the rest arrive in the background as you watch. Finished translations are cached and reused instantly.
+
+## Limitations
+
+Whisper support for videos without captions arrives in the next release.

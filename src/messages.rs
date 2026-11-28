@@ -33,3 +33,14 @@ pub const DEFAULT_CONFIG: &str = r#"# chevren ayar dosyası
 # models = ["YOUR_MODEL_NAME"]
 # api_keys = []
 "#;
+
+pub const ERR_NO_CAPTIONS: &str =
+    "bu videoda kullanılabilir altyazı yok (Whisper desteği bir sonraki sürümde)";
+pub const ERR_NO_ENGINE: &str = "çeviri motoru ayarlı değil; ayar dosyasının yerini `chevren config path` ile öğrenip en az bir [[engines]] bloğu ekle";
+pub const ERR_YTDLP_MISSING: &str = "yt-dlp bulunamadı; kurup tekrar dene";
+pub const ERR_MPV_MISSING: &str = "mpv bulunamadı; kurup tekrar dene (ya da --no-play kullan)";
+pub const ERR_PLAYER_UNSUPPORTED: &str = "oynatıcı bu platformda desteklenmiyor; --no-play kullan";
+pub const INFO_FIRST_SUB: &str = "ilk altyazı";
+pub const INFO_UNTRANSLATED: &str = "çevrilemeyen satır";
+pub const INFO_CACHE_EMPTY: &str = "önbellek boş";
+pub const INFO_CACHE_CLEARED: &str = "silinen video";
