@@ -6,6 +6,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::messages;
 
+/// Error text without the offending source line: `toml`'s own Display echoes
+/// it, and that line may hold an API key.
+fn describe_toml_error(e: &toml::de::Error, text: &str) -> String {
+    match e.span() {
+        Some(span) => {
+            let start = span.start.min(text.len());
+            let line = text.as_bytes()[..start]
+                .iter()
+                .filter(|b| **b == b'\n')
+                .count()
+                + 1;
+            format!("line {line}: {}", e.message())
+        }
+        None => e.message().to_string(),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("config io error: {0}")]
@@ -137,7 +154,7 @@ impl Config {
             return Ok(Config::default());
         }
         let text = std::fs::read_to_string(path)?;
-        toml::from_str(&text).map_err(|e| ConfigError::Parse(e.to_string()))
+        toml::from_str(&text).map_err(|e| ConfigError::Parse(describe_toml_error(&e, &text)))
     }
 
     pub fn with_langs(mut self, from: Option<String>, to: Option<String>) -> Config {
@@ -308,6 +325,16 @@ models = ["m2"]
             Config::load_or_init(&path),
             Err(ConfigError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn parse_error_does_not_echo_source_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "batch_lines = 5\napi_keys = [\"SECRETKEY\n").unwrap();
+        let err = Config::load_or_init(&path).unwrap_err().to_string();
+        assert!(!err.contains("SECRETKEY"), "{err}");
+        assert!(err.contains("line 2"), "{err}");
     }
 
     #[test]

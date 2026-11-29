@@ -22,6 +22,7 @@ pub struct MpvIpc {
 }
 
 /// Longest wait for mpv to answer one command.
+#[cfg(unix)]
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 /// `sub-add` is retried while mpv is still loading the media.
 const ADD_SUB_RETRY_EVERY: Duration = Duration::from_millis(250);

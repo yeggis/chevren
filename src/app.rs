@@ -269,7 +269,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     if let Some(e) = failure.lock().unwrap().take() {
         return Err(e);
     }
-    if !out.stopped {
+    if !out.stopped && out.untranslated == 0 {
         deps.cache.mark_complete(&info.id, &lang)?;
     }
     report.untranslated = out.untranslated;
@@ -466,6 +466,58 @@ mod tests {
         assert_eq!(f.info_calls.load(Ordering::SeqCst), 2);
         assert_eq!(f.fetch_calls.load(Ordering::SeqCst), fetches);
         assert_eq!(f.engine_calls.load(Ordering::SeqCst), engines);
+    }
+
+    struct Limited;
+
+    #[async_trait::async_trait]
+    impl Engine for Limited {
+        async fn complete(&self, _m: &str, _k: &str, _p: &str) -> Result<String, EngineError> {
+            Err(EngineError::RateLimited)
+        }
+    }
+
+    #[tokio::test]
+    async fn run_with_untranslated_lines_is_not_marked_complete() {
+        let mut f = fx(info(&["en"]), 10, true, false);
+        f.deps.chain = Some(EngineChain::new(vec![Slot {
+            engine: Arc::new(Limited),
+            model: "m".into(),
+            key: "k".into(),
+        }]));
+        let r = run("u", no_play(), &f.deps).await.unwrap();
+        assert_eq!(r.untranslated, 10);
+        assert!(!f.deps.cache.is_complete("vid1", "tr"));
+        // The source-language SRT is still written.
+        assert_eq!(read(&f).len(), 10);
+    }
+
+    #[tokio::test]
+    async fn auto_track_is_cleaned_before_translation() {
+        let auto = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/auto.vtt"
+        ));
+        let mut f = fx(info(&[]), 1, true, false);
+        let mut v = info(&[]);
+        v.automatic_captions
+            .insert("en".into(), track("http://x/a.vtt"));
+        f.deps.info = Box::new(move |_| {
+            let v = v.clone();
+            Box::pin(async move { Ok(v) })
+        });
+        f.deps.fetch = Box::new(move |_| Box::pin(async move { Ok(auto.to_string()) }));
+        run("u", no_play(), &f.deps).await.unwrap();
+        let got = read(&f);
+        let texts: Vec<&str> = got.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "tr:hello everyone",
+                "tr:welcome back to",
+                "tr:the channel today"
+            ]
+        );
     }
 
     struct Fake {

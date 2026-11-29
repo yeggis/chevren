@@ -282,6 +282,8 @@ mod tests {
             (r#"{"groups":[{"ids":[0,1],"text":"a"}]}"#, 1),
             (r#"{"groups":[{"ids":[],"text":"a"}]}"#, 1),
             (r#"{"groups":[{"ids":[1],"text":"  "}]}"#, 1),
+            (r#"{"groups":[{"ids":[1],"text":""}]}"#, 1),
+            (r#"{"groups":[{"ids":[1],"text":"\n\t"}]}"#, 1),
             (r#"{"groups":[]}"#, 2),
         ];
         for (raw, n) in cases {
