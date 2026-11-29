@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 use crate::app::AppError;
-use crate::asr::audio::{Window, Windower, filter_hallucinations, owned_segments};
+use crate::asr::audio::{
+    Window, Windower, filter_hallucinations, is_confident_silence, owned_segments,
+};
 use crate::asr::{Segment, Transcriber};
 use crate::cache::{Cache, CuesFile};
 use crate::config::Config;
@@ -72,6 +74,9 @@ pub struct Publisher {
     /// Set while the newest write is not yet loaded by the player.
     pub stale: Mutex<bool>,
     state: Mutex<Merged>,
+    /// Serialises the SRT and cue-cache writes, so a slower writer holding an
+    /// older snapshot can never land after (and over) a newer one.
+    write_lock: tokio::sync::Mutex<()>,
 }
 
 impl Publisher {
@@ -104,6 +109,7 @@ impl Publisher {
                 windows_done: Vec::new(),
                 total_windows: None,
             }),
+            write_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -139,6 +145,9 @@ impl Publisher {
     /// Merges one translated Whisper window into the running list.
     /// Merges translated cues into `[start_ms, end_ms)`; `window` is the
     /// finished window's index (none for a held sentence finished later).
+    ///
+    /// `clear` replaces the range even with nothing to put in it: a window
+    /// Whisper is sure holds no speech wipes wrong auto captions there.
     pub fn merge_range(
         &self,
         start_ms: u64,
@@ -146,9 +155,10 @@ impl Publisher {
         translated: &[Cue],
         now_ms: u64,
         window: Option<usize>,
+        clear: bool,
     ) -> Vec<Cue> {
         let mut st = self.state.lock().unwrap();
-        if !translated.is_empty() {
+        if !translated.is_empty() || clear {
             st.cues = merge_window(&st.cues, translated, start_ms, end_ms, now_ms);
             st.ranges.push((start_ms, end_ms));
         }
@@ -192,17 +202,26 @@ impl Publisher {
         ControlFlow::Break(())
     }
 
-    /// Writes the SRT (and cue cache) and shows it in the player.
-    /// `Break` means the run must stop (player closed or a hard failure).
-    pub async fn publish(&self, cues: &[Cue]) -> ControlFlow<()> {
+    /// Writes the current cue list (SRT and cue cache) and shows it in the
+    /// player. `Break` means the run must stop (player closed or a hard
+    /// failure).
+    ///
+    /// The list is read after the write lock is taken, not passed in: with two
+    /// tasks publishing (auto captions, Whisper) the one that waited writes
+    /// the newest state instead of overwriting it with its older snapshot.
+    pub async fn publish(&self) -> ControlFlow<()> {
         if self.cancel.is_cancelled() {
             return ControlFlow::Break(());
         }
-        if let Err(e) = write_srt_atomic(&self.srt, cues) {
-            return self.fail(e.into());
-        }
-        if let Err(e) = self.write_cues() {
-            return self.fail(e.into());
+        {
+            let _w = self.write_lock.lock().await;
+            let cues = self.state.lock().unwrap().cues.clone();
+            if let Err(e) = write_srt_atomic(&self.srt, &cues) {
+                return self.fail(e.into());
+            }
+            if let Err(e) = self.write_cues() {
+                return self.fail(e.into());
+            }
         }
         crate::app::stage(self.started, "batch translated");
         let mut guard = self.player.lock().await;
@@ -274,6 +293,11 @@ pub struct WindowOut {
     pub start_ms: u64,
     pub end_ms: u64,
     pub cues: Vec<Cue>,
+    /// Whisper returned speech-less segments only (all above the no-speech
+    /// threshold). Zero segments is *not* silence: that carries no
+    /// confidence value, so auto captions stay (a wrong caption beats losing
+    /// real speech Whisper merely missed).
+    pub silent: bool,
 }
 
 #[derive(Default)]
@@ -335,7 +359,10 @@ where
 {
     let debug = std::env::var_os("CHEVREN_DEBUG").is_some();
     let mut out = AsrOutcome::default();
-    let (loaded, first) = tokio::join!(load, windower.next_window());
+    let (loaded, first) = tokio::select! {
+        r = async { tokio::join!(load, windower.next_window()) } => r,
+        _ = cancel.cancelled() => return out,
+    };
     let transcriber = match loaded {
         Ok(t) => t,
         Err(e) => {
@@ -439,6 +466,7 @@ where
             }
         }
         let owned = owned_segments(&win, segs);
+        let silent = is_confident_silence(&owned);
         let kept = filter_with_tail(&tail, owned.clone());
         tail.extend(owned);
         let keep_from = tail.len().saturating_sub(REPEAT_TAIL);
@@ -448,9 +476,15 @@ where
             start_ms: win.start_ms,
             end_ms: win.end_ms,
             cues: to_cues(kept),
+            silent,
         };
         out.windows += 1;
-        if tx.send(item).await.is_err() {
+        // A full channel must not hold a cancelled run.
+        let sent = tokio::select! {
+            r = tx.send(item) => r,
+            _ = cancel.cancelled() => break,
+        };
+        if sent.is_err() {
             break;
         }
         // Handed on whole (transcribed): only now does it count as done, so a
@@ -538,13 +572,16 @@ async fn flush_held(
         return ControlFlow::Continue(());
     };
     let (start, end) = (first.start_ms, last.end_ms.max(first.start_ms + 1));
-    let (_, translated) = translate_source(&tail, prefix, false, chain, cfg, out).await;
+    let (_, translated) = tokio::select! {
+        r = translate_source(&tail, prefix, false, chain, cfg, out) => r,
+        _ = publisher.cancel.cancelled() => return ControlFlow::Break(()),
+    };
     if publisher.cancel.is_cancelled() {
         return ControlFlow::Break(());
     }
-    let all = publisher.merge_range(start, end, &translated, now_ms, None);
+    publisher.merge_range(start, end, &translated, now_ms, None, false);
     if !translated.is_empty() {
-        return publisher.publish(&all).await;
+        return publisher.publish().await;
     }
     ControlFlow::Continue(())
 }
@@ -632,7 +669,10 @@ pub async fn translate_stage(
         let (n_held, translated) = if source.is_empty() {
             (0, Vec::new())
         } else {
-            translate_source(&source, &mut prefix, true, chain, cfg, &mut out).await
+            tokio::select! {
+                r = translate_source(&source, &mut prefix, true, chain, cfg, &mut out) => r,
+                _ = publisher.cancel.cancelled() => break,
+            }
         };
         if publisher.cancel.is_cancelled() {
             break;
@@ -649,9 +689,12 @@ pub async fn translate_stage(
             w.end_ms
         };
         held = source.split_off(source.len() - n_held);
-        let all = publisher.merge_range(start, end, &translated, now_of(), Some(w.index));
+        // A confidently silent window with nothing carried over wipes the
+        // auto captions of its range (only when auto captions exist).
+        let clear = w.silent && source.is_empty() && n_held == 0 && mode == Mode::AutoThenWhisper;
+        publisher.merge_range(start, end, &translated, now_of(), Some(w.index), clear);
         out.merged += 1;
-        if !translated.is_empty() && publisher.publish(&all).await.is_break() {
+        if (!translated.is_empty() || clear) && publisher.publish().await.is_break() {
             return out;
         }
     }
@@ -747,6 +790,7 @@ mod tests {
             start_ms: start,
             end_ms: end,
             cues,
+            silent: false,
         }
     }
 
@@ -755,13 +799,22 @@ mod tests {
         chain: &EngineChain,
         publisher: &Publisher,
     ) -> StageOutcome {
+        run_stage_mode(wins, chain, publisher, Mode::WhisperOnly).await
+    }
+
+    async fn run_stage_mode(
+        wins: Vec<WindowOut>,
+        chain: &EngineChain,
+        publisher: &Publisher,
+        mode: Mode,
+    ) -> StageOutcome {
         let (tx, rx) = mpsc::channel(8);
         for w in wins {
             tx.send(w).await.unwrap();
         }
         drop(tx);
         let cfg = Config::default();
-        translate_stage(rx, chain, &cfg, Mode::WhisperOnly, publisher, None).await
+        translate_stage(rx, chain, &cfg, mode, publisher, None).await
     }
 
     fn texts(p: &Publisher) -> Vec<(u64, u64, String)> {
@@ -875,5 +928,293 @@ mod tests {
         assert_eq!(seen[0], ["cut off"]);
         assert_eq!(seen[1], ["cut off"], "flushed alone");
         assert!(!seen[2].contains(&"cut off".to_string()), "{seen:?}");
+    }
+
+    // ---- window edges ----
+
+    /// Window cues the way `asr_stage` hands them on: owned, start-clipped.
+    fn owned_out(index: usize, ws: u64, we: u64, raw: Vec<Segment>) -> WindowOut {
+        let w = Window {
+            index: index as u64,
+            start_ms: ws,
+            end_ms: we,
+            pcm: vec![],
+            pcm_offset_ms: ws.saturating_sub(3_000),
+        };
+        WindowOut {
+            index,
+            start_ms: ws,
+            end_ms: we,
+            cues: to_cues(owned_segments(&w, raw)),
+            silent: false,
+        }
+    }
+
+    fn rawseg(s: u64, e: u64, t: &str) -> Segment {
+        Segment {
+            start_ms: s,
+            end_ms: e,
+            text: t.into(),
+            no_speech_prob: 0.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gap_filled_after_a_seek_keeps_the_neighbours_edge_cue() {
+        // Window 1 [10 s, 40 s) owns a segment that starts in its left
+        // context (9.5 s); window 0 [0, 10 s) is processed afterwards.
+        let (_j, chain, publisher, _d) = setup(0);
+        let w1 = owned_out(1, 10_000, 40_000, vec![rawseg(9_500, 11_000, "edge")]);
+        let w0 = owned_out(0, 0, 10_000, vec![rawseg(2_000, 3_000, "start")]);
+        run_stage(vec![w1], &chain, &publisher).await;
+        run_stage(vec![w0], &chain, &publisher).await;
+        let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
+        assert_eq!(t, ["tr:start", "tr:edge"], "{:?}", texts(&publisher));
+    }
+
+    #[tokio::test]
+    async fn in_order_windows_keep_the_edge_cue_too() {
+        let (_j, chain, publisher, _d) = setup(0);
+        let w0 = owned_out(0, 0, 10_000, vec![rawseg(2_000, 9_900, "start")]);
+        let w1 = owned_out(1, 10_000, 40_000, vec![rawseg(9_500, 11_000, "edge")]);
+        run_stage(vec![w0], &chain, &publisher).await;
+        run_stage(vec![w1], &chain, &publisher).await;
+        let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
+        assert_eq!(t, ["tr:start", "tr:edge"], "{:?}", texts(&publisher));
+    }
+
+    // ---- silent windows ----
+
+    fn auto(s: u64, e: u64, t: &str) -> Cue {
+        Cue {
+            start_ms: s,
+            end_ms: e,
+            text: t.into(),
+            origin: Origin::Auto,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_confidently_silent_window_clears_wrong_auto_captions() {
+        let (_j, chain, publisher, _d) = setup(0);
+        publisher.apply_auto(&[auto(1_000, 2_000, "wrong"), auto(12_000, 13_000, "keep")]);
+        let mut w = win(0, 0, 10_000, vec![]);
+        w.silent = true;
+        run_stage_mode(vec![w], &chain, &publisher, Mode::AutoThenWhisper).await;
+        let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
+        assert_eq!(t, ["keep"]);
+        // A later auto refresh must not bring the wiped caption back.
+        publisher.apply_auto(&[auto(1_000, 2_000, "wrong"), auto(12_000, 13_000, "keep")]);
+        let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
+        assert_eq!(t, ["keep"]);
+    }
+
+    #[tokio::test]
+    async fn a_window_without_segments_leaves_auto_captions_alone() {
+        let (_j, chain, publisher, _d) = setup(0);
+        publisher.apply_auto(&[auto(1_000, 2_000, "auto")]);
+        run_stage_mode(
+            vec![win(0, 0, 10_000, vec![])],
+            &chain,
+            &publisher,
+            Mode::AutoThenWhisper,
+        )
+        .await;
+        assert_eq!(texts(&publisher).len(), 1);
+    }
+
+    // ---- cancellation ----
+
+    struct Silence;
+
+    #[async_trait::async_trait]
+    impl crate::asr::audio::Spawner for Silence {
+        async fn resolve(
+            &self,
+            _i: &crate::asr::audio::AudioInput,
+        ) -> Result<String, crate::asr::audio::AudioError> {
+            Ok("s".into())
+        }
+        async fn open(
+            &self,
+            _s: &str,
+            start_ms: u64,
+        ) -> Result<Box<dyn crate::asr::audio::PcmStream>, crate::asr::audio::AudioError> {
+            use tokio::io::AsyncReadExt;
+            let bytes = 120_000u64.saturating_sub(start_ms) * 16 * 4;
+            Ok(Box::new(crate::asr::audio::ReaderStream(
+                tokio::io::repeat(0).take(bytes),
+            )))
+        }
+    }
+
+    struct OneSeg(bool);
+
+    #[async_trait::async_trait]
+    impl Transcriber for OneSeg {
+        async fn transcribe(
+            &self,
+            pcm: &[f32],
+            offset_ms: u64,
+            _l: &str,
+        ) -> Result<Vec<Segment>, crate::asr::AsrError> {
+            if self.0 {
+                std::future::pending::<()>().await;
+            }
+            let mid = offset_ms + pcm.len() as u64 / 32;
+            Ok(vec![rawseg(mid, mid + 500, "x")])
+        }
+    }
+
+    fn windower() -> Windower {
+        Windower::new(
+            crate::asr::audio::AudioInput::File("x".into()),
+            Box::new(Silence),
+            10_000,
+            1_000,
+            0,
+            None,
+        )
+    }
+
+    type LoadResult = Result<std::sync::Arc<dyn Transcriber>, AppError>;
+
+    /// Runs `asr_stage`, cancels after 100 ms and returns how long it took to stop.
+    async fn cancel_asr<L>(load: L, cap: usize, read: bool) -> Duration
+    where
+        L: std::future::Future<Output = LoadResult> + Send + 'static,
+    {
+        let cancel = CancelToken::new();
+        let (tx, mut rx) = mpsc::channel(cap);
+        let c = cancel.clone();
+        let h = tokio::spawn(async move {
+            asr_stage(
+                load,
+                windower(),
+                None,
+                None,
+                CancelToken::new(),
+                c,
+                AsrParams {
+                    lookahead_ms: 0,
+                    lang: "en".into(),
+                },
+                tx,
+            )
+            .await
+        });
+        if read {
+            tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        } else {
+            std::mem::forget(rx); // never read: the channel stays full
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let t = Instant::now();
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(2), h)
+            .await
+            .expect("asr_stage did not stop after cancel")
+            .unwrap();
+        t.elapsed()
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_asr_while_the_model_loads() {
+        let load = async {
+            std::future::pending::<()>().await;
+            unreachable!()
+        };
+        assert!(cancel_asr(load, 4, true).await < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_asr_while_transcribing() {
+        let load =
+            async { Ok(std::sync::Arc::new(OneSeg(true)) as std::sync::Arc<dyn Transcriber>) };
+        assert!(cancel_asr(load, 4, true).await < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_asr_while_the_channel_is_full() {
+        let load =
+            async { Ok(std::sync::Arc::new(OneSeg(false)) as std::sync::Arc<dyn Transcriber>) };
+        assert!(cancel_asr(load, 1, false).await < Duration::from_secs(1));
+    }
+
+    struct Hang;
+
+    #[async_trait::async_trait]
+    impl Engine for Hang {
+        async fn complete(&self, _m: &str, _k: &str, _p: &str) -> Result<String, EngineError> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_the_translation_stage_mid_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let chain = EngineChain::new(vec![Slot {
+            engine: Arc::new(Hang),
+            model: "m".into(),
+            key: "k".into(),
+        }]);
+        let cancel = CancelToken::new();
+        let publisher = Arc::new(Publisher::new(
+            dir.path().join("x.srt"),
+            Cache::new(dir.path().join("cache")),
+            "v".into(),
+            "tr".into(),
+            false,
+            None,
+            Instant::now(),
+            cancel.clone(),
+        ));
+        let (tx, rx) = mpsc::channel(4);
+        tx.send(win(0, 0, 10_000, vec![cue(1000, 2000, "hi")]))
+            .await
+            .unwrap();
+        let p = publisher.clone();
+        let h = tokio::spawn(async move {
+            let cfg = Config::default();
+            translate_stage(rx, &chain, &cfg, Mode::WhisperOnly, &p, None).await
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(2), h)
+            .await
+            .expect("translate_stage did not stop after cancel")
+            .unwrap();
+        drop(tx);
+    }
+
+    #[tokio::test]
+    async fn concurrent_publishes_end_with_the_newest_state_on_disk() {
+        let (_j, _chain, publisher, dir) = setup(0);
+        let publisher = Arc::new(publisher);
+        let mut hs = Vec::new();
+        for i in 0..16u64 {
+            let p = publisher.clone();
+            hs.push(tokio::spawn(async move {
+                p.merge_range(
+                    i * 1_000,
+                    i * 1_000 + 1_000,
+                    &[cue(i * 1_000, i * 1_000 + 500, &format!("c{i}"))],
+                    0,
+                    None,
+                    false,
+                );
+                p.publish().await
+            }));
+        }
+        for h in hs {
+            assert!(h.await.unwrap().is_continue());
+        }
+        let on_disk = crate::subtitle::srt::parse_srt(
+            &std::fs::read_to_string(dir.path().join("x.srt")).unwrap(),
+            Origin::Whisper,
+        )
+        .unwrap();
+        assert_eq!(on_disk.len(), 16);
+        assert_eq!(on_disk.len(), texts(&publisher).len());
     }
 }

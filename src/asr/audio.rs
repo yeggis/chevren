@@ -480,6 +480,12 @@ impl Windower {
 }
 
 /// Keep segments whose midpoint lies in `[window.start_ms, window.end_ms)`.
+///
+/// A kept segment may begin in the left context (before `start_ms`). Its start
+/// is clipped to `start_ms`, so every cue of window k *starts* inside window
+/// k's own range. Merging replaces cues by start time inside that range; an
+/// earlier start would let window k-1's merge (or k's own) delete cues the
+/// neighbour owns.
 pub fn owned_segments(window: &Window, segments: Vec<Segment>) -> Vec<Segment> {
     segments
         .into_iter()
@@ -487,7 +493,18 @@ pub fn owned_segments(window: &Window, segments: Vec<Segment>) -> Vec<Segment> {
             let mid = (s.start_ms + s.end_ms) / 2;
             mid >= window.start_ms && mid < window.end_ms
         })
+        .map(|mut s| {
+            s.start_ms = s.start_ms.max(window.start_ms);
+            s
+        })
         .collect()
+}
+
+/// Whisper returned segments and every one is above the no-speech threshold:
+/// the window is confidently speech-free. No segments at all is not enough
+/// (there is no probability to trust).
+pub fn is_confident_silence(segments: &[Segment]) -> bool {
+    !segments.is_empty() && segments.iter().all(|s| s.no_speech_prob > NO_SPEECH_MAX)
 }
 
 fn normalize(text: &str) -> String {
@@ -863,6 +880,36 @@ mod tests {
         let ws = collect(&mut w).await.unwrap();
         assert_eq!(ws.len(), 1);
         assert!(ws.iter().all(|x| x.end_ms > x.start_ms));
+    }
+
+    #[test]
+    fn boundary_segment_start_is_clipped_into_its_window() {
+        let win = Window {
+            index: 1,
+            start_ms: 10_000,
+            end_ms: 40_000,
+            pcm: vec![],
+            pcm_offset_ms: 7_000,
+        };
+        let kept = owned_segments(
+            &win,
+            vec![
+                seg(9_500, 11_000, "straddles", 0.0), // mid 10 250: ours
+                seg(8_000, 9_900, "previous", 0.0),   // mid 8 950: not ours
+            ],
+        );
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].start_ms, kept[0].end_ms), (10_000, 11_000));
+    }
+
+    #[test]
+    fn confident_silence_needs_segments_that_are_all_no_speech() {
+        assert!(!is_confident_silence(&[]));
+        assert!(is_confident_silence(&[seg(0, 1, "x", 0.9)]));
+        assert!(!is_confident_silence(&[
+            seg(0, 1, "x", 0.9),
+            seg(1, 2, "y", 0.1)
+        ]));
     }
 
     #[test]

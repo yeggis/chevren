@@ -446,8 +446,8 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         match &source {
             Some(src) => Some(
                 translate_cues(src, chain, &cfg, |cues| {
-                    let merged = publisher.apply_auto(cues);
-                    async move { publisher.publish(&merged).await }
+                    publisher.apply_auto(cues);
+                    async move { publisher.publish().await }
                 })
                 .await,
             ),
@@ -501,8 +501,14 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         untranslated += tr.untranslated;
         match asr.error {
             Some(e) if asr.unavailable && mode == Some(Mode::AutoThenWhisper) => {
-                // Auto captions alone still work.
+                // Auto captions alone still work for this run, but the run is
+                // NOT complete: Whisper never ran, so `.done` must not claim it
+                // did. A later run (model installed, network back) retries
+                // Whisper and upgrades the captions. With Whisper disabled in
+                // the config the plan is channel-only and never gets here, so
+                // that case still completes.
                 eprintln!("{}", messages::warn_whisper_unavailable(&e.user_message()));
+                whisper_complete = false;
             }
             Some(e) if opts.no_play || asr.unavailable => return Err(e),
             Some(e) => {
@@ -1228,6 +1234,24 @@ mod tests {
         assert_eq!(offsets(&calls)[2], 97_000);
         let cf = cues_file(&f);
         assert_eq!(cf.windows_done, vec![0, 1, 2, 3, 4]);
+    }
+
+    #[tokio::test]
+    async fn unavailable_whisper_after_auto_captions_is_not_complete_and_retries_later() {
+        let mut f = fx(auto_info(), 6, true, false);
+        // Default transcriber: the model is missing.
+        let r = run("u", no_play(), &f.deps).await.unwrap();
+        assert_eq!(r.untranslated, 0);
+        assert!(
+            !f.deps.cache.is_complete("vid1", "tr"),
+            "whisper never ran: not complete"
+        );
+        assert!(!read(&f).is_empty(), "the auto captions are still written");
+        // Next run: the model is there, Whisper runs and the run completes.
+        let calls = with_whisper(&mut f, 70_000, 0);
+        run("u", no_play(), &f.deps).await.unwrap();
+        assert!(!calls.lock().unwrap().is_empty());
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
     }
 
     #[tokio::test]

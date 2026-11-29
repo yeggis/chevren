@@ -97,7 +97,10 @@ pub fn write_srt_atomic(path: &Path, cues: &[Cue]) -> std::io::Result<()> {
         .file_name()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?
         .to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    // Unique per call: two writers of one file must not share a temp file.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
     std::fs::write(&tmp, to_srt(cues))?;
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
@@ -121,6 +124,29 @@ mod tests {
     fn to_srt_formats_index_and_timestamps() {
         let out = to_srt(&[cue(1_500, 3_250, "Merhaba")]);
         assert_eq!(out, "1\n00:00:01,500 --> 00:00:03,250\nMerhaba\n\n");
+    }
+
+    #[test]
+    fn concurrent_atomic_writes_never_collide_or_leave_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.srt");
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let path = path.clone();
+                s.spawn(move || {
+                    for i in 0..50 {
+                        let c = vec![cue(0, 1_000, &format!("t{t} i{i}"))];
+                        write_srt_atomic(&path, &c).unwrap();
+                    }
+                });
+            }
+        });
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["x.srt".to_string()]);
+        assert!(parse_srt(&std::fs::read_to_string(&path).unwrap(), Origin::Channel).is_ok());
     }
 
     #[test]
