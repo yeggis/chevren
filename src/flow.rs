@@ -135,13 +135,24 @@ impl Publisher {
     }
 
     /// Merges one translated Whisper window into the running list.
-    pub fn merge_whisper(&self, w: &WindowOut, translated: &[Cue], now_ms: u64) -> Vec<Cue> {
+    /// Merges translated cues into `[start_ms, end_ms)`; `window` is the
+    /// finished window's index (none for a held sentence finished later).
+    pub fn merge_range(
+        &self,
+        start_ms: u64,
+        end_ms: u64,
+        translated: &[Cue],
+        now_ms: u64,
+        window: Option<usize>,
+    ) -> Vec<Cue> {
         let mut st = self.state.lock().unwrap();
         if !translated.is_empty() {
-            st.cues = merge_window(&st.cues, translated, w.start_ms, w.end_ms, now_ms);
-            st.ranges.push((w.start_ms, w.end_ms));
+            st.cues = merge_window(&st.cues, translated, start_ms, end_ms, now_ms);
+            st.ranges.push((start_ms, end_ms));
         }
-        st.windows_done.push(w.index);
+        if let Some(i) = window {
+            st.windows_done.push(i);
+        }
         st.cues.clone()
     }
 
@@ -448,8 +459,67 @@ pub struct StageOutcome {
     pub merged: usize,
 }
 
+/// A silence longer than this between a held tail and the next window's
+/// first cue means the sentence did end: the tail is translated on its own.
+const TAIL_JOIN_MAX_GAP_MS: u64 = 3_000;
+
+/// Translates `source` (context: `prefix`) and refreshes `prefix` from the
+/// lines that were actually output. Returns how many trailing cues were held
+/// back (sentence cut at the end) and the translated cues.
+async fn translate_source(
+    source: &[Cue],
+    prefix: &mut Vec<String>,
+    hold_tail: bool,
+    chain: &EngineChain,
+    cfg: &Config,
+    out: &mut StageOutcome,
+) -> (usize, Vec<Cue>) {
+    let o = translate_cues_ctx(source, prefix, hold_tail, chain, cfg, |_| {
+        std::future::ready(ControlFlow::Continue(()))
+    })
+    .await;
+    out.untranslated += o.untranslated;
+    let upto = source.len() - o.held;
+    if upto > 0 {
+        let keep = cfg.context_lines.max(1);
+        *prefix = source[upto.saturating_sub(keep)..upto]
+            .iter()
+            .map(|c| c.text.clone())
+            .collect();
+    }
+    (o.held, o.cues)
+}
+
+/// Translates and publishes a held sentence that no later window continues.
+async fn flush_held(
+    held: &mut Vec<Cue>,
+    prefix: &mut Vec<String>,
+    chain: &EngineChain,
+    cfg: &Config,
+    publisher: &Publisher,
+    now_ms: u64,
+    out: &mut StageOutcome,
+) -> ControlFlow<()> {
+    let tail = std::mem::take(held);
+    let (Some(first), Some(last)) = (tail.first(), tail.last()) else {
+        return ControlFlow::Continue(());
+    };
+    let (start, end) = (first.start_ms, last.end_ms.max(first.start_ms + 1));
+    let (_, translated) = translate_source(&tail, prefix, false, chain, cfg, out).await;
+    if publisher.cancel.is_cancelled() {
+        return ControlFlow::Break(());
+    }
+    let all = publisher.merge_range(start, end, &translated, now_ms, None);
+    if !translated.is_empty() {
+        return publisher.publish(&all).await;
+    }
+    ControlFlow::Continue(())
+}
+
 /// Translates each window as it arrives (previous window's last lines as
-/// context), merges it into the running list and publishes.
+/// context), merges it into the running list and publishes. A sentence the
+/// engine reports as cut at the window's end (`open_tail`) is held back and
+/// translated together with the next window's first lines.
 pub async fn translate_stage(
     mut rx: mpsc::Receiver<WindowOut>,
     chain: &EngineChain,
@@ -460,40 +530,235 @@ pub async fn translate_stage(
 ) -> StageOutcome {
     let mut out = StageOutcome::default();
     let mut prefix: Vec<String> = Vec::new();
+    // Source cues of a sentence cut at the end of the previous window.
+    let mut held: Vec<Cue> = Vec::new();
+    let now_of = || match (mode, &playhead) {
+        (Mode::AutoThenWhisper, Some(rx)) => *rx.borrow(),
+        _ => 0,
+    };
     loop {
         let w = tokio::select! {
             w = rx.recv() => w,
             _ = publisher.cancel.cancelled() => None,
         };
         let Some(w) = w else { break };
-        let translated = if w.cues.is_empty() {
-            Vec::new()
+        let joins = match (held.last(), w.cues.first()) {
+            (Some(t), Some(f)) => f.start_ms.saturating_sub(t.end_ms) <= TAIL_JOIN_MAX_GAP_MS,
+            _ => false,
+        };
+        if !joins
+            && flush_held(
+                &mut held,
+                &mut prefix,
+                chain,
+                cfg,
+                publisher,
+                now_of(),
+                &mut out,
+            )
+            .await
+            .is_break()
+        {
+            return out;
+        }
+        let mut source = std::mem::take(&mut held);
+        source.extend(w.cues.iter().cloned());
+        let (n_held, translated) = if source.is_empty() {
+            (0, Vec::new())
         } else {
-            let o = translate_cues_ctx(&w.cues, &prefix, chain, cfg, |_| {
-                std::future::ready(ControlFlow::Continue(()))
-            })
-            .await;
-            out.untranslated += o.untranslated;
-            let keep = cfg.context_lines.max(1);
-            prefix = w.cues[w.cues.len().saturating_sub(keep)..]
-                .iter()
-                .map(|c| c.text.clone())
-                .collect();
-            o.cues
+            translate_source(&source, &mut prefix, true, chain, cfg, &mut out).await
         };
         if publisher.cancel.is_cancelled() {
             break;
         }
-        let now = match (mode, &playhead) {
-            (Mode::AutoThenWhisper, Some(rx)) => *rx.borrow(),
-            _ => 0,
+        // The merge range covers the carried cues (they lie in the previous
+        // window) and stops short of a newly held sentence, which keeps
+        // whatever shows there until the next window finishes it.
+        let start = source
+            .first()
+            .map_or(w.start_ms, |c| c.start_ms.min(w.start_ms));
+        let end = if n_held > 0 {
+            source[source.len() - n_held].start_ms
+        } else {
+            w.end_ms
         };
-        let had = !translated.is_empty();
-        let all = publisher.merge_whisper(&w, &translated, now);
+        held = source.split_off(source.len() - n_held);
+        let all = publisher.merge_range(start, end, &translated, now_of(), Some(w.index));
         out.merged += 1;
-        if had && publisher.publish(&all).await.is_break() {
-            break;
+        if !translated.is_empty() && publisher.publish(&all).await.is_break() {
+            return out;
         }
     }
+    // The audio ended with a sentence still open: translate it as it is.
+    if !publisher.cancel.is_cancelled() {
+        let _ = flush_held(
+            &mut held,
+            &mut prefix,
+            chain,
+            cfg,
+            publisher,
+            now_of(),
+            &mut out,
+        )
+        .await;
+    }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::translate::{Engine, EngineError, Slot};
+    use std::sync::Arc;
+
+    /// Joins each request's lines into one group. The reply is `open_tail`
+    /// when the request has at most `open_up_to` lines, so tests choose which
+    /// calls report a cut sentence. Records every request's lines.
+    struct Joiner {
+        open_up_to: usize,
+        seen: Mutex<Vec<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Engine for Joiner {
+        async fn complete(&self, _m: &str, _k: &str, p: &str) -> Result<String, EngineError> {
+            let v: serde_json::Value =
+                serde_json::from_str(p.rsplit("Input:\n").next().unwrap()).unwrap();
+            let lines: Vec<String> = v["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["text"].as_str().unwrap().to_string())
+                .collect();
+            let ids: Vec<usize> = (1..=lines.len()).collect();
+            let text = format!("tr:{}", lines.join("+"));
+            let open = lines.len() <= self.open_up_to;
+            self.seen.lock().unwrap().push(lines);
+            Ok(serde_json::json!({
+                "groups": [{"ids": ids, "text": text}],
+                "open_tail": open
+            })
+            .to_string())
+        }
+    }
+
+    fn setup(open_up_to: usize) -> (Arc<Joiner>, EngineChain, Publisher, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let j = Arc::new(Joiner {
+            open_up_to,
+            seen: Mutex::new(Vec::new()),
+        });
+        let chain = EngineChain::new(vec![Slot {
+            engine: j.clone(),
+            model: "m".into(),
+            key: "k".into(),
+        }]);
+        let publisher = Publisher::new(
+            dir.path().join("x.srt"),
+            Cache::new(dir.path().join("cache")),
+            "v".into(),
+            "tr".into(),
+            false,
+            None,
+            Instant::now(),
+            CancelToken::new(),
+        );
+        (j, chain, publisher, dir)
+    }
+
+    fn cue(s: u64, e: u64, t: &str) -> Cue {
+        Cue {
+            start_ms: s,
+            end_ms: e,
+            text: t.into(),
+            origin: Origin::Whisper,
+        }
+    }
+
+    fn win(index: usize, start: u64, end: u64, cues: Vec<Cue>) -> WindowOut {
+        WindowOut {
+            index,
+            start_ms: start,
+            end_ms: end,
+            cues,
+        }
+    }
+
+    async fn run_stage(
+        wins: Vec<WindowOut>,
+        chain: &EngineChain,
+        publisher: &Publisher,
+    ) -> StageOutcome {
+        let (tx, rx) = mpsc::channel(8);
+        for w in wins {
+            tx.send(w).await.unwrap();
+        }
+        drop(tx);
+        let cfg = Config::default();
+        translate_stage(rx, chain, &cfg, Mode::WhisperOnly, publisher, None).await
+    }
+
+    fn texts(p: &Publisher) -> Vec<(u64, u64, String)> {
+        p.state
+            .lock()
+            .unwrap()
+            .cues
+            .iter()
+            .map(|c| (c.start_ms, c.end_ms, c.text.clone()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn sentence_cut_at_a_window_edge_is_translated_whole() {
+        // Only the 2-line request (window 0 alone) reports a cut sentence.
+        let (j, chain, publisher, _d) = setup(2);
+        let wins = vec![
+            win(
+                0,
+                0,
+                10_000,
+                vec![cue(5000, 7000, "went to the"), cue(8000, 9500, "big store")],
+            ),
+            win(1, 10_000, 40_000, vec![cue(10_200, 11_000, "and left.")]),
+        ];
+        let out = run_stage(wins, &chain, &publisher).await;
+        let seen = j.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        // The cut sentence goes out again with the next window, never alone.
+        assert_eq!(seen[1], ["went to the", "big store", "and left."]);
+        let cues = texts(&publisher);
+        assert_eq!(cues.len(), 1, "{cues:?}");
+        assert_eq!(cues[0].2, "tr:went to the+big store+and left.");
+        assert_eq!((cues[0].0, cues[0].1), (5000, 11_000));
+        assert_eq!((out.merged, out.untranslated), (2, 0));
+        assert_eq!(publisher.windows_done(), 2);
+    }
+
+    #[tokio::test]
+    async fn held_sentence_is_translated_alone_when_the_audio_ends() {
+        // Every reply says "open", but nothing follows: still output at the end.
+        let (j, chain, publisher, _d) = setup(usize::MAX);
+        let wins = vec![win(0, 0, 10_000, vec![cue(8000, 9500, "and then")])];
+        run_stage(wins, &chain, &publisher).await;
+        assert_eq!(j.seen.lock().unwrap().len(), 2, "held, then flushed");
+        let cues = texts(&publisher);
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].2, "tr:and then");
+    }
+
+    #[tokio::test]
+    async fn held_sentence_is_not_joined_across_a_long_silence() {
+        let (j, chain, publisher, _d) = setup(1);
+        let wins = vec![
+            win(0, 0, 10_000, vec![cue(8000, 9500, "first")]),
+            win(1, 10_000, 40_000, vec![cue(30_000, 31_000, "second one")]),
+        ];
+        run_stage(wins, &chain, &publisher).await;
+        let seen = j.seen.lock().unwrap().clone();
+        assert_eq!(seen[0], ["first"]);
+        assert_eq!(seen[1], ["first"], "flushed on its own");
+        assert_eq!(seen[2], ["second one"]);
+        let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
+        assert_eq!(t, ["tr:first", "tr:second one"]);
+    }
 }

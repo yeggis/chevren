@@ -16,6 +16,10 @@ pub struct PipelineOutput {
     pub untranslated: usize,
     /// True when `on_batch` asked to stop while cues were still unprocessed.
     pub stopped: bool,
+    /// Trailing source cues withheld because their sentence continues past
+    /// the end of `source` (only with `hold_tail`); the caller prepends them
+    /// to the next source. Never counted in `untranslated`.
+    pub held: usize,
 }
 
 /// Translates `source` batch by batch, grouping caption lines into sentences.
@@ -36,14 +40,18 @@ where
     F: FnMut(&[Cue]) -> Fut,
     Fut: Future<Output = ControlFlow<()>>,
 {
-    translate_cues_ctx(source, &[], chain, cfg, on_batch).await
+    translate_cues_ctx(source, &[], false, chain, cfg, on_batch).await
 }
 
 /// Like [`translate_cues`], but the first request also sees `prefix` (source
 /// lines that precede `source`, e.g. the previous Whisper window) as context.
+/// With `hold_tail`, an `open_tail` reply on the last batch withholds that
+/// last group too (see [`PipelineOutput::held`]) so a sentence cut at the
+/// end of `source` is translated whole together with what follows.
 pub async fn translate_cues_ctx<F, Fut>(
     source: &[Cue],
     prefix: &[String],
+    hold_tail: bool,
     chain: &EngineChain,
     cfg: &Config,
     mut on_batch: F,
@@ -63,6 +71,7 @@ where
     let mut start = 0;
     let mut carried = 0;
     let mut stopped = false;
+    let mut held = 0;
 
     while start < source.len() {
         let size = if start == 0 { first } else { regular };
@@ -95,12 +104,17 @@ where
         let translation = chain.translate(&req).await;
         let mut groups = translation.groups;
         carried = 0;
-        if translation.open_tail && end < source.len() {
+        let last_batch = end >= source.len();
+        if translation.open_tail && (!last_batch || hold_tail) {
             if let Some(tail) = groups.last() {
                 let tail_len = tail.last - tail.first + 1;
                 // Keep the next request within 2x the regular batch size.
                 if tail_len <= regular {
-                    carried = tail_len;
+                    if last_batch {
+                        held = tail_len;
+                    } else {
+                        carried = tail_len;
+                    }
                     groups.pop();
                 }
             }
@@ -138,6 +152,7 @@ where
         cues,
         untranslated,
         stopped,
+        held,
     }
 }
 
@@ -292,10 +307,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn open_tail_on_the_last_batch_is_held_only_when_asked() {
+        // [2, 3]: the last group (3 lines) continues past the end.
+        let plan = |_: usize, _: usize| (vec![2, 3], true);
+        // (hold_tail, expected held lines, expected output events)
+        for (hold, held, events) in [(true, 3, 1), (false, 0, 2)] {
+            let (_f, chain) = setup_plan(|_| Ok(()), plan);
+            let out = translate_cues_ctx(&cues(5), &[], hold, &chain, &cfg(8, 30, 5), |_| {
+                std::future::ready(ControlFlow::Continue(()))
+            })
+            .await;
+            assert_eq!(out.held, held, "hold={hold}");
+            assert_eq!(out.cues.len(), events, "hold={hold}");
+            assert_eq!(out.untranslated, 0);
+        }
+    }
+
+    #[tokio::test]
     async fn prefix_lines_fill_the_first_requests_context() {
         let (f, chain) = setup(|_| Ok(()));
         let prefix: Vec<String> = ["p0", "p1", "p2", "p3"].map(String::from).to_vec();
-        translate_cues_ctx(&cues(3), &prefix, &chain, &cfg(8, 30, 5), |_| {
+        translate_cues_ctx(&cues(3), &prefix, false, &chain, &cfg(8, 30, 5), |_| {
             std::future::ready(ControlFlow::Continue(()))
         })
         .await;
