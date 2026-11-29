@@ -36,6 +36,18 @@ api_keys = []
 
 **Privacy warning:** on the Gemini free tier, Google may use your submitted text (the subtitles) to improve its products and train models. Use a paid key or a local engine if that matters to you. Never share your config file; it holds your API keys.
 
+### Subtitle appearance
+
+Subtitles are drawn on a translucent dark box so they stay readable over subtitles burned into the video. mpv cannot blur the video behind the text, so this is a tinted box, not real frosted glass.
+
+```toml
+[subtitle]
+style = "box"            # or "outline" for plain outlined text
+back_color = "#C0101418" # mpv #AARRGGBB (AA = opacity)
+font_size = 44
+margin_y = 40
+```
+
 ## Usage
 
 ```sh

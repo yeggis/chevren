@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{PlayerError, SubPlayer};
+use crate::config::{SubtitleMode, SubtitleStyle};
 
 /// One IPC command line: `{"command":[...],"request_id":n}\n`.
 pub fn command_json(args: &[&str], request_id: u64) -> String {
@@ -125,6 +126,23 @@ impl MpvIpc {
     }
 }
 
+/// Command-line arguments for mpv, including subtitle styling.
+pub fn mpv_args(media: &str, socket: &Path, style: &SubtitleStyle) -> Vec<String> {
+    let mut args = vec![
+        format!("--input-ipc-server={}", socket.display()),
+        "--force-window=yes".to_string(),
+        format!("--sub-font-size={}", style.font_size),
+        format!("--sub-margin-y={}", style.margin_y),
+    ];
+    if style.style == SubtitleMode::Box {
+        args.push("--sub-border-style=background-box".into());
+        args.push(format!("--sub-back-color={}", style.back_color));
+        args.push("--sub-shadow-offset=0".into());
+    }
+    args.push(media.to_string());
+    args
+}
+
 pub struct Mpv {
     child: tokio::process::Child,
     ipc: MpvIpc,
@@ -132,12 +150,14 @@ pub struct Mpv {
 
 impl Mpv {
     /// Starts mpv on `media` and connects to its IPC socket.
-    pub async fn launch(media: &str, socket: &Path) -> Result<Mpv, PlayerError> {
+    pub async fn launch(
+        media: &str,
+        socket: &Path,
+        style: &SubtitleStyle,
+    ) -> Result<Mpv, PlayerError> {
         let _ = std::fs::remove_file(socket);
         let mut child = tokio::process::Command::new("mpv")
-            .arg(format!("--input-ipc-server={}", socket.display()))
-            .arg("--force-window=yes")
-            .arg(media)
+            .args(mpv_args(media, socket, style))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -199,6 +219,37 @@ impl SubPlayer for Mpv {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mpv_args_box_style() {
+        let a = mpv_args("URL", Path::new("/s.sock"), &SubtitleStyle::default());
+        assert_eq!(
+            a,
+            vec![
+                "--input-ipc-server=/s.sock",
+                "--force-window=yes",
+                "--sub-font-size=44",
+                "--sub-margin-y=40",
+                "--sub-border-style=background-box",
+                "--sub-back-color=#C0101418",
+                "--sub-shadow-offset=0",
+                "URL",
+            ]
+        );
+    }
+
+    #[test]
+    fn mpv_args_outline_has_no_box() {
+        let style = SubtitleStyle {
+            style: SubtitleMode::Outline,
+            ..SubtitleStyle::default()
+        };
+        let a = mpv_args("URL", Path::new("/s.sock"), &style);
+        assert!(a.iter().any(|x| x == "--sub-font-size=44"));
+        assert!(!a.iter().any(|x| x.contains("background-box")));
+        assert!(!a.iter().any(|x| x.starts_with("--sub-back-color")));
+        assert_eq!(a.last().unwrap(), "URL");
+    }
 
     #[test]
     fn command_json_shape() {

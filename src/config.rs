@@ -49,6 +49,37 @@ impl std::fmt::Debug for EngineConfig {
     }
 }
 
+/// How subtitles are drawn by the player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleMode {
+    /// Translucent background box behind the text.
+    Box,
+    /// Plain outlined text.
+    Outline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtitleStyle {
+    pub style: SubtitleMode,
+    /// mpv `#AARRGGBB` background colour (used by `box`).
+    pub back_color: String,
+    pub font_size: u32,
+    pub margin_y: u32,
+}
+
+impl Default for SubtitleStyle {
+    fn default() -> Self {
+        SubtitleStyle {
+            style: SubtitleMode::Box,
+            back_color: "#C0101418".into(),
+            font_size: 44,
+            margin_y: 40,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -60,6 +91,7 @@ pub struct Config {
     /// Most caption lines grouped into one translated sentence.
     pub max_group_lines: usize,
     pub protected_names: Vec<String>,
+    pub subtitle: SubtitleStyle,
     pub engines: Vec<EngineConfig>,
 }
 
@@ -73,6 +105,7 @@ impl Default for Config {
             context_lines: 5,
             max_group_lines: 4,
             protected_names: Vec::new(),
+            subtitle: SubtitleStyle::default(),
             engines: Vec::new(),
         }
     }
@@ -157,6 +190,26 @@ mod tests {
         assert_eq!(cfg.source_lang, "en");
         assert_eq!(cfg.batch_lines, 30);
         assert_eq!(cfg.max_group_lines, 4);
+    }
+
+    #[test]
+    fn subtitle_defaults() {
+        let s = Config::default().subtitle;
+        assert_eq!(s.style, SubtitleMode::Box);
+        assert_eq!(s.back_color, "#C0101418");
+        assert_eq!((s.font_size, s.margin_y), (44, 40));
+    }
+
+    #[test]
+    fn subtitle_section_parses_partially() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[subtitle]\nstyle = \"outline\"\nfont_size = 30\n").unwrap();
+        let s = Config::load_or_init(&path).unwrap().subtitle;
+        assert_eq!(s.style, SubtitleMode::Outline);
+        assert_eq!(s.font_size, 30);
+        assert_eq!(s.margin_y, 40);
+        assert_eq!(s.back_color, "#C0101418");
     }
 
     #[test]

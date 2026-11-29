@@ -4,7 +4,7 @@
 pub const ABOUT: &str = "YouTube altyazılarını gerçek zamanlı çevirir";
 
 /// Commented default config file written on first run.
-pub const DEFAULT_CONFIG: &str = r#"# chevren ayar dosyası
+pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 # Silinen veya boş bırakılan alanlar varsayılana döner.
 
 # Kaynak ve hedef dil kodları (--from / --to bayrakları bunları ezer).
@@ -21,6 +21,15 @@ pub const DEFAULT_CONFIG: &str = r#"# chevren ayar dosyası
 # Çevrilmeden bırakılacak özel adlar.
 # protected_names = []
 
+# Altyazı görünümü (mpv). "box" yarı saydam koyu zemin çizer; videodaki
+# gömülü altyazıyı bastırır. "outline" yalnız konturlu yazıdır.
+# back_color: #AARRGGBB (AA = saydamlık).
+# [subtitle]
+# style = "box"
+# back_color = "#C0101418"
+# font_size = 44
+# margin_y = 40
+
 # Çeviri motorları, sırayla denenir. En az bir motor gerekir.
 # Anahtarlarınızı buraya yazın; asla paylaşmayın.
 #
@@ -34,7 +43,7 @@ pub const DEFAULT_CONFIG: &str = r#"# chevren ayar dosyası
 # base_url = "http://localhost:11434/v1"
 # models = ["YOUR_MODEL_NAME"]
 # api_keys = []
-"#;
+"##;
 
 pub const ERR_NO_CAPTIONS: &str =
     "bu videoda kullanılabilir altyazı yok (Whisper desteği bir sonraki sürümde)";

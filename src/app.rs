@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 
 use crate::cache::Cache;
-use crate::config::{Config, ConfigError};
+use crate::config::{Config, ConfigError, SubtitleStyle};
 use crate::cue::{Cue, Origin};
 use crate::messages;
 use crate::pipeline::translate_cues;
@@ -73,7 +73,11 @@ pub struct RunReport {
 type InfoFn = Box<dyn Fn(&str) -> BoxFuture<'static, Result<VideoInfo, SourceError>> + Send + Sync>;
 type FetchFn = Box<dyn Fn(&str) -> BoxFuture<'static, Result<String, SourceError>> + Send + Sync>;
 type PlayerFn = Box<
-    dyn Fn(&str, &Path) -> BoxFuture<'static, Result<Box<dyn SubPlayer>, PlayerError>>
+    dyn Fn(
+            &str,
+            &Path,
+            &SubtitleStyle,
+        ) -> BoxFuture<'static, Result<Box<dyn SubPlayer>, PlayerError>>
         + Send
         + Sync,
 >;
@@ -102,10 +106,10 @@ impl Deps {
                 Box::pin(async move { fetch_text(&u).await })
             }),
             chain: None,
-            player: Box::new(|media, socket| {
-                let (m, s) = (media.to_string(), socket.to_path_buf());
+            player: Box::new(|media, socket, style| {
+                let (m, s, st) = (media.to_string(), socket.to_path_buf(), style.clone());
                 Box::pin(async move {
-                    let mpv = Mpv::launch(&m, &s).await?;
+                    let mpv = Mpv::launch(&m, &s, &st).await?;
                     Ok(Box::new(mpv) as Box<dyn SubPlayer>)
                 })
             }),
@@ -121,9 +125,14 @@ fn socket_path() -> PathBuf {
 }
 
 /// Plays a finished subtitle file and waits for the player to exit.
-async fn play_static(deps: &Deps, media: &str, srt: &Path) -> Result<(), AppError> {
+async fn play_static(
+    deps: &Deps,
+    media: &str,
+    srt: &Path,
+    style: &SubtitleStyle,
+) -> Result<(), AppError> {
     let socket = socket_path();
-    let mut player = (deps.player)(media, &socket).await?;
+    let mut player = (deps.player)(media, &socket, style).await?;
     let res = player.add_sub(srt).await;
     match res {
         Ok(()) => player.wait().await,
@@ -161,7 +170,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     if deps.cache.is_complete(&info.id, &lang) {
         report.from_cache = true;
         if !opts.no_play {
-            play_static(deps, input, &srt).await?;
+            play_static(deps, input, &srt, &cfg.subtitle).await?;
         }
         return Ok(report);
     }
@@ -178,7 +187,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
             write_srt_atomic(&srt, &cues)?;
             deps.cache.mark_complete(&info.id, &lang)?;
             if !opts.no_play {
-                play_static(deps, input, &srt).await?;
+                play_static(deps, input, &srt, &cfg.subtitle).await?;
             }
             return Ok(report);
         }
@@ -208,7 +217,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         Arc::new(tokio::sync::Mutex::new(if opts.no_play {
             None
         } else {
-            Some((deps.player)(input, &socket).await?)
+            Some((deps.player)(input, &socket, &cfg.subtitle).await?)
         }));
 
     let first_sub: Arc<Mutex<Option<Duration>>> = Arc::new(Mutex::new(None));
@@ -385,7 +394,7 @@ mod tests {
                 Box::pin(async move { Ok(b) })
             }),
             chain: with_chain.then(|| chain(&engine_calls)),
-            player: Box::new(|_, _| Box::pin(async { Err(PlayerError::MpvMissing) })),
+            player: Box::new(|_, _, _| Box::pin(async { Err(PlayerError::MpvMissing) })),
         };
         Fx {
             _dir: dir,
@@ -488,7 +497,7 @@ mod tests {
     fn with_player(f: &mut Fx, close_on: usize) -> Arc<Mutex<Vec<String>>> {
         let log = Arc::new(Mutex::new(Vec::new()));
         let l = log.clone();
-        f.deps.player = Box::new(move |_, _| {
+        f.deps.player = Box::new(move |_, _, _| {
             let l = l.clone();
             Box::pin(async move { Ok(Box::new(Fake { log: l, close_on }) as Box<dyn SubPlayer>) })
         });

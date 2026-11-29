@@ -36,6 +36,18 @@ api_keys = []
 
 **Gizlilik uyarısı:** Gemini ücretsiz katmanında gönderdiğin metinler (altyazılar) Google tarafından ürünlerini geliştirmek ve modelleri eğitmek için kullanılabilir. Bu seni ilgilendiriyorsa ücretli anahtar ya da yerel motor kullan. Ayar dosyasını kimseyle paylaşma; API anahtarların içinde.
 
+### Altyazı görünümü
+
+Altyazılar yarı saydam koyu bir zemin üzerine çizilir; böylece videoya gömülü altyazının üstünde de okunur. mpv yazının arkasını bulanıklaştıramaz; bu yüzden gerçek buzlu cam değil, renkli bir zemindir.
+
+```toml
+[subtitle]
+style = "box"            # ya da düz konturlu yazı için "outline"
+back_color = "#C0101418" # mpv #AARRGGBB (AA = opaklık)
+font_size = 44
+margin_y = 40
+```
+
 ## Kullanım
 
 ```sh
