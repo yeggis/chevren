@@ -38,6 +38,13 @@ const NEUTRAL: i64 = 24;
 const GOOD: i64 = 2;
 const AFTER_CONJ: i64 = 30;
 const LONE_SHORT: i64 = 1000;
+/// Events shorter than this many characters read as orphan fragments.
+const MIN_EVENT_CHARS: usize = 28;
+/// Penalty (per event) for an event under ~20 chars, or under 1 s, that
+/// does not end a sentence.
+const ORPHAN: i64 = 60;
+const ORPHAN_CHARS: usize = 20;
+const ORPHAN_MS: u64 = 1000;
 
 struct Words {
     conj: &'static [&'static str],
@@ -248,7 +255,7 @@ impl<'a> Layout<'a> {
     }
 
     /// Splits all tokens into exactly `k` events minimising cost.
-    fn split(&self, k_min: usize) -> Vec<(usize, usize)> {
+    fn split(&self, k_min: usize, dur: u64) -> Vec<(usize, usize)> {
         let n = self.toks.len();
         let cap = self.max_lines * (self.max_chars + 1);
         let longest = self.len.iter().copied().max().unwrap_or(0);
@@ -266,6 +273,15 @@ impl<'a> Layout<'a> {
             v
         };
         let total = self.width(0, n) as i64;
+        let orphan = |i: usize, j: usize| -> i64 {
+            let share = dur * self.width(i, j) as u64 / total.max(1) as u64;
+            let short = self.width(i, j) < ORPHAN_CHARS || share < ORPHAN_MS;
+            if short && !ends_sentence(self.toks[j - 1]) {
+                ORPHAN
+            } else {
+                0
+            }
+        };
         let mut k = k_min.clamp(1, n);
         loop {
             let avg = total / k as i64;
@@ -288,7 +304,7 @@ impl<'a> Layout<'a> {
                             }
                         };
                         let Some(ec) = ecost(i, j) else { continue };
-                        let cost = base + ec + (self.width(i, j) as i64 - avg).abs();
+                        let cost = base + ec + (self.width(i, j) as i64 - avg).abs() + orphan(i, j);
                         if row[j].is_none_or(|c| cost < c) {
                             row[j] = Some(cost);
                             back[j] = i;
@@ -343,8 +359,11 @@ pub fn layout_group(text: &str, src: &[Cue], lang: &str, rules: &LayoutRules) ->
     }
     let max_dur = rules.max_duration_ms.max(1);
     let k_dur = dur.div_ceil(max_dur).max(1) as usize;
-    let k_dur = k_dur.min(n).min(dur.max(1) as usize);
-    let mut events = lay.split(k_dur);
+    // Long but short-textured groups are not cut into orphan fragments: the
+    // cue stays whole and `finalize_timing` trims it to the maximum duration.
+    let by_text = (lay.width(0, n) / MIN_EVENT_CHARS).max(1);
+    let k_dur = k_dur.min(n).min(dur.max(1) as usize).min(by_text);
+    let mut events = lay.split(k_dur, dur);
     // Uneven text shares can push an event past the maximum duration; add
     // events until every proportional share fits (or nothing is left to split).
     let too_long = |ev: &[(usize, usize)]| {
@@ -352,8 +371,8 @@ pub fn layout_group(text: &str, src: &[Cue], lang: &str, rules: &LayoutRules) ->
         ev.iter()
             .any(|&(a, b)| dur * lay.width(a, b) as u64 / total.max(1) > max_dur)
     };
-    while events.len() < n.min(dur as usize) && too_long(&events) {
-        events = lay.split(events.len() + 1);
+    while events.len() < n.min(dur as usize).min(by_text) && too_long(&events) {
+        events = lay.split(events.len() + 1, dur);
     }
     let k = events.len();
     if k == 1 {
@@ -641,11 +660,49 @@ mod tests {
     }
 
     #[test]
-    fn over_long_group_duration_is_split_even_if_text_fits() {
+    fn short_text_over_long_duration_stays_one_event() {
+        // 36 chars over 20 s: splitting would only leave 12-char orphans;
+        // `finalize_timing` shortens the cue to 7 s instead.
         let src = [cue(0, 20000, "a")];
         let out = layout_group("Kısa ama çok uzun süren bir cümle bu", &src, "tr", &rules());
-        assert!(out.len() >= 3, "{out:?}");
-        assert!(out.iter().all(|c| c.end_ms - c.start_ms <= 7000));
+        assert_eq!(out.len(), 1, "{out:?}");
+        let mut cues = out;
+        finalize_timing(&mut cues, &rules());
+        assert!(cues[0].end_ms - cues[0].start_ms <= 7000);
+    }
+
+    #[test]
+    fn long_group_does_not_leave_tiny_orphan_events() {
+        // Real case (RHUbOjmO7nw): a 70-char sentence over a long source span
+        // used to become "Günümüz dijital dünyasında" / "teknoloji hayatımızın" / ...
+        let t = "Günümüz dijital dünyasında teknoloji hayatımızın her yönünü etkiliyor,";
+        for total in [8000u64, 12000, 16000, 20000] {
+            let src = [
+                cue(140, 140 + total / 2, "a"),
+                cue(140 + total / 2, 140 + total, "b"),
+            ];
+            let out = layout_group(t, &src, "tr", &rules());
+            assert_eq!(out.len(), 2, "total={total}: {out:?}");
+            for c in &out {
+                assert!(len(&c.text.replace('\n', " ")) >= 20, "orphan: {c:?}");
+            }
+            assert_eq!(
+                out.iter()
+                    .map(|c| c.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                t
+            );
+        }
+    }
+
+    #[test]
+    fn group_that_fits_one_event_is_not_split_within_max_duration() {
+        let t = "Günümüz dijital dünyasında teknoloji hayatımızın her yönünü etkiliyor,";
+        for total in [3000u64, 5000, 7000] {
+            let out = layout_group(t, &[cue(0, total, "a")], "tr", &rules());
+            assert_eq!(out.len(), 1, "total={total}: {out:?}");
+        }
     }
 
     #[test]
