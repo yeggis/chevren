@@ -22,10 +22,29 @@
   const TOAST = tr
     ? 'chevren açılmadıysa: `chevren setup` çalıştırın'
     : 'If chevren did not open, run: `chevren setup`';
-  const SVG =
-    '<svg viewBox="0 0 36 36" width="100%" height="100%" aria-hidden="true">' +
-    '<path d="M8 9h20a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H17l-6 5v-5H8a2 2 0 0 1-2-2V11a2 2 0 0 1 2-2z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>' +
-    '<text x="18" y="21" text-anchor="middle" font-size="9" font-weight="700" font-family="Arial,sans-serif" fill="#fff">TR</text></svg>';
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  // Built with createElementNS (no innerHTML): YouTube enforces Trusted Types,
+  // and assigning a plain string to innerHTML throws there.
+  function makeIcon() {
+    const el = (name, attrs) => {
+      const n = document.createElementNS(SVG_NS, name);
+      for (const k in attrs) n.setAttribute(k, attrs[k]);
+      return n;
+    };
+    const svg = el('svg', { viewBox: '0 0 36 36', width: '100%', height: '100%', 'aria-hidden': 'true' });
+    svg.appendChild(el('path', {
+      d: 'M8 9h20a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H17l-6 5v-5H8a2 2 0 0 1-2-2V11a2 2 0 0 1 2-2z',
+      fill: 'none', stroke: '#fff', 'stroke-width': '2', 'stroke-linejoin': 'round'
+    }));
+    const text = el('text', {
+      x: '18', y: '21', 'text-anchor': 'middle', 'font-size': '9', 'font-weight': '700',
+      'font-family': 'Arial,sans-serif', fill: '#fff'
+    });
+    text.textContent = 'TR';
+    svg.appendChild(text);
+    return svg;
+  }
 
   function videoId() {
     const url = new URL(location.href);
@@ -51,7 +70,8 @@
     const id = videoId();
     if (!id) return;
     const video = document.querySelector('video');
-    const t = video ? Math.floor(video.currentTime) || 0 : 0;
+    const raw = video ? Math.floor(video.currentTime) || 0 : 0;
+    const t = Math.min(Math.max(raw, 0), 86400);
     if (video) video.pause();
     location.href = 'chevren://open?v=' + id + '&t=' + t;
     setTimeout(toast, 1500);
@@ -62,7 +82,7 @@
     b.setAttribute(ATTR, floating ? 'floating' : 'native');
     b.title = TITLE;
     b.setAttribute('aria-label', TITLE);
-    b.innerHTML = SVG;
+    b.appendChild(makeIcon());
     b.addEventListener('click', onClick);
     b.style.cssText = floating
       ? 'position:fixed;bottom:20px;right:20px;z-index:2147483646;width:44px;height:44px;padding:8px;' +

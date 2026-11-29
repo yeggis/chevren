@@ -50,6 +50,7 @@ jobs:
           cargo install cargo-generate-rpm --locked
           cargo build --release --locked
           packaging/ci/check-portable.sh target/release/chevren
+          mkdir -p dist
           cargo generate-rpm --output dist/
       - uses: actions/upload-artifact@v4
         with:

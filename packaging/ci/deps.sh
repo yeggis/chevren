@@ -18,5 +18,11 @@ case "$distro" in
     ;;
 esac
 if ! command -v cargo >/dev/null 2>&1; then
-  curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+  # Throwaway CI container: fetch the official rustup installer over HTTPS to a
+  # file (no `curl | sh`), then run it. Distro rust packages are not used: they
+  # lag behind the MSRV (1.85) on Ubuntu and are not pinned on Arch/Fedora, so
+  # one rustup path keeps all three distros on the same toolchain.
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+  sh /tmp/rustup-init.sh -y --profile minimal
+  rm -f /tmp/rustup-init.sh
 fi
