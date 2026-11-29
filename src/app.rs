@@ -257,6 +257,14 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
                     *guard = None;
                     ControlFlow::Break(())
                 }
+                // A later reload may fail while mpv is busy; the first
+                // subtitle works and the next batch reloads again.
+                Err(e) if !first => {
+                    if std::env::var_os("CHEVREN_DEBUG").is_some() {
+                        eprintln!("chevren: sub-reload skipped: {e}");
+                    }
+                    ControlFlow::Continue(())
+                }
                 Err(e) => {
                     *failure.lock().unwrap() = Some(e.into());
                     ControlFlow::Break(())
@@ -523,6 +531,8 @@ mod tests {
     struct Fake {
         log: Arc<Mutex<Vec<String>>>,
         close_on: usize,
+        /// Every `reload_sub` fails with an mpv-reported error when set.
+        reload_io_err: bool,
     }
 
     #[async_trait::async_trait]
@@ -541,6 +551,9 @@ mod tests {
             if l.len() >= self.close_on {
                 return Err(PlayerError::Closed);
             }
+            if self.reload_io_err {
+                return Err(PlayerError::Io("error running command".into()));
+            }
             Ok(())
         }
         async fn wait(&mut self) {
@@ -549,11 +562,21 @@ mod tests {
     }
 
     fn with_player(f: &mut Fx, close_on: usize) -> Arc<Mutex<Vec<String>>> {
+        with_player_io(f, close_on, false)
+    }
+
+    fn with_player_io(f: &mut Fx, close_on: usize, reload_io_err: bool) -> Arc<Mutex<Vec<String>>> {
         let log = Arc::new(Mutex::new(Vec::new()));
         let l = log.clone();
         f.deps.player = Box::new(move |_, _, _| {
             let l = l.clone();
-            Box::pin(async move { Ok(Box::new(Fake { log: l, close_on }) as Box<dyn SubPlayer>) })
+            Box::pin(async move {
+                Ok(Box::new(Fake {
+                    log: l,
+                    close_on,
+                    reload_io_err,
+                }) as Box<dyn SubPlayer>)
+            })
         });
         log
     }
@@ -572,6 +595,21 @@ mod tests {
     async fn playing_run_adds_reloads_then_waits() {
         let mut f = fx(info(&["en"]), 50, true, false);
         let log = with_player(&mut f, usize::MAX);
+        let r = run("u", RunOptions::default(), &f.deps).await.unwrap();
+        assert!(r.first_sub_after.is_some());
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["add", "reload", "reload", "wait"]
+        );
+    }
+
+    #[tokio::test]
+    async fn failing_reload_does_not_kill_the_run() {
+        // Real run: mpv answered `sub-reload` with "error running command"
+        // while still loading the media. The first subtitle already worked.
+        let mut f = fx(info(&["en"]), 50, true, false);
+        let log = with_player_io(&mut f, usize::MAX, true);
         let r = run("u", RunOptions::default(), &f.deps).await.unwrap();
         assert!(r.first_sub_after.is_some());
         assert!(f.deps.cache.is_complete("vid1", "tr"));

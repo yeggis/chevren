@@ -27,6 +27,8 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 /// `sub-add` is retried while mpv is still loading the media.
 const ADD_SUB_RETRY_EVERY: Duration = Duration::from_millis(250);
 const ADD_SUB_RETRY_TOTAL: Duration = Duration::from_secs(30);
+/// `sub-reload` fails the same way until mpv has finished loading.
+const RELOAD_RETRY_TOTAL: Duration = Duration::from_secs(10);
 
 #[cfg(unix)]
 fn io_err(e: std::io::Error) -> PlayerError {
@@ -64,10 +66,18 @@ impl MpvIpc {
     /// Sends a command and waits for the matching reply, at most `timeout`.
     #[cfg(unix)]
     pub async fn command(&mut self, args: &[&str]) -> Result<(), PlayerError> {
-        match tokio::time::timeout(self.timeout, self.command_inner(args)).await {
+        let r = match tokio::time::timeout(self.timeout, self.command_inner(args)).await {
             Ok(r) => r,
             Err(_) => Err(PlayerError::Io("timeout".into())),
+        };
+        if let Err(e) = &r {
+            // Only the command name, never its arguments.
+            debug_warn(&format!(
+                "mpv command `{}` failed: {e}",
+                args.first().copied().unwrap_or("?")
+            ));
         }
+        r
     }
 
     /// Like `command`, but retries mpv-reported errors (`Io`) until `total`
@@ -387,7 +397,10 @@ impl Mpv {
     }
 
     pub async fn reload_sub(&mut self) -> Result<(), PlayerError> {
-        self.ipc.command(&["sub-reload"]).await
+        // Fails with "error running command" while the media still loads.
+        self.ipc
+            .command_retry(&["sub-reload"], ADD_SUB_RETRY_EVERY, RELOAD_RETRY_TOTAL)
+            .await
     }
 }
 
