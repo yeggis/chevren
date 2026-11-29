@@ -72,7 +72,7 @@ position = "bottom"         # or "top"
 margin = 24
 ```
 
-If the video has burned-in subtitles at the bottom, try `position = "top"`. The glass box needs a working GPU renderer (`gpu-next`); if it is not in use, chevren warns once (with `CHEVREN_DEBUG=1`) and falls back to mpv's own square background box. With `preset = "classic"`, `blur > 0` blurs a full-width band behind the subtitle as before.
+If the video has burned-in subtitles at the bottom, try `position = "top"`. The glass box needs a working GPU renderer (`gpu-next`); if it is not in use, or the shader fails to load or compile, chevren prints one warning on stderr and switches to mpv's own square background box. With `preset = "classic"`, `blur > 0` blurs a full-width band behind the subtitle as before.
 
 Invalid colours, opacities, sizes or choices stop chevren with a clear message. The older keys `style`, `back_color` and `margin_y` are still read; the new keys win when both are present.
 

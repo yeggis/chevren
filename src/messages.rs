@@ -108,3 +108,9 @@ pub fn err_bad_size(value: &str) -> String {
         "[subtitle] font_size: geçersiz değer \"{value}\"; 6-200 arası bir sayı ya da \"%1-%20\" biçiminde (örn. \"4.2%\") olmalı"
     )
 }
+
+/// Printed once on stderr when the glass shader cannot be used and the
+/// subtitles fall back to mpv's own square background box.
+pub fn warn_glass_fallback(reason: &str) -> String {
+    format!("chevren: cam efekti kullanılamadı ({reason}); altyazı düz kutu arka planına geçti")
+}

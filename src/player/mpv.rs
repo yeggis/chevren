@@ -417,9 +417,17 @@ pub fn box_commands(
         .collect()
 }
 
+/// mpv's own `sub-outline-size` default (px of the 720 space).
+const MPV_DEFAULT_OUTLINE: f32 = 1.65;
+
 /// IPC commands that switch to mpv's own square box when the shader path is
 /// unavailable (no gpu-next, shader errors).
 pub fn fallback_commands(style: &SubtitleStyle) -> Vec<String> {
+    // Only the glass box has nothing else to stand on; a native box is
+    // already mpv's own, and "no box" was the user's choice.
+    if style.box_kind != BoxKind::Glass {
+        return Vec::new();
+    }
     let set = |k: &str, v: &str| command_json(&["set_property", k, v], 0);
     vec![
         set("sub-border-style", "background-box"),
@@ -430,6 +438,19 @@ pub fn fallback_commands(style: &SubtitleStyle) -> Vec<String> {
         set(
             "sub-shadow-offset",
             &format!("{}", (style.padding_y * style.font_size).round()),
+        ),
+        // In this border style the outline size is the box's padding; the
+        // glass look had set it to 0 (no outline).
+        set(
+            "sub-outline-size",
+            &format!(
+                "{}",
+                if style.edge == Edge::Outline {
+                    OUTLINE_BOXED
+                } else {
+                    MPV_DEFAULT_OUTLINE
+                }
+            ),
         ),
     ]
 }
@@ -453,6 +474,14 @@ pub fn parse_sub_text_event(line: &str) -> Option<String> {
     Some(data.as_str().unwrap_or("").to_string())
 }
 
+/// True for the reply (success or not) to one of our request-id-0 commands.
+pub fn is_param_reply(line: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+        return false;
+    };
+    v["request_id"].as_u64() == Some(0) && v["error"].as_str().is_some()
+}
+
 /// True for the failed reply to one of our parameter commands.
 pub fn is_failed_command_reply(line: &str) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
@@ -460,6 +489,82 @@ pub fn is_failed_command_reply(line: &str) -> bool {
     };
     v["request_id"].as_u64() == Some(0) && v["error"].as_str().is_some_and(|e| e != "success")
 }
+
+/// request_id of our `vo-passes` query (0 is the parameter commands).
+const PASSES_REQUEST_ID: u64 = 9;
+
+/// Log lines libplacebo / mpv print when a user shader cannot be used.
+const SHADER_ERRORS: [&str; 4] = [
+    "Failed to parse user shader",
+    "Failed creating render pass",
+    "Failed executing hook",
+    "shaderc compile status 'error'",
+];
+
+/// Reason (first line of the log text) when `line` is an mpv `log-message`
+/// event saying our shader at `shader` failed to load, parse, compile or
+/// run. `None` for everything else, including the shader-source dump that
+/// follows a compile error.
+pub fn shader_failure(line: &str, shader: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    if v["event"].as_str() != Some("log-message") || v["level"].as_str() != Some("error") {
+        return None;
+    }
+    let text = v["text"].as_str()?.lines().next()?.trim();
+    let prefix = v["prefix"].as_str().unwrap_or("");
+    let ours = prefix.starts_with("vo/") && SHADER_ERRORS.iter().any(|e| text.contains(e));
+    let missing = text.contains(shader) && (text.contains("open") || text.contains("Open"));
+    (ours || missing).then(|| text.to_string())
+}
+
+/// Whether our hook's render pass shows up in `vo-passes`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PassHealth {
+    Running,
+    Missing,
+    /// Nothing rendered yet (or property unavailable): no verdict.
+    Unknown,
+}
+
+/// Judges a `vo-passes` value: our shader's passes are described "glass ...".
+pub fn shader_pass_health(passes: &serde_json::Value) -> PassHealth {
+    let descs: Vec<&str> = ["fresh", "redraw"]
+        .iter()
+        .filter_map(|k| passes[k].as_array())
+        .flatten()
+        .filter_map(|p| p["desc"].as_str())
+        .collect();
+    if descs.is_empty() {
+        PassHealth::Unknown
+    } else if descs.iter().any(|d| d.starts_with("glass")) {
+        PassHealth::Running
+    } else {
+        PassHealth::Missing
+    }
+}
+
+/// The `data` of the reply to our `vo-passes` query (`Null` when mpv has
+/// none yet); `None` for any other line.
+pub fn parse_passes_reply(line: &str) -> Option<serde_json::Value> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    if v["request_id"].as_u64() != Some(PASSES_REQUEST_ID) {
+        return None;
+    }
+    Some(v["data"].clone())
+}
+
+fn passes_query() -> String {
+    let v =
+        serde_json::json!({"command":["get_property","vo-passes"],"request_id":PASSES_REQUEST_ID});
+    format!("{v}\n")
+}
+
+/// The vo-passes backstop (a log line can be missed): first look this long
+/// after the box is first shown, then every `PASSES_RECHECK` while mpv has
+/// not rendered anything, at most `PASSES_TRIES` times.
+const PASSES_FIRST_CHECK: Duration = Duration::from_millis(1500);
+const PASSES_RECHECK: Duration = Duration::from_millis(1500);
+const PASSES_TRIES: u32 = 4;
 
 /// The box is switched off only after the subtitle text has stayed empty
 /// this long, so a cue-to-cue switch does not flash it.
@@ -502,7 +607,11 @@ const OBSERVE: [&str; 3] = ["sub-text", "osd-dimensions", "current-vo"];
 /// and never fatal; when the shader cannot be used the box falls back to
 /// mpv's own square one.
 #[cfg(unix)]
-async fn run_blur_observer(socket: std::path::PathBuf, style: SubtitleStyle) {
+async fn run_blur_observer(
+    socket: std::path::PathBuf,
+    style: SubtitleStyle,
+    shader: std::path::PathBuf,
+) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let font_query = style.font_query();
     let measure = tokio::task::spawn_blocking(move || Measure::load(&font_query))
@@ -518,7 +627,8 @@ async fn run_blur_observer(socket: std::path::PathBuf, style: SubtitleStyle) {
         }
     };
     let (rd, mut wr) = stream.into_split();
-    let observe: String = OBSERVE
+    let shader_str = shader.to_string_lossy().into_owned();
+    let mut observe: String = OBSERVE
         .iter()
         .enumerate()
         .map(|(i, name)| {
@@ -528,6 +638,8 @@ async fn run_blur_observer(socket: std::path::PathBuf, style: SubtitleStyle) {
             )
         })
         .collect();
+    // Shader errors are the only way to learn that the box cannot be drawn.
+    observe.push_str("{\"command\":[\"request_log_messages\",\"error\"]}\n");
     if let Err(e) = wr.write_all(observe.as_bytes()).await {
         debug_warn(&format!("glass box disabled, observer write failed: {e}"));
         return;
@@ -553,6 +665,9 @@ async fn run_blur_observer(socket: std::path::PathBuf, style: SubtitleStyle) {
     let mut text = String::new();
     let mut osd: Option<Frame> = None;
     let mut off_at: Option<tokio::time::Instant> = None;
+    let mut passes_at: Option<tokio::time::Instant> = None;
+    let mut passes_tries = 0u32;
+    let mut passes_armed = false;
     // Until the real size is known, assume a 16:9 frame.
     let frame = |osd: Option<Frame>| osd.unwrap_or(Frame::filling(1920.0, 1080.0));
     loop {
@@ -575,10 +690,37 @@ async fn run_blur_observer(socket: std::path::PathBuf, style: SubtitleStyle) {
                 }
                 continue;
             }
+            () = async {
+                match passes_at {
+                    Some(t) => tokio::time::sleep_until(t).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                passes_at = None;
+                passes_tries += 1;
+                if wr.write_all(passes_query().as_bytes()).await.is_err() {
+                    break;
+                }
+                continue;
+            }
         };
-        let mut failure: Option<&str> = None;
+        let mut failure: Option<String> = None;
         if is_failed_command_reply(&line) {
-            failure = Some("mpv rejected a shader parameter");
+            failure = Some("mpv rejected a shader parameter".into());
+        }
+        if failure.is_none() {
+            failure = shader_failure(&line, &shader_str);
+        }
+        if let Some(data) = parse_passes_reply(&line) {
+            match shader_pass_health(&data) {
+                PassHealth::Missing => {
+                    failure = Some("the shader's render pass is not running".into());
+                }
+                PassHealth::Unknown if passes_tries < PASSES_TRIES => {
+                    passes_at = Some(tokio::time::Instant::now() + PASSES_RECHECK);
+                }
+                PassHealth::Running | PassHealth::Unknown => {}
+            }
         }
         let mut resend = false;
         if let Some((name, data)) = parse_property_change(&line) {
@@ -587,6 +729,10 @@ async fn run_blur_observer(socket: std::path::PathBuf, style: SubtitleStyle) {
                     text = data.as_str().unwrap_or("").to_string();
                     match blur_action(&text, active) {
                         BlurAction::Apply => {
+                            if !passes_armed {
+                                passes_armed = true;
+                                passes_at = Some(tokio::time::Instant::now() + PASSES_FIRST_CHECK);
+                            }
                             off_at = None;
                             active = true;
                             resend = true;
@@ -607,19 +753,31 @@ async fn run_blur_observer(socket: std::path::PathBuf, style: SubtitleStyle) {
                 "current-vo" => {
                     if let Some(vo) = data.as_str().filter(|v| !v.is_empty() && *v != "gpu-next") {
                         debug_warn(&format!("video output is {vo}, not gpu-next"));
-                        failure = Some("gpu-next is not in use");
+                        failure = Some(format!("video output is {vo}, not gpu-next"));
                     }
                 }
                 _ => {}
             }
         }
         if let Some(why) = failure {
-            debug_warn(&format!(
-                "glass box unavailable ({why}); using mpv's square background box"
-            ));
-            let _ = wr
-                .write_all(fallback_commands(&style).concat().as_bytes())
-                .await;
+            // Shown always, once: the loop ends here.
+            eprintln!("{}", crate::messages::warn_glass_fallback(&why));
+            let cmds = fallback_commands(&style);
+            if wr.write_all(cmds.concat().as_bytes()).await.is_ok() {
+                // Dropping the connection early makes mpv discard commands
+                // it has not run yet: wait for every reply.
+                let mut left = cmds.len();
+                let wait = tokio::time::timeout(Duration::from_secs(2), async {
+                    while left > 0 {
+                        match rx.recv().await {
+                            Some(l) if is_param_reply(&l) => left -= 1,
+                            Some(_) => {}
+                            None => break,
+                        }
+                    }
+                });
+                let _ = wait.await;
+            }
             break;
         }
         if resend {
@@ -633,15 +791,24 @@ async fn run_blur_observer(socket: std::path::PathBuf, style: SubtitleStyle) {
 }
 
 #[cfg(unix)]
-fn spawn_observer(socket: &Path, style: &SubtitleStyle) -> Option<tokio::task::JoinHandle<()>> {
+fn spawn_observer(
+    socket: &Path,
+    style: &SubtitleStyle,
+    shader: &Path,
+) -> Option<tokio::task::JoinHandle<()>> {
     Some(tokio::spawn(run_blur_observer(
         socket.to_path_buf(),
         style.clone(),
+        shader.to_path_buf(),
     )))
 }
 
 #[cfg(not(unix))]
-fn spawn_observer(_socket: &Path, _style: &SubtitleStyle) -> Option<tokio::task::JoinHandle<()>> {
+fn spawn_observer(
+    _socket: &Path,
+    _style: &SubtitleStyle,
+    _shader: &Path,
+) -> Option<tokio::task::JoinHandle<()>> {
     None
 }
 
@@ -715,7 +882,7 @@ impl Mpv {
                 Ok(ipc) => {
                     let observer = shader_file
                         .as_ref()
-                        .and_then(|_| spawn_observer(socket, style));
+                        .and_then(|f| spawn_observer(socket, style, f));
                     return Ok(Mpv {
                         child,
                         ipc,
@@ -1094,6 +1261,110 @@ mod tests {
         let c = fallback_commands(&Preset::Glass.base()).concat();
         assert!(c.contains("\"set_property\",\"sub-border-style\",\"background-box\""));
         assert!(c.contains("\"sub-back-color\",\"#73000000\""));
+        // The glass look has outline 0, which would leave a zero-padding box.
+        assert!(c.contains("\"sub-outline-size\",\"1.65\""));
+    }
+
+    #[test]
+    fn shader_failure_detects_libplacebo_errors() {
+        let l = |prefix: &str, level: &str, text: &str| {
+            serde_json::json!({"event":"log-message","prefix":prefix,"level":level,"text":text})
+                .to_string()
+        };
+        let sh = "/tmp/s.glsl";
+        let hook = l(
+            "vo/gpu-next/libplacebo",
+            "error",
+            "Failed executing hook, disabling\n",
+        );
+        assert_eq!(
+            shader_failure(&hook, sh).unwrap(),
+            "Failed executing hook, disabling"
+        );
+        let parse = l(
+            "vo/gpu-next/libplacebo",
+            "error",
+            "Failed to parse user shader:\n",
+        );
+        assert!(shader_failure(&parse, sh).is_some());
+        let pass = l(
+            "vo/gpu-next/libplacebo",
+            "error",
+            "Failed creating render pass for dispatch\n",
+        );
+        assert!(shader_failure(&pass, sh).is_some());
+        let open = l(
+            "file",
+            "error",
+            "Cannot open file '/tmp/s.glsl': No such file or directory\n",
+        );
+        assert!(shader_failure(&open, sh).is_some());
+        // Another file failing to open is not ours.
+        let other = l("file", "error", "Cannot open file '/tmp/x.srt': nope\n");
+        assert!(shader_failure(&other, sh).is_none());
+        // The shader dump lines and unrelated noise stay quiet.
+        let dump = l(
+            "vo/gpu-next/libplacebo",
+            "error",
+            "[ 10] layout(std430) {\n",
+        );
+        assert!(shader_failure(&dump, sh).is_none());
+        let warn = l("vo/gpu-next", "warn", "Failed executing hook, disabling\n");
+        assert!(shader_failure(&warn, sh).is_none());
+        assert!(shader_failure(r#"{"event":"idle"}"#, sh).is_none());
+        assert!(shader_failure("not json", sh).is_none());
+    }
+
+    #[test]
+    fn vo_passes_health_needs_our_pass() {
+        let run = serde_json::json!({
+            "fresh": [{"desc":"debanding"},{"desc":"glass blur horizontal"},{"desc":"glass box"}],
+            "redraw": [{"desc":"overlay"}]
+        });
+        assert_eq!(shader_pass_health(&run), PassHealth::Running);
+        let missing = serde_json::json!({
+            "fresh": [{"desc":"debanding"}],
+            "redraw": [{"desc":"overlay, color decoding"}]
+        });
+        assert_eq!(shader_pass_health(&missing), PassHealth::Missing);
+        // No frame rendered yet / property unavailable: no verdict.
+        assert_eq!(
+            shader_pass_health(&serde_json::json!({"fresh":[],"redraw":[]})),
+            PassHealth::Unknown
+        );
+        assert_eq!(
+            shader_pass_health(&serde_json::Value::Null),
+            PassHealth::Unknown
+        );
+    }
+
+    #[test]
+    fn passes_reply_is_recognised() {
+        let l = r#"{"data":{"fresh":[],"redraw":[]},"request_id":9,"error":"success"}"#;
+        assert!(parse_passes_reply(l).is_some());
+        assert!(parse_passes_reply(r#"{"data":null,"request_id":9,"error":"success"}"#).is_some());
+        assert!(parse_passes_reply(r#"{"data":1,"request_id":0,"error":"success"}"#).is_none());
+        assert!(parse_passes_reply(r#"{"event":"idle"}"#).is_none());
+    }
+
+    #[test]
+    fn fallback_only_for_the_glass_box() {
+        assert!(fallback_commands(&classic()).is_empty());
+        let none = SubtitleStyle {
+            box_kind: BoxKind::None,
+            blur: 8,
+            ..classic()
+        };
+        assert!(fallback_commands(&none).is_empty());
+        assert!(!fallback_commands(&Preset::Apple.base()).is_empty());
+    }
+
+    #[test]
+    fn param_replies_are_told_from_events() {
+        assert!(is_param_reply(r#"{"request_id":0,"error":"success"}"#));
+        assert!(is_param_reply(r#"{"request_id":0,"error":"nope"}"#));
+        assert!(!is_param_reply(r#"{"event":"log-message","text":"x"}"#));
+        assert!(!is_param_reply(r#"{"request_id":9,"error":"success"}"#));
     }
 
     #[test]
@@ -1190,6 +1461,12 @@ mod tests {
                         "{i} {l}"
                     );
                 }
+                let mut l = String::new();
+                r.read_line(&mut l).await.unwrap();
+                assert!(
+                    l.contains("request_log_messages") && l.contains("error"),
+                    "{l}"
+                );
                 let ev = "{\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"hi\"}\n\
                           {\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"\"}\n";
                 r.get_mut().write_all(ev.as_bytes()).await.unwrap();
@@ -1201,7 +1478,11 @@ mod tests {
                 }
                 got
             });
-            let task = tokio::spawn(run_blur_observer(sock, SubtitleStyle::default()));
+            let task = tokio::spawn(run_blur_observer(
+                sock,
+                SubtitleStyle::default(),
+                "/s.glsl".into(),
+            ));
             let got = server.await.unwrap();
             assert!(got[0].contains("box_x0=") && got[3].contains("box_y1="));
             assert!(got[11].contains("active=1"));
@@ -1217,7 +1498,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (s, _) = listener.accept().await.unwrap();
                 let mut r = BufReader::new(s);
-                for _ in 0..3 {
+                for _ in 0..4 {
                     let mut l = String::new();
                     r.read_line(&mut l).await.unwrap();
                 }
@@ -1241,7 +1522,11 @@ mod tests {
                 }
                 got
             });
-            let task = tokio::spawn(run_blur_observer(sock, SubtitleStyle::default()));
+            let task = tokio::spawn(run_blur_observer(
+                sock,
+                SubtitleStyle::default(),
+                "/s.glsl".into(),
+            ));
             let got = server.await.unwrap();
             let off: Vec<usize> = (0..got.len())
                 .filter(|&i| got[i].contains("active=0"))
@@ -1258,7 +1543,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (s, _) = listener.accept().await.unwrap();
                 let mut r = BufReader::new(s);
-                for _ in 0..3 {
+                for _ in 0..4 {
                     let mut l = String::new();
                     r.read_line(&mut l).await.unwrap();
                 }
@@ -1272,10 +1557,43 @@ mod tests {
                 }
                 got
             });
-            let task = tokio::spawn(run_blur_observer(sock, SubtitleStyle::default()));
+            let task = tokio::spawn(run_blur_observer(
+                sock,
+                SubtitleStyle::default(),
+                "/s.glsl".into(),
+            ));
             let got = server.await.unwrap();
             assert!(got[0].contains("sub-border-style") && got[0].contains("background-box"));
             assert!(got[1].contains("sub-back-color") && got[2].contains("sub-shadow-offset"));
+            let _ = task.await;
+        }
+
+        #[tokio::test]
+        async fn observer_falls_back_when_the_shader_fails() {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("m.sock");
+            let listener = UnixListener::bind(&sock).unwrap();
+            let server = tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut r = BufReader::new(s);
+                for _ in 0..4 {
+                    let mut l = String::new();
+                    r.read_line(&mut l).await.unwrap();
+                }
+                let ev = "{\"event\":\"log-message\",\"prefix\":\"vo/gpu-next/libplacebo\",\"level\":\"error\",\"text\":\"Failed executing hook, disabling\\n\"}\n";
+                r.get_mut().write_all(ev.as_bytes()).await.unwrap();
+                let mut got = Vec::new();
+                for _ in 0..3 {
+                    let mut l = String::new();
+                    r.read_line(&mut l).await.unwrap();
+                    got.push(l);
+                }
+                got
+            });
+            let style = crate::config::Preset::Glass.base();
+            let task = tokio::spawn(run_blur_observer(sock, style, "/s.glsl".into()));
+            let got = server.await.unwrap();
+            assert!(got[0].contains("sub-border-style") && got[0].contains("background-box"));
             let _ = task.await;
         }
 
@@ -1287,7 +1605,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (s, _) = listener.accept().await.unwrap();
                 let mut r = BufReader::new(s);
-                for _ in 0..3 {
+                for _ in 0..4 {
                     let mut l = String::new();
                     r.read_line(&mut l).await.unwrap();
                 }
@@ -1303,7 +1621,11 @@ mod tests {
                 }
                 got
             });
-            let task = tokio::spawn(run_blur_observer(sock, SubtitleStyle::default()));
+            let task = tokio::spawn(run_blur_observer(
+                sock,
+                SubtitleStyle::default(),
+                "/s.glsl".into(),
+            ));
             let got = server.await.unwrap();
             // Two full parameter batches, the second for the real frame.
             assert!(got[0].contains("box_x0=") && got[12].contains("box_x0="));
@@ -1323,7 +1645,12 @@ mod tests {
         #[tokio::test]
         async fn blur_observer_missing_socket_returns_quietly() {
             let dir = tempfile::tempdir().unwrap();
-            run_blur_observer(dir.path().join("none.sock"), SubtitleStyle::default()).await;
+            run_blur_observer(
+                dir.path().join("none.sock"),
+                SubtitleStyle::default(),
+                dir.path().join("none.glsl"),
+            )
+            .await;
         }
 
         #[tokio::test]

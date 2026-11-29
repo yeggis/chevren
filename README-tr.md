@@ -72,7 +72,7 @@ position = "bottom"         # ya da "top"
 margin = 24
 ```
 
-Videoda altta gömülü altyazı varsa `position = "top"` dene. Cam kutu çalışan bir GPU çıktısı (`gpu-next`) ister; yoksa chevren bir kez uyarır (`CHEVREN_DEBUG=1` ile) ve mpv'nin kendi köşeli kutusuna döner. `preset = "classic"` ile `blur > 0` eskisi gibi altyazının arkasında tam genişlikte bir şeridi bulanıklaştırır.
+Videoda altta gömülü altyazı varsa `position = "top"` dene. Cam kutu çalışan bir GPU çıktısı (`gpu-next`) ister; yoksa ya da gölgelendirici yüklenemez/derlenemezse chevren stderr'e bir kez uyarı yazar ve mpv'nin kendi köşeli kutusuna döner. `preset = "classic"` ile `blur > 0` eskisi gibi altyazının arkasında tam genişlikte bir şeridi bulanıklaştırır.
 
 Geçersiz renk, opaklık, boyut ya da seçenek açık bir mesajla durdurur. Eski anahtarlar `style`, `back_color`, `margin_y` hâlâ okunur; ikisi birden varsa yenisi geçerlidir.
 
