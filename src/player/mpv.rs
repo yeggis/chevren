@@ -240,6 +240,33 @@ pub fn blur_commands(text: &str, style: &SubtitleStyle) -> Vec<String> {
     ]
 }
 
+/// The band is switched off only after the subtitle text has stayed empty
+/// this long, so a cue-to-cue switch does not flash it.
+const BLUR_OFF_DELAY: Duration = Duration::from_millis(250);
+
+/// What the blur observer does with a `sub-text` change.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BlurAction {
+    /// Show the band for this text (and cancel any pending switch-off).
+    Apply,
+    /// Text went empty while the band is on: switch off after the delay,
+    /// unless new text arrives first.
+    ArmOff,
+    /// Nothing to do.
+    Ignore,
+}
+
+/// Pure decision for one `sub-text` change, given whether the band is on.
+pub fn blur_action(text: &str, active: bool) -> BlurAction {
+    if !text.trim().is_empty() {
+        BlurAction::Apply
+    } else if active {
+        BlurAction::ArmOff
+    } else {
+        BlurAction::Ignore
+    }
+}
+
 fn debug_warn(msg: &str) {
     if std::env::var_os("CHEVREN_DEBUG").is_some() {
         eprintln!("chevren: {msg}");
@@ -264,22 +291,66 @@ async fn run_blur_observer(socket: std::path::PathBuf, style: SubtitleStyle) {
         debug_warn(&format!("blur disabled, observer write failed: {e}"));
         return;
     }
-    let mut rd = tokio::io::BufReader::new(rd);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match rd.read_line(&mut line).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
+    // Lines come through a channel so the debounce timer can race them
+    // (`read_line` itself is not cancellation safe).
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let reader = tokio::spawn(async move {
+        let mut rd = tokio::io::BufReader::new(rd);
+        loop {
+            let mut line = String::new();
+            match rd.read_line(&mut line).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    if tx.send(line).is_err() {
+                        return;
+                    }
+                }
+            }
         }
+    });
+    let mut active = false;
+    let mut off_at: Option<tokio::time::Instant> = None;
+    loop {
+        let line = tokio::select! {
+            l = rx.recv() => match l {
+                Some(l) => l,
+                None => break,
+            },
+            () = async {
+                match off_at {
+                    Some(t) => tokio::time::sleep_until(t).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                off_at = None;
+                active = false;
+                if wr.write_all(blur_commands("", &style).concat().as_bytes()).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
         let Some(text) = parse_sub_text_event(&line) else {
             continue;
         };
-        let batch: String = blur_commands(&text, &style).concat();
-        if wr.write_all(batch.as_bytes()).await.is_err() {
-            return;
+        match blur_action(&text, active) {
+            BlurAction::Apply => {
+                off_at = None;
+                active = true;
+                let batch: String = blur_commands(&text, &style).concat();
+                if wr.write_all(batch.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+            BlurAction::ArmOff => {
+                if off_at.is_none() {
+                    off_at = Some(tokio::time::Instant::now() + BLUR_OFF_DELAY);
+                }
+            }
+            BlurAction::Ignore => {}
         }
     }
+    reader.abort();
 }
 
 #[cfg(unix)]
@@ -653,6 +724,54 @@ mod tests {
             assert!(got[2].contains("active=1"));
             assert!(got[3].contains("active=0"));
             task.abort();
+        }
+
+        #[tokio::test]
+        async fn blur_observer_does_not_switch_off_between_adjacent_cues() {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("m.sock");
+            let listener = UnixListener::bind(&sock).unwrap();
+            let server = tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut r = BufReader::new(s);
+                let mut l = String::new();
+                r.read_line(&mut l).await.unwrap();
+                let ev = |t: &str| {
+                    format!(
+                        "{{\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"{t}\"}}\n"
+                    )
+                };
+                // a, brief blank, b: no active=0 may be sent in between.
+                for t in ["a", "", "b"] {
+                    r.get_mut().write_all(ev(t).as_bytes()).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                // Then a real gap: exactly one active=0 follows the delay.
+                r.get_mut().write_all(ev("").as_bytes()).await.unwrap();
+                let mut got = Vec::new();
+                for _ in 0..7 {
+                    let mut l = String::new();
+                    r.read_line(&mut l).await.unwrap();
+                    got.push(l);
+                }
+                got
+            });
+            let task = tokio::spawn(run_blur_observer(sock, SubtitleStyle::default()));
+            let got = server.await.unwrap();
+            let off: Vec<usize> = (0..got.len())
+                .filter(|&i| got[i].contains("active=0"))
+                .collect();
+            assert_eq!(off, vec![6], "{got:?}");
+            task.abort();
+        }
+
+        #[test]
+        fn blur_action_state_machine() {
+            assert_eq!(blur_action("hi", false), BlurAction::Apply);
+            assert_eq!(blur_action("hi", true), BlurAction::Apply);
+            assert_eq!(blur_action("", true), BlurAction::ArmOff);
+            assert_eq!(blur_action("  \n", true), BlurAction::ArmOff);
+            assert_eq!(blur_action("", false), BlurAction::Ignore);
         }
 
         #[tokio::test]
