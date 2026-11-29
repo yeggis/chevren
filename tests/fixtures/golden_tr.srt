@@ -1,0 +1,34 @@
+1
+00:00:01,000 --> 00:00:03,000
+TR Welcome back to the channel.
+
+2
+00:00:03,000 --> 00:00:06,200
+TR Today we are going to look
+at how a small router works.
+
+3
+00:00:07,000 --> 00:00:08,600
+TR First, plug it in.
+
+4
+00:00:08,600 --> 00:00:13,000
+TR Then wait for the light to turn
+green, which takes about a minute.
+
+5
+00:00:14,000 --> 00:00:15,400
+TR Is it working yet?
+
+6
+00:00:15,400 --> 00:00:17,000
+TR Yes, it is.
+
+7
+00:00:18,500 --> 00:00:20,200
+TR Thanks for watching.
+
+8
+00:00:20,200 --> 00:00:21,800
+TR See you next time.
+
