@@ -29,6 +29,9 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
 - `cargo test`
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo fmt`
+- Yerel derleme (libclang yok): `.cargo/config.toml` git'te YOK (gitignore); her klonda yerelde oluştur:
+  `mkdir -p .cargo && printf '[env]\nWHISPER_DONT_GENERATE_BINDINGS = "1"\n' > .cargo/config.toml`
+  (whisper-rs-sys build.rs değişkeni *herhangi bir değerle* tanımlıysa hazır bağlamaları kullanır; CI'da tanımlı olmamalı, çünkü hazır bağlamalar yalnız Linux x86_64 + Vulkan'sız.) libclang kuruluysa dosyayı oluşturma.
 
 ## Kurallar
 - `git push` yok; push kararı kullanıcıdadır.
