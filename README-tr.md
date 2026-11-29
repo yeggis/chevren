@@ -6,11 +6,38 @@ chevren, YouTube altyazılarını anında çevirir; tam anlamadığın dildeki v
 
 ## Kurulum
 
+### Arch Linux (AUR)
+
+```sh
+yay -S chevren          # yayımlandıktan sonra; Whisper için Vulkan desteğiyle derlenir
+```
+
+### Debian / Ubuntu / Fedora
+
+[Releases](https://github.com/yeggis/chevren/releases) sayfasından `.deb` ya da `.rpm` dosyasını indirip paket yöneticinle kur (`sudo apt install ./chevren_*.deb` ya da `sudo dnf install ./chevren-*.rpm`). Bu paketler yalnız CPU derlemesidir.
+
+### Kaynaktan
+
 `PATH` üzerinde [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) ve [`mpv`](https://mpv.io) gerekir.
 
 ```sh
 cargo install --path . --features cuda   # NVIDIA GPU (Whisper için önerilir)
 cargo install --path .                   # yalnız CPU: her yerde çalışır, Whisper yavaştır
+```
+
+Whisper'ı derlemek için `libclang` (ve `cmake`) gerekir. `libclang` yoksa klonunda git'e girmeyen bir `.cargo/config.toml` oluşturup hazır bağlamaları kullan:
+
+```sh
+mkdir -p .cargo && printf '[env]\nWHISPER_DONT_GENERATE_BINDINGS = "1"\n' > .cargo/config.toml
+```
+
+### Kaldırma
+
+Programı paket yöneticinle kaldır (`sudo pacman -R chevren`, `sudo apt remove chevren`, `sudo dnf remove chevren` ya da `cargo uninstall chevren`). Paket yöneticisi kişisel verine dokunmaz. Önbelleği, Whisper modellerini, config'i ve `chevren setup`'ın yazdığı dosyaları silmek için programı kaldırmadan **önce** şunu çalıştır:
+
+```sh
+chevren uninstall-data          # her şeyi boyutlarıyla listeler, y/N sorar
+chevren uninstall-data --yes    # soru sormaz
 ```
 
 ### Sistem gereksinimleri

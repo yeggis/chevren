@@ -1,0 +1,41 @@
+# Maintainer: yeggis
+# After the v$pkgver tag exists on GitHub, run `updpkgsums` (pacman-contrib)
+# to replace the SKIP checksum, then regenerate .SRCINFO:
+#   makepkg --printsrcinfo > .SRCINFO
+pkgname=chevren
+pkgver=2.0.0
+pkgrel=1
+pkgdesc='Translate YouTube subtitles on the fly and watch them in mpv'
+arch=('x86_64')
+url='https://github.com/yeggis/chevren'
+license=('MIT')
+depends=('mpv' 'yt-dlp' 'ffmpeg' 'vulkan-icd-loader')
+makedepends=('cargo' 'cmake' 'clang' 'vulkan-headers' 'shaderc')
+optdepends=('wl-clipboard: clipboard watcher (chevren watch)'
+            'libnotify: notifications for the clipboard watcher'
+            'cuda: build with --features cuda instead of vulkan for NVIDIA GPUs')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --release --locked --features vulkan
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/release/chevren "$pkgdir/usr/bin/chevren"
+  install -Dm644 packaging/chevren-url.desktop "$pkgdir/usr/share/applications/chevren-url.desktop"
+  install -Dm644 userscript/chevren.user.js "$pkgdir/usr/share/chevren/chevren.user.js"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 README-tr.md "$pkgdir/usr/share/doc/$pkgname/README-tr.md"
+}

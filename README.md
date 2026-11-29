@@ -6,11 +6,38 @@ chevren translates YouTube subtitles on the fly so you can watch videos in a lan
 
 ## Installation
 
+### Arch Linux (AUR)
+
+```sh
+yay -S chevren          # once published; builds with Vulkan Whisper support
+```
+
+### Debian / Ubuntu / Fedora
+
+Download the `.deb` or `.rpm` from the [Releases](https://github.com/yeggis/chevren/releases) page and install it with your package manager (`sudo apt install ./chevren_*.deb` or `sudo dnf install ./chevren-*.rpm`). These packages are CPU-only builds.
+
+### From source
+
 Requires [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`mpv`](https://mpv.io) on your `PATH`.
 
 ```sh
 cargo install --path . --features cuda   # NVIDIA GPU (recommended for Whisper)
 cargo install --path .                   # CPU only: works everywhere, Whisper is slow
+```
+
+Building Whisper needs `libclang` (and `cmake`). Without `libclang`, use the prebuilt bindings by creating an untracked `.cargo/config.toml` in your clone:
+
+```sh
+mkdir -p .cargo && printf '[env]\nWHISPER_DONT_GENERATE_BINDINGS = "1"\n' > .cargo/config.toml
+```
+
+### Uninstall
+
+Remove the program with your package manager (`sudo pacman -R chevren`, `sudo apt remove chevren`, `sudo dnf remove chevren`, or `cargo uninstall chevren`). The package manager does not touch your personal data. To delete the cache, Whisper models, config and the files written by `chevren setup`, run this **before** removing the program:
+
+```sh
+chevren uninstall-data          # lists everything with sizes, asks y/N
+chevren uninstall-data --yes    # no question
 ```
 
 ### System requirements

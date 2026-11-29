@@ -39,3 +39,34 @@ predicates = "3"
 default = []
 cuda = ["whisper-rs/cuda"]
 vulkan = ["whisper-rs/vulkan"]
+
+[package.metadata.deb]
+maintainer = "yeggis"
+copyright = "yeggis"
+license-file = ["LICENSE", "0"]
+extended-description = "Translates YouTube subtitles on the fly and plays them in mpv; Whisper fallback for videos without captions."
+section = "video"
+priority = "optional"
+depends = "mpv, yt-dlp, ffmpeg"
+assets = [
+    ["target/release/chevren", "usr/bin/chevren", "755"],
+    ["packaging/chevren-url.desktop", "usr/share/applications/chevren-url.desktop", "644"],
+    ["userscript/chevren.user.js", "usr/share/chevren/chevren.user.js", "644"],
+    ["README.md", "usr/share/doc/chevren/README.md", "644"],
+    ["README-tr.md", "usr/share/doc/chevren/README-tr.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/chevren", dest = "/usr/bin/chevren", mode = "755" },
+    { source = "packaging/chevren-url.desktop", dest = "/usr/share/applications/chevren-url.desktop", mode = "644" },
+    { source = "userscript/chevren.user.js", dest = "/usr/share/chevren/chevren.user.js", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/chevren/LICENSE", mode = "644", doc = true },
+    { source = "README.md", dest = "/usr/share/doc/chevren/README.md", mode = "644", doc = true },
+    { source = "README-tr.md", dest = "/usr/share/doc/chevren/README-tr.md", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+mpv = "*"
+yt-dlp = "*"
+ffmpeg-free = "*"

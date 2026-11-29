@@ -270,3 +270,15 @@ pub fn watch_question(title_or_id: &str) -> String {
     format!("{title_or_id} çevrilsin mi?")
 }
 pub const WATCH_ACTION_LABEL: &str = "Aç";
+
+pub const UNINSTALL_HEADER: &str = "Silinecek kişisel veriler:";
+pub const UNINSTALL_NOTHING: &str = "silinecek kişisel veri yok";
+pub const UNINSTALL_ASK: &str = "Bunların hepsi silinsin mi? [y/N]";
+pub const UNINSTALL_NEEDS_YES: &str =
+    "etkileşimli terminal yok; silmek için --yes ver (hiçbir şey silinmedi)";
+pub const UNINSTALL_MIME_CLEANED: &str = "mimeapps.list içindeki chevren:// kaydı temizlendi";
+pub const UNINSTALL_PACKAGE_HINT: &str =
+    "program dosyalarını paket yöneticisi kaldırır (ör. pacman -R chevren)";
+pub fn uninstall_done(n: usize) -> String {
+    format!("{n} öğe silindi")
+}

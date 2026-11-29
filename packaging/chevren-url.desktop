@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=chevren
+Comment=Open YouTube links in chevren
+Exec=/usr/bin/chevren %u
+MimeType=x-scheme-handler/chevren;
+NoDisplay=true
+Terminal=false

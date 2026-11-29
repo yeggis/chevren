@@ -54,6 +54,12 @@ enum Command {
         #[arg(long)]
         watch: bool,
     },
+    /// List and delete chevren's personal data (cache, models, config, setup files)
+    UninstallData {
+        /// Do not ask for confirmation
+        #[arg(long)]
+        yes: bool,
+    },
     /// Offer to translate YouTube links copied to the clipboard (Linux, Wayland)
     Watch,
     #[command(hide = true)]
@@ -211,6 +217,57 @@ fn cache_command(action: CacheAction) -> ExitCode {
     }
 }
 
+fn uninstall_data(yes: bool) -> ExitCode {
+    use chevren::uninstall as u;
+    use std::io::IsTerminal;
+    let Some(l) = u::Locations::from_env() else {
+        return fail(messages::ERR_SETUP_NO_HOME);
+    };
+    let items = u::plan(&l);
+    let mime_has = std::fs::read_to_string(&l.mimeapps)
+        .map(|t| u::strip_mime_lines(&t).1)
+        .unwrap_or(false);
+    if items.is_empty() && !mime_has {
+        eprintln!("{}", messages::UNINSTALL_NOTHING);
+        return ExitCode::SUCCESS;
+    }
+    eprintln!("{}", messages::UNINSTALL_HEADER);
+    eprint!("{}", u::format_plan(&items));
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            return fail(messages::UNINSTALL_NEEDS_YES);
+        }
+        if !confirm(messages::UNINSTALL_ASK) {
+            eprintln!("{}", messages::INFO_CACHE_ABORTED);
+            return ExitCode::SUCCESS;
+        }
+    }
+    // Stop the watcher service before its unit file goes away.
+    if items.iter().any(|i| i.label == "systemd unit") && chevren::setup::in_path("systemctl") {
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "disable", "--now", chevren::setup::SERVICE_FILE])
+            .status();
+    }
+    match u::execute(&l, &items) {
+        Ok((n, mime)) => {
+            if items.iter().any(|i| i.label == "systemd unit")
+                && chevren::setup::in_path("systemctl")
+            {
+                let _ = std::process::Command::new("systemctl")
+                    .args(["--user", "daemon-reload"])
+                    .status();
+            }
+            if mime {
+                eprintln!("{}", messages::UNINSTALL_MIME_CLEANED);
+            }
+            eprintln!("{}", messages::uninstall_done(n));
+            eprintln!("{}", messages::UNINSTALL_PACKAGE_HINT);
+            ExitCode::SUCCESS
+        }
+        Err(e) => io_fail(e),
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -251,6 +308,7 @@ async fn main() -> ExitCode {
             }
         }
         Some(Command::Cache { action }) => cache_command(action),
+        Some(Command::UninstallData { yes }) => uninstall_data(yes),
         Some(Command::WatchHook) => {
             chevren::watch::run_hook();
             ExitCode::SUCCESS

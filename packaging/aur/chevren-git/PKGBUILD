@@ -1,0 +1,47 @@
+# Maintainer: yeggis
+# VCS package for testing: builds the tip of the rewrite branch (change to main after the merge).
+pkgname=chevren-git
+_pkgname=chevren
+pkgver=2.0.0.r0.g0000000
+pkgrel=1
+pkgdesc='Translate YouTube subtitles on the fly and watch them in mpv (git version)'
+arch=('x86_64')
+url='https://github.com/yeggis/chevren'
+license=('MIT')
+depends=('mpv' 'yt-dlp' 'ffmpeg' 'vulkan-icd-loader')
+makedepends=('git' 'cargo' 'cmake' 'clang' 'vulkan-headers' 'shaderc')
+optdepends=('wl-clipboard: clipboard watcher (chevren watch)'
+            'libnotify: notifications for the clipboard watcher'
+            'cuda: build with --features cuda instead of vulkan for NVIDIA GPUs')
+provides=('chevren')
+conflicts=('chevren')
+source=("git+$url.git#branch=rewrite")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_pkgname"
+  printf '2.0.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --release --locked --features vulkan
+}
+
+package() {
+  cd "$_pkgname"
+  install -Dm755 target/release/chevren "$pkgdir/usr/bin/chevren"
+  install -Dm644 packaging/chevren-url.desktop "$pkgdir/usr/share/applications/chevren-url.desktop"
+  install -Dm644 userscript/chevren.user.js "$pkgdir/usr/share/chevren/chevren.user.js"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 README-tr.md "$pkgdir/usr/share/doc/$pkgname/README-tr.md"
+}
