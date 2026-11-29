@@ -156,6 +156,7 @@ Whisper sessizlikte ya da müzikte metin uydurabilir ("Thanks for watching", tek
 chevren <URL>                       # çevir ve mpv'de izle
 chevren <URL> --no-play             # yalnızca çevrilmiş .srt'yi önbelleğe yaz
 chevren <URL> --from tr --to en     # ayardaki dilleri geçici olarak değiştir
+chevren <file> --from en --to en    # yalnız yazıya dökme: aynı dil, çeviri yok, API anahtarı gerekmez
 chevren <URL> --refresh             # bu videonun altyazısını baştan üret
 chevren cache list                  # önbellekteki videoları listele ("Önbellek")
 chevren config path                 # ayar dosyasının yolunu yazdır

@@ -42,6 +42,8 @@ pub struct Translation {
 pub struct EngineChain {
     slots: Vec<Slot>,
     dead: Mutex<Vec<bool>>,
+    /// Source language = target language: lines pass through, no engine call.
+    passthrough: bool,
 }
 
 enum Outcome {
@@ -55,7 +57,21 @@ enum Outcome {
 impl EngineChain {
     pub fn new(slots: Vec<Slot>) -> Self {
         let dead = Mutex::new(vec![false; slots.len()]);
-        EngineChain { slots, dead }
+        EngineChain {
+            slots,
+            dead,
+            passthrough: false,
+        }
+    }
+
+    /// A chain for transcription only: every line comes back as its own
+    /// group, as given, and no engine is ever called.
+    pub fn passthrough() -> Self {
+        EngineChain {
+            slots: Vec::new(),
+            dead: Mutex::new(Vec::new()),
+            passthrough: true,
+        }
     }
 
     /// Slot order: engines as configured, then models, then keys.
@@ -97,7 +113,7 @@ impl EngineChain {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
+        self.slots.is_empty() && !self.passthrough
     }
 
     /// Groups always cover every input line exactly once, in order.
@@ -116,6 +132,13 @@ impl EngineChain {
                     groups: Vec::new(),
                     open_tail: false,
                 };
+            }
+            if self.passthrough {
+                let mut t = source_fallback(&req.lines);
+                for g in &mut t.groups {
+                    g.translated = true;
+                }
+                return t;
             }
             match self.attempt(req).await {
                 Outcome::Done(reply) => Translation {

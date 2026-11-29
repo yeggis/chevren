@@ -156,6 +156,7 @@ Whisper can invent text in silence or music ("Thanks for watching", repeated lin
 chevren <URL>                       # translate and watch in mpv
 chevren <URL> --no-play             # only write the translated .srt to the cache
 chevren <URL> --from tr --to en     # override the configured languages
+chevren <file> --from en --to en    # transcription only: same language, no translation, no API key
 chevren <URL> --refresh             # regenerate this video's subtitles from scratch
 chevren cache list                  # list cached videos (see "Cache")
 chevren config path                 # print the config file location

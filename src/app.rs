@@ -415,7 +415,14 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     };
 
     let built;
+    // Same source and target language: nothing to translate, so the text is
+    // laid out as is and no engine (or API key) is needed.
+    let transcribe_only = cfg.source_lang == cfg.target_lang;
     let chain = match &deps.chain {
+        _ if transcribe_only => {
+            built = EngineChain::passthrough();
+            &built
+        }
         Some(c) => c,
         None => {
             cfg.require_engine()?;
@@ -873,6 +880,50 @@ mod tests {
 
     fn cues_file(f: &Fx) -> crate::cache::CuesFile {
         f.deps.cache.read_cues("vid1", "tr").unwrap().unwrap()
+    }
+
+    fn same_lang() -> RunOptions {
+        RunOptions {
+            no_play: true,
+            from: Some("en".into()),
+            to: Some("en".into()),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn same_language_auto_captions_need_no_engine_and_write_the_srt() {
+        // No chain injected and no engines configured: translating would fail.
+        let f = fx(auto_info(), 3, false, false);
+        std::fs::write(&f.deps.config_path, "[whisper]\nenabled = false\n").unwrap();
+        let r = run("u", same_lang(), &f.deps).await.unwrap();
+        assert_eq!(r.untranslated, 0);
+        assert_eq!(f.engine_calls.load(Ordering::SeqCst), 0);
+        assert!(f.deps.cache.is_complete("vid1", "en"));
+        let srt = std::fs::read_to_string(f.deps.cache.srt_path("vid1", "en")).unwrap();
+        let cues = parse_srt(&srt, Origin::Channel).unwrap();
+        let texts: Vec<&str> = cues.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["line 0", "line 1", "line 2"]);
+    }
+
+    #[tokio::test]
+    async fn same_language_whisper_makes_no_engine_calls() {
+        let mut f = fx(info(&[]), 3, true, false);
+        let calls = with_whisper(&mut f, 70_000, 0);
+        let r = run("u", same_lang(), &f.deps).await.unwrap();
+        assert_eq!(r.untranslated, 0);
+        assert_eq!(
+            f.engine_calls.load(Ordering::SeqCst),
+            0,
+            "engine was called"
+        );
+        assert_eq!(calls.lock().unwrap().len(), 3);
+        assert!(f.deps.cache.is_complete("vid1", "en"));
+        let cf = f.deps.cache.read_cues("vid1", "en").unwrap().unwrap();
+        let texts: Vec<&str> = cf.cues.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["w0", "w7000", "w37000"]);
+        let srt = std::fs::read_to_string(f.deps.cache.srt_path("vid1", "en")).unwrap();
+        assert_eq!(parse_srt(&srt, Origin::Channel).unwrap().len(), 3);
     }
 
     #[tokio::test]
