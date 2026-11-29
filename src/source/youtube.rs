@@ -18,6 +18,9 @@ pub struct Track {
 pub struct VideoInfo {
     pub id: String,
     pub title: String,
+    /// Length in seconds, when yt-dlp reports it.
+    #[serde(default)]
+    pub duration: Option<f64>,
     #[serde(default)]
     pub subtitles: BTreeMap<String, Vec<Track>>,
     #[serde(default)]

@@ -504,33 +504,34 @@ pub fn parse_time_pos_event(line: &str) -> Option<u64> {
 
 /// Publishes mpv's `time-pos` (ms) to `tx` over its own IPC connection until
 /// mpv closes the socket or every receiver is gone. Never fatal: a failed
-/// connection just leaves the playhead where it was.
+/// connection just leaves the playhead where it was. Returns `true` when the
+/// connection was made (so its end means mpv went away), `false` otherwise.
 #[cfg(unix)]
 pub async fn run_time_pos_observer(
     socket: std::path::PathBuf,
     tx: tokio::sync::watch::Sender<u64>,
-) {
+) -> bool {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let Ok(stream) = tokio::net::UnixStream::connect(&socket).await else {
         debug_warn("playhead observer connection failed");
-        return;
+        return false;
     };
     let (rd, mut wr) = stream.into_split();
     let cmd = "{\"command\":[\"observe_property\",4,\"time-pos\"]}\n";
     if wr.write_all(cmd.as_bytes()).await.is_err() {
         debug_warn("playhead observer write failed");
-        return;
+        return false;
     }
     let mut rd = tokio::io::BufReader::new(rd);
     let mut line = String::new();
     loop {
         line.clear();
         match rd.read_line(&mut line).await {
-            Ok(0) | Err(_) => return,
+            Ok(0) | Err(_) => return true,
             Ok(_) => {
                 let sent = parse_time_pos_event(&line).map(|ms| tx.send(ms));
                 if matches!(sent, Some(Err(_))) {
-                    return;
+                    return true;
                 }
             }
         }

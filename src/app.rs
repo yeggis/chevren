@@ -1,21 +1,32 @@
 //! End-to-end `run`: metadata, caption selection, progressive translation and playback.
 
 use std::future::Future;
-use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 
+use crate::asr::audio::{
+    AudioError, AudioInput, DEFAULT_CONTEXT_MS, RealSpawner, Spawner, Windower,
+};
+use crate::asr::model::{ModelError, ensure_model};
+use crate::asr::whisper::WhisperTranscriber;
+use crate::asr::{AsrError, Transcriber};
 use crate::cache::Cache;
-use crate::config::{Config, ConfigError, SubtitleStyle};
+use crate::config::{Config, ConfigError, SubtitleStyle, WhisperConfig};
 use crate::cue::{Cue, Origin};
+use crate::flow::{
+    AbortOnDrop, AsrParams, FIRST_WINDOW_MS, Mode, Publisher, asr_stage, translate_stage,
+};
+use crate::merge::{SourcePlan, plan_sources};
 use crate::messages;
 use crate::pipeline::translate_cues;
 use crate::player::{Mpv, PlayerError, SubPlayer};
+use crate::schedule::CancelToken;
 use crate::source::SourceError;
+use crate::source::local::{as_local_file, local_info};
 use crate::source::youtube::{TrackChoice, VideoInfo, fetch_info, fetch_text, select_track};
 use crate::subtitle::SubtitleError;
 use crate::subtitle::srt::write_srt_atomic;
@@ -35,6 +46,12 @@ pub enum AppError {
     #[error(transparent)]
     Subtitle(#[from] SubtitleError),
     #[error(transparent)]
+    Model(#[from] ModelError),
+    #[error(transparent)]
+    Asr(#[from] AsrError),
+    #[error(transparent)]
+    Audio(#[from] AudioError),
+    #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
@@ -51,6 +68,9 @@ impl AppError {
             AppError::Player(PlayerError::Unsupported) => messages::ERR_PLAYER_UNSUPPORTED.into(),
             AppError::Player(e) => format!("oynatıcı hatası: {e}"),
             AppError::Subtitle(e) => format!("altyazı okunamadı: {e}"),
+            AppError::Model(e) => e.to_string(),
+            AppError::Asr(e) => messages::err_asr(&e.to_string()),
+            AppError::Audio(e) => messages::err_audio(&e.to_string()),
             AppError::Io(e) => format!("dosya hatası: {e}"),
         }
     }
@@ -84,6 +104,21 @@ type PlayerFn = Box<
         + Sync,
 >;
 
+type TranscriberFn = Box<
+    dyn Fn(&WhisperConfig) -> BoxFuture<'static, Result<Arc<dyn Transcriber>, AppError>>
+        + Send
+        + Sync,
+>;
+type SpawnerFn = Box<dyn Fn() -> Box<dyn Spawner> + Send + Sync>;
+type PlayheadFn = Box<dyn Fn(&Path, CancelToken, CancelToken) -> Playhead + Send + Sync>;
+
+/// The playback position feed. `cancel` is triggered when the player goes
+/// away; `lost` when no position can be read (the run stops throttling).
+pub struct Playhead {
+    pub rx: tokio::sync::watch::Receiver<u64>,
+    pub _guard: Option<AbortOnDrop>,
+}
+
 pub struct Deps {
     pub config_path: PathBuf,
     pub cache: Cache,
@@ -92,6 +127,11 @@ pub struct Deps {
     /// `None` builds the chain from the config.
     pub chain: Option<EngineChain>,
     pub player: PlayerFn,
+    /// Loads (and if needed downloads) the speech model.
+    pub transcriber: TranscriberFn,
+    /// Builds the audio decoder used by the windower.
+    pub spawner: SpawnerFn,
+    pub playhead: PlayheadFn,
 }
 
 impl Deps {
@@ -101,7 +141,12 @@ impl Deps {
             cache: Cache::new(Cache::default_root()),
             info: Box::new(|u| {
                 let u = u.to_string();
-                Box::pin(async move { fetch_info(&u).await })
+                Box::pin(async move {
+                    match as_local_file(&u) {
+                        Some(p) => local_info(&p).await,
+                        None => fetch_info(&u).await,
+                    }
+                })
             }),
             fetch: Box::new(|u| {
                 let u = u.to_string();
@@ -115,7 +160,53 @@ impl Deps {
                     Ok(Box::new(mpv) as Box<dyn SubPlayer>)
                 })
             }),
+            transcriber: Box::new(|cfg| {
+                let cfg = cfg.clone();
+                Box::pin(async move {
+                    use std::io::IsTerminal;
+                    // The download prompt reads stdin synchronously, so the whole
+                    // load runs on a blocking thread.
+                    let handle = tokio::runtime::Handle::current();
+                    let t = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
+                        let interactive = std::io::stdin().is_terminal();
+                        let path = handle.block_on(ensure_model(&cfg.model, interactive))?;
+                        Ok(WhisperTranscriber::new(&path, cfg.use_gpu)?)
+                    })
+                    .await
+                    .map_err(|e| std::io::Error::other(e.to_string()))??;
+                    Ok(Arc::new(t) as Arc<dyn Transcriber>)
+                })
+            }),
+            spawner: Box::new(|| Box::new(RealSpawner)),
+            playhead: Box::new(real_playhead),
         }
+    }
+}
+
+/// Follows mpv's `time-pos` over a second IPC connection.
+#[cfg(unix)]
+fn real_playhead(socket: &Path, closed: CancelToken, lost: CancelToken) -> Playhead {
+    let (tx, rx) = tokio::sync::watch::channel(0u64);
+    let socket = socket.to_path_buf();
+    let h = tokio::spawn(async move {
+        if crate::player::mpv::run_time_pos_observer(socket, tx).await {
+            closed.cancel();
+        } else {
+            lost.cancel();
+        }
+    });
+    Playhead {
+        rx,
+        _guard: Some(AbortOnDrop(h)),
+    }
+}
+
+#[cfg(not(unix))]
+fn real_playhead(_socket: &Path, _closed: CancelToken, lost: CancelToken) -> Playhead {
+    lost.cancel();
+    Playhead {
+        rx: tokio::sync::watch::channel(0u64).1,
+        _guard: None,
     }
 }
 
@@ -190,13 +281,34 @@ fn parse_track(text: &str, origin: Origin, clean: bool) -> Result<Vec<Cue>, AppE
 }
 
 /// With `CHEVREN_DEBUG=1`, prints the elapsed time at a startup stage.
-fn stage(started: Instant, name: &str) {
+pub(crate) fn stage(started: Instant, name: &str) {
     if std::env::var_os("CHEVREN_DEBUG").is_some() {
         eprintln!(
             "[chevren debug] t={}ms {name}",
             started.elapsed().as_millis()
         );
     }
+}
+
+/// Starts the transcriber load on its own task so it overlaps with mpv's
+/// start-up and the first audio read. The guard aborts it on early exit.
+fn spawn_load(
+    deps: &Deps,
+    cfg: &WhisperConfig,
+) -> (
+    AbortOnDrop,
+    impl Future<Output = Result<Arc<dyn Transcriber>, AppError>>,
+) {
+    let fut = (deps.transcriber)(cfg);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let guard = AbortOnDrop(tokio::spawn(async move {
+        let _ = tx.send(fut.await);
+    }));
+    let load = async move {
+        rx.await
+            .unwrap_or_else(|_| Err(AppError::Io(std::io::Error::other("model loader stopped"))))
+    };
+    (guard, load)
 }
 
 pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport, AppError> {
@@ -206,7 +318,8 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     // mpv takes seconds to start and load the stream, so it starts now and
     // overlaps with the yt-dlp lookup and the first translation request.
     let socket = socket_path();
-    let launch = (!opts.no_play).then(|| spawn_player(deps, input, &socket, &cfg.subtitle));
+    let has_player = !opts.no_play;
+    let launch = has_player.then(|| spawn_player(deps, input, &socket, &cfg.subtitle));
     let info = (deps.info)(input).await?;
     stage(started, "info");
     let lang = cfg.target_lang.clone();
@@ -227,14 +340,15 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         return Ok(report);
     }
 
-    let choice =
-        select_track(&info, &cfg.source_lang, &cfg.target_lang).ok_or(AppError::NoCaptions)?;
+    let choice = select_track(&info, &cfg.source_lang, &cfg.target_lang);
+    let plan = plan_sources(choice, cfg.whisper.enabled).map_err(|_| AppError::NoCaptions)?;
     if let Some(dir) = srt.parent() {
         std::fs::create_dir_all(dir)?;
     }
 
-    let (url, origin) = match choice {
-        TrackChoice::Ready { url, .. } => {
+    let mut mode: Option<Mode> = None;
+    let track: Option<(String, Origin)> = match plan {
+        SourcePlan::ChannelOnly(TrackChoice::Ready { url, .. }) => {
             let cues = parse_track(&(deps.fetch)(&url).await?, Origin::Channel, false)?;
             write_srt_atomic(&srt, &cues)?;
             deps.cache.mark_complete(&info.id, &lang)?;
@@ -243,7 +357,18 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
             }
             return Ok(report);
         }
-        TrackChoice::Translate { url, origin, .. } => (url, origin),
+        SourcePlan::ChannelOnly(TrackChoice::Translate { url, origin, .. }) => Some((url, origin)),
+        SourcePlan::AutoThenWhisper(TrackChoice::Translate { url, origin, .. }) => {
+            mode = Some(Mode::AutoThenWhisper);
+            Some((url, origin))
+        }
+        SourcePlan::WhisperOnly => {
+            mode = Some(Mode::WhisperOnly);
+            None
+        }
+        SourcePlan::AutoThenWhisper(TrackChoice::Ready { .. }) => {
+            return Err(AppError::NoCaptions);
+        }
     };
 
     let built;
@@ -258,108 +383,148 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     if chain.is_empty() {
         return Err(ConfigError::NoEngine.into());
     }
-    let source = parse_track(
-        &(deps.fetch)(&url).await?,
-        origin,
-        matches!(origin, Origin::Auto),
-    )?;
+    let source = match track {
+        Some((url, origin)) => {
+            match parse_track(
+                &(deps.fetch)(&url).await?,
+                origin,
+                matches!(origin, Origin::Auto),
+            ) {
+                Ok(c) => Some(c),
+                // An empty auto track is as good as none when Whisper can step in.
+                Err(AppError::NoCaptions) if mode.is_some() => {
+                    mode = Some(Mode::WhisperOnly);
+                    None
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        None => None,
+    };
     stage(started, "vtt");
 
-    let player: Arc<tokio::sync::Mutex<Option<Box<dyn SubPlayer>>>> =
-        Arc::new(tokio::sync::Mutex::new(match launch {
-            Some(l) => Some(l.await?),
-            None => None,
-        }));
+    let cancel = CancelToken::new();
+    let lost = CancelToken::new();
+    // Model download/load overlaps with mpv's start-up.
+    let loader = mode.map(|_| spawn_load(deps, &cfg.whisper));
 
+    let player = match launch {
+        Some(l) => Some(l.await?),
+        None => None,
+    };
     stage(started, "player ready");
-    let first_sub: Arc<Mutex<Option<Duration>>> = Arc::new(Mutex::new(None));
-    let failure: Arc<Mutex<Option<AppError>>> = Arc::new(Mutex::new(None));
-    // Set while the newest batch is not yet loaded by the player.
-    let stale: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));
-    let out = translate_cues(&source, chain, &cfg, |cues| {
-        if let Err(e) = write_srt_atomic(&srt, cues) {
-            *failure.lock().unwrap() = Some(e.into());
-            return futures::future::Either::Left(std::future::ready(ControlFlow::Break(())));
-        }
-        stage(started, "batch translated");
-        let (player, first_sub, failure, srt, stale) = (
-            player.clone(),
-            first_sub.clone(),
-            failure.clone(),
-            srt.clone(),
-            stale.clone(),
-        );
-        futures::future::Either::Right(async move {
-            let mut guard = player.lock().await;
-            let Some(p) = guard.as_mut() else {
-                return ControlFlow::Continue(());
-            };
-            let first = first_sub.lock().unwrap().is_none();
-            let res = if first {
-                p.add_sub(&srt).await
-            } else {
-                p.reload_sub().await
-            };
-            match res {
-                Ok(()) => {
-                    *stale.lock().unwrap() = false;
-                    if first {
-                        let d = started.elapsed();
-                        *first_sub.lock().unwrap() = Some(d);
-                        eprintln!("{}: {:.1} sn", messages::INFO_FIRST_SUB, d.as_secs_f64());
-                    }
-                    ControlFlow::Continue(())
-                }
-                Err(PlayerError::Closed) => {
-                    *guard = None;
-                    ControlFlow::Break(())
-                }
-                // A later reload may fail while mpv is busy; the first
-                // subtitle works and the next batch reloads again (the
-                // last one is retried after the loop).
-                Err(e) if !first => {
-                    *stale.lock().unwrap() = true;
-                    if std::env::var_os("CHEVREN_DEBUG").is_some() {
-                        eprintln!("chevren: sub-reload skipped: {e}");
-                    }
-                    ControlFlow::Continue(())
-                }
-                Err(e) => {
-                    *failure.lock().unwrap() = Some(e.into());
-                    ControlFlow::Break(())
-                }
-            }
-        })
-    })
-    .await;
+    let playhead = (mode.is_some() && has_player)
+        .then(|| (deps.playhead)(&socket, cancel.clone(), lost.clone()));
+    let ph_rx = playhead.as_ref().map(|p| p.rx.clone());
 
-    if let Some(e) = failure.lock().unwrap().take() {
+    let publisher = Publisher::new(
+        srt.clone(),
+        deps.cache.clone(),
+        info.id.clone(),
+        lang.clone(),
+        mode.is_some(),
+        player,
+        started,
+        cancel.clone(),
+    );
+    let publisher = &publisher;
+
+    let auto_fut = async {
+        match &source {
+            Some(src) => Some(
+                translate_cues(src, chain, &cfg, |cues| {
+                    let merged = publisher.apply_auto(cues);
+                    async move { publisher.publish(&merged).await }
+                })
+                .await,
+            ),
+            None => None,
+        }
+    };
+    let whisper_fut = async {
+        let wmode = mode?;
+        let (_guard, load) = loader?;
+        let audio = match as_local_file(input) {
+            Some(p) => AudioInput::File(p),
+            None => AudioInput::Url(input.to_string()),
+        };
+        let window_ms = cfg.whisper.window_secs.max(1) * 1000;
+        let windower = Windower::new(
+            audio,
+            (deps.spawner)(),
+            window_ms,
+            DEFAULT_CONTEXT_MS,
+            0,
+            info.duration.map(|d| (d * 1000.0) as u64),
+        )
+        .with_first_window(FIRST_WINDOW_MS.min(window_ms));
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let asr = asr_stage(
+            load,
+            windower,
+            ph_rx.clone(),
+            lost.clone(),
+            cancel.clone(),
+            AsrParams {
+                lookahead_ms: cfg.whisper.lookahead_secs * 1000,
+                lang: cfg.source_lang.clone(),
+            },
+            tx,
+        );
+        let tr = translate_stage(rx, chain, &cfg, wmode, publisher, ph_rx.clone());
+        Some(tokio::join!(asr, tr))
+    };
+    let (auto_out, wh) = tokio::join!(auto_fut, whisper_fut);
+
+    if let Some(e) = publisher.failure.lock().unwrap().take() {
         return Err(e);
     }
-    let mut loaded = true;
-    if !out.stopped && *stale.lock().unwrap() {
-        // The newest batch never reached the player and no later batch will
-        // reload it: try once more.
-        loaded = match player.lock().await.as_mut() {
-            Some(p) => match p.reload_sub().await {
-                Ok(()) => true,
-                Err(PlayerError::Closed) => true,
-                Err(_) => false,
-            },
-            None => true,
-        };
-        if !loaded {
-            eprintln!("{}", messages::WARN_LAST_RELOAD_FAILED);
+    let mut untranslated = auto_out.as_ref().map_or(0, |o| o.untranslated);
+    let mut stopped =
+        publisher.cancel.is_cancelled() || auto_out.as_ref().is_some_and(|o| o.stopped);
+    let mut whisper_complete = true;
+    if let Some((asr, tr)) = wh {
+        untranslated += tr.untranslated;
+        match asr.error {
+            Some(e) if asr.unavailable && mode == Some(Mode::AutoThenWhisper) => {
+                // Auto captions alone still work.
+                eprintln!("{}", messages::warn_whisper_unavailable(&e.user_message()));
+            }
+            Some(e) if opts.no_play || asr.unavailable => return Err(e),
+            Some(e) => {
+                eprintln!("{}", messages::warn_whisper_stopped(&e.user_message()));
+                whisper_complete = false;
+            }
+            None => {
+                whisper_complete = asr.eof && tr.merged == asr.windows;
+                if whisper_complete {
+                    publisher.finish_windows(asr.windows)?;
+                }
+            }
+        }
+        if mode == Some(Mode::WhisperOnly) && whisper_complete && !srt.exists() {
+            write_srt_atomic(&srt, &[])?;
         }
     }
-    if !out.stopped && out.untranslated == 0 && loaded {
+    if stopped {
+        whisper_complete = false;
+    }
+    let mut loaded = true;
+    if !stopped {
+        // The newest write never reached the player and no later one will
+        // reload it: try once more.
+        loaded = publisher.retry_stale().await;
+    }
+    stopped = stopped || !whisper_complete;
+    if !stopped && untranslated == 0 && loaded {
         deps.cache.mark_complete(&info.id, &lang)?;
     }
-    report.untranslated = out.untranslated;
-    report.first_sub_after = *first_sub.lock().unwrap();
-    if let Some(p) = player.lock().await.as_mut() {
+    report.untranslated = untranslated;
+    report.first_sub_after = *publisher.first_sub.lock().unwrap();
+    if let Some(p) = publisher.player.lock().await.as_mut() {
         p.wait().await;
     }
+    drop(playhead);
     let _ = std::fs::remove_file(&socket);
     Ok(report)
 }
@@ -372,6 +537,7 @@ mod tests {
     use crate::subtitle::srt::parse_srt;
     use crate::translate::{Engine, EngineError, Slot};
     use std::collections::BTreeMap;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Echo(Arc<AtomicUsize>);
@@ -430,8 +596,72 @@ mod tests {
         VideoInfo {
             id: "vid1".into(),
             title: "t".into(),
+            duration: None,
             subtitles: m,
             automatic_captions: BTreeMap::new(),
+        }
+    }
+
+    /// Audio of `total_ms` silence.
+    struct FakeSpawner {
+        total_ms: u64,
+    }
+
+    #[async_trait::async_trait]
+    impl Spawner for FakeSpawner {
+        async fn resolve(&self, _i: &AudioInput) -> Result<String, AudioError> {
+            Ok("fake".into())
+        }
+        async fn open(
+            &self,
+            _src: &str,
+            start_ms: u64,
+        ) -> Result<Box<dyn crate::asr::audio::PcmStream>, AudioError> {
+            use tokio::io::AsyncReadExt;
+            let bytes = self.total_ms.saturating_sub(start_ms) * 16 * 4;
+            Ok(Box::new(crate::asr::audio::ReaderStream(
+                tokio::io::repeat(0).take(bytes),
+            )))
+        }
+    }
+
+    /// One segment per call, centred in the PCM it was given.
+    struct FakeAsr {
+        calls: Arc<Mutex<Vec<(u64, u64)>>>,
+        delay: Duration,
+    }
+
+    #[async_trait::async_trait]
+    impl Transcriber for FakeAsr {
+        async fn transcribe(
+            &self,
+            pcm: &[f32],
+            offset_ms: u64,
+            _lang: &str,
+        ) -> Result<Vec<crate::asr::Segment>, AsrError> {
+            let len_ms = pcm.len() as u64 / 16;
+            self.calls.lock().unwrap().push((offset_ms, len_ms));
+            tokio::time::sleep(self.delay).await;
+            let mid = offset_ms + len_ms / 2;
+            Ok(vec![crate::asr::Segment {
+                start_ms: mid - 500,
+                end_ms: mid + 500,
+                text: format!("w{offset_ms}"),
+                no_speech_prob: 0.0,
+            }])
+        }
+    }
+
+    fn fixed_playhead(ms: u64) -> Playhead {
+        let (tx, rx) = tokio::sync::watch::channel(ms);
+        // Keep the sender alive for as long as the guard lives.
+        let h = tokio::spawn(async move {
+            let _tx = tx;
+            std::future::pending::<()>().await
+        });
+        Playhead {
+            rx,
+            _guard: Some(AbortOnDrop(h)),
         }
     }
 
@@ -480,6 +710,11 @@ mod tests {
             }),
             chain: with_chain.then(|| chain(&engine_calls)),
             player: Box::new(|_, _, _| Box::pin(async { Err(PlayerError::MpvMissing) })),
+            transcriber: Box::new(|_| {
+                Box::pin(async { Err(AppError::Model(ModelError::Missing("m".into()))) })
+            }),
+            spawner: Box::new(|| Box::new(FakeSpawner { total_ms: 0 })),
+            playhead: Box::new(|_, _, _| fixed_playhead(0)),
         };
         Fx {
             _dir: dir,
@@ -523,10 +758,289 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_fails_cleanly_without_captions() {
-        let f = fx(info(&[]), 3, true, false);
+    async fn whisper_disabled_without_captions_is_no_captions() {
+        let mut f = fx(info(&[]), 3, true, false);
+        std::fs::write(&f.deps.config_path, "[whisper]\nenabled = false\n").unwrap();
+        let loaded = Arc::new(AtomicUsize::new(0));
+        let l = loaded.clone();
+        f.deps.transcriber = Box::new(move |_| {
+            l.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(AppError::Model(ModelError::Missing("m".into()))) })
+        });
         let err = run("u", no_play(), &f.deps).await.unwrap_err();
         assert!(matches!(err, AppError::NoCaptions), "{err:?}");
+        assert!(err.user_message().contains("altyazı yok"));
+        assert_eq!(loaded.load(Ordering::SeqCst), 0, "model must not load");
+    }
+
+    // ---- Whisper paths ----
+
+    type AsrCalls = Arc<Mutex<Vec<(u64, u64)>>>;
+
+    /// Whisper config in the config file (the engine chain is injected).
+    fn whisper_cfg(f: &Fx, window_secs: u64, lookahead_secs: u64) {
+        std::fs::write(
+            &f.deps.config_path,
+            format!("[whisper]\nwindow_secs = {window_secs}\nlookahead_secs = {lookahead_secs}\n"),
+        )
+        .unwrap();
+    }
+
+    /// 70 s of silence and a transcriber that records `(pcm offset, pcm length)` in ms.
+    fn with_whisper(f: &mut Fx, audio_ms: u64, delay_ms: u64) -> AsrCalls {
+        let calls: AsrCalls = Arc::new(Mutex::new(Vec::new()));
+        let c = calls.clone();
+        f.deps.transcriber = Box::new(move |_| {
+            let t = FakeAsr {
+                calls: c.clone(),
+                delay: Duration::from_millis(delay_ms),
+            };
+            Box::pin(async move { Ok(Arc::new(t) as Arc<dyn Transcriber>) })
+        });
+        f.deps.spawner = Box::new(move || Box::new(FakeSpawner { total_ms: audio_ms }));
+        calls
+    }
+
+    fn cues_file(f: &Fx) -> crate::cache::CuesFile {
+        f.deps.cache.read_cues("vid1", "tr").unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn whisper_only_no_play_transcribes_translates_and_completes() {
+        let mut f = fx(info(&[]), 3, true, false);
+        let calls = with_whisper(&mut f, 70_000, 0);
+        let r = run("u", no_play(), &f.deps).await.unwrap();
+        assert_eq!(r.untranslated, 0);
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        let cf = cues_file(&f);
+        assert_eq!(cf.windows_done, vec![0, 1, 2]);
+        assert_eq!(cf.whisper_total_windows, Some(3));
+        assert_eq!(cf.cues.len(), 3);
+        assert!(cf.cues.iter().all(|c| c.origin == Origin::Whisper));
+        // Translated by the fake engine from the fake transcriber's text.
+        let texts: Vec<&str> = cf.cues.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["tr:w0", "tr:w7000", "tr:w37000"]);
+        assert!(cf.cues.windows(2).all(|p| p[0].end_ms <= p[1].start_ms));
+        assert_eq!(read(&f).len(), 3);
+        assert_eq!(calls.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn first_whisper_window_is_the_short_one() {
+        let mut f = fx(info(&[]), 3, true, false);
+        let calls = with_whisper(&mut f, 70_000, 0);
+        run("u", no_play(), &f.deps).await.unwrap();
+        // 10 s window + 3 s right context; then 30 s windows with 3 s context each side.
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![(0, 13_000), (7_000, 36_000), (37_000, 33_000)]
+        );
+    }
+
+    #[tokio::test]
+    async fn whisper_window_translation_gets_previous_lines_as_context() {
+        let mut f = fx(info(&[]), 3, true, false);
+        with_whisper(&mut f, 70_000, 0);
+        let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        struct Spy(Arc<Mutex<Vec<Vec<String>>>>);
+        #[async_trait::async_trait]
+        impl Engine for Spy {
+            async fn complete(&self, _m: &str, _k: &str, p: &str) -> Result<String, EngineError> {
+                let v: serde_json::Value =
+                    serde_json::from_str(p.rsplit("Input:\n").next().unwrap()).unwrap();
+                let ctx = v["context"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c.as_str().unwrap().to_string())
+                    .collect();
+                self.0.lock().unwrap().push(ctx);
+                let n = v["lines"].as_array().unwrap().len();
+                let groups: Vec<_> = (1..=n)
+                    .map(|i| serde_json::json!({"ids": [i], "text": "x"}))
+                    .collect();
+                Ok(serde_json::json!({"groups": groups, "open_tail": false}).to_string())
+            }
+        }
+        f.deps.chain = Some(EngineChain::new(vec![Slot {
+            engine: Arc::new(Spy(seen.clone())),
+            model: "m".into(),
+            key: "k".into(),
+        }]));
+        run("u", no_play(), &f.deps).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0], Vec::<String>::new());
+        assert_eq!(seen[1], vec!["w0"]);
+        assert_eq!(seen[2], vec!["w7000"]);
+    }
+
+    fn auto_info() -> VideoInfo {
+        let mut v = info(&[]);
+        v.automatic_captions
+            .insert("en".into(), track("http://x/a.vtt"));
+        v
+    }
+
+    /// Records the SRT text each time the player loads it.
+    struct SnapPlayer {
+        srt: Arc<Mutex<Vec<String>>>,
+        path: PathBuf,
+        close_on: usize,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl SnapPlayer {
+        fn snap(&mut self, p: &Path, what: &str) -> Result<(), PlayerError> {
+            self.srt
+                .lock()
+                .unwrap()
+                .push(std::fs::read_to_string(p).unwrap_or_default());
+            let mut l = self.log.lock().unwrap();
+            l.push(what.into());
+            if l.len() >= self.close_on {
+                return Err(PlayerError::Closed);
+            }
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SubPlayer for SnapPlayer {
+        async fn add_sub(&mut self, p: &Path) -> Result<(), PlayerError> {
+            self.snap(p, "add")
+        }
+        async fn reload_sub(&mut self) -> Result<(), PlayerError> {
+            let p = self.path.clone();
+            self.snap(&p, "reload")
+        }
+        async fn wait(&mut self) {
+            self.log.lock().unwrap().push("wait".into());
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_then_whisper_keeps_on_screen_cue_and_replaces_the_rest() {
+        let mut f = fx(auto_info(), 30, true, false);
+        let calls = with_whisper(&mut f, 70_000, 300);
+        let snaps = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (s, l) = (snaps.clone(), log.clone());
+        let srt = f.deps.cache.srt_path("vid1", "tr");
+        f.deps.player = Box::new(move |_, _, _| {
+            let p = SnapPlayer {
+                path: srt.clone(),
+                srt: s.clone(),
+                close_on: usize::MAX,
+                log: l.clone(),
+            };
+            Box::pin(async move { Ok(Box::new(p) as Box<dyn SubPlayer>) })
+        });
+        // The playhead sits at 5 s: the auto cue shown there must survive.
+        f.deps.playhead = Box::new(|_, _, _| fixed_playhead(5_000));
+        let r = run("u", RunOptions::default(), &f.deps).await.unwrap();
+        assert!(r.first_sub_after.is_some());
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        // The first thing on screen came from the auto captions.
+        let snaps = snaps.lock().unwrap();
+        assert!(snaps[0].contains("tr:line 0"), "{}", snaps[0]);
+        assert!(!snaps[0].contains("w0"));
+        let cf = cues_file(&f);
+        let on_screen = cf
+            .cues
+            .iter()
+            .find(|c| c.start_ms <= 5_000 && 5_000 < c.end_ms)
+            .unwrap();
+        assert_eq!(on_screen.origin, Origin::Auto);
+        assert!(on_screen.text.starts_with("tr:line"));
+        // Everything after the first window comes from Whisper.
+        let later: Vec<_> = cf.cues.iter().filter(|c| c.start_ms >= 10_000).collect();
+        assert_eq!(later.len(), 2, "{later:?}");
+        assert!(later.iter().all(|c| c.origin == Origin::Whisper));
+        assert!(
+            cf.cues
+                .iter()
+                .any(|c| c.origin == Origin::Whisper && c.start_ms < 10_000)
+        );
+        assert!(cf.cues.windows(2).all(|p| p[0].end_ms <= p[1].start_ms));
+        assert_eq!(cf.windows_done, vec![0, 1, 2]);
+        assert_eq!(calls.lock().unwrap().len(), 3);
+        assert_eq!(log.lock().unwrap().last().map(String::as_str), Some("wait"));
+    }
+
+    #[tokio::test]
+    async fn player_closing_mid_run_stops_both_stages_and_is_not_complete() {
+        let mut f = fx(info(&[]), 3, true, false);
+        let calls = with_whisper(&mut f, 70_000, 0);
+        // Windows after 20 s wait for the playhead (stuck at 0), so a run
+        // that ignores the closed player would hang here.
+        whisper_cfg(&f, 30, 20);
+        let log = with_player(&mut f, 2);
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let d = dropped.clone();
+        f.deps.playhead = Box::new(move |_, _, _| {
+            let (tx, rx) = tokio::sync::watch::channel(0u64);
+            let flag = DropFlag(d.clone());
+            let h = tokio::spawn(async move {
+                let _keep = (tx, flag);
+                std::future::pending::<()>().await
+            });
+            Playhead {
+                rx,
+                _guard: Some(AbortOnDrop(h)),
+            }
+        });
+        let r = tokio::time::timeout(
+            Duration::from_secs(10),
+            run("u", RunOptions::default(), &f.deps),
+        )
+        .await
+        .expect("run must stop when the player closes")
+        .unwrap();
+        assert!(!f.deps.cache.is_complete("vid1", "tr"));
+        assert_eq!(r.untranslated, 0);
+        assert_eq!(*log.lock().unwrap(), vec!["add", "reload"]);
+        assert_eq!(calls.lock().unwrap().len(), 2, "no window after the close");
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+        assert!(dropped.load(Ordering::SeqCst), "playhead task leaked");
+    }
+
+    #[tokio::test]
+    async fn playhead_closing_signal_stops_a_waiting_run() {
+        // mpv closed while the run waits for the look-ahead: no publish
+        // happens, only the observer's `closed` signal can end the run.
+        let mut f = fx(info(&[]), 3, true, false);
+        with_whisper(&mut f, 70_000, 0);
+        whisper_cfg(&f, 30, 20);
+        with_player(&mut f, usize::MAX);
+        f.deps.playhead = Box::new(|_, closed, _| {
+            let (tx, rx) = tokio::sync::watch::channel(0u64);
+            let h = tokio::spawn(async move {
+                let _tx = tx;
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                closed.cancel();
+            });
+            Playhead {
+                rx,
+                _guard: Some(AbortOnDrop(h)),
+            }
+        });
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            run("u", RunOptions::default(), &f.deps),
+        )
+        .await
+        .expect("run must stop on the closed signal")
+        .unwrap();
+        assert!(!f.deps.cache.is_complete("vid1", "tr"));
+    }
+
+    #[tokio::test]
+    async fn whisper_only_model_failure_is_an_error() {
+        let f = fx(info(&[]), 3, true, false);
+        let err = run("u", no_play(), &f.deps).await.unwrap_err();
+        assert!(matches!(err, AppError::Model(_)), "{err:?}");
     }
 
     #[tokio::test]
@@ -610,6 +1124,7 @@ mod tests {
             Box::pin(async move { Ok(v) })
         });
         f.deps.fetch = Box::new(move |_| Box::pin(async move { Ok(auto.to_string()) }));
+        std::fs::write(&f.deps.config_path, "[whisper]\nenabled = false\n").unwrap();
         run("u", no_play(), &f.deps).await.unwrap();
         let got = read(&f);
         let texts: Vec<&str> = got.iter().map(|c| c.text.as_str()).collect();

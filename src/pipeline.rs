@@ -30,6 +30,22 @@ pub async fn translate_cues<F, Fut>(
     source: &[Cue],
     chain: &EngineChain,
     cfg: &Config,
+    on_batch: F,
+) -> PipelineOutput
+where
+    F: FnMut(&[Cue]) -> Fut,
+    Fut: Future<Output = ControlFlow<()>>,
+{
+    translate_cues_ctx(source, &[], chain, cfg, on_batch).await
+}
+
+/// Like [`translate_cues`], but the first request also sees `prefix` (source
+/// lines that precede `source`, e.g. the previous Whisper window) as context.
+pub async fn translate_cues_ctx<F, Fut>(
+    source: &[Cue],
+    prefix: &[String],
+    chain: &EngineChain,
+    cfg: &Config,
     mut on_batch: F,
 ) -> PipelineOutput
 where
@@ -56,10 +72,15 @@ where
         let req = BatchRequest {
             source_lang: cfg.source_lang.clone(),
             target_lang: cfg.target_lang.clone(),
-            context: source[ctx_start..req_start]
-                .iter()
-                .map(|c| c.text.clone())
-                .collect(),
+            context: {
+                let have = req_start - ctx_start;
+                let need = cfg.context_lines.saturating_sub(have).min(prefix.len());
+                prefix[prefix.len() - need..]
+                    .iter()
+                    .cloned()
+                    .chain(source[ctx_start..req_start].iter().map(|c| c.text.clone()))
+                    .collect()
+            },
             lines: source[req_start..end]
                 .iter()
                 .map(|c| c.text.clone())
@@ -268,6 +289,17 @@ mod tests {
         assert!(calls[0].1.is_empty());
         let expect: Vec<String> = (3..8).map(|i| format!("line{i}")).collect();
         assert_eq!(calls[1].1, expect);
+    }
+
+    #[tokio::test]
+    async fn prefix_lines_fill_the_first_requests_context() {
+        let (f, chain) = setup(|_| Ok(()));
+        let prefix: Vec<String> = ["p0", "p1", "p2", "p3"].map(String::from).to_vec();
+        translate_cues_ctx(&cues(3), &prefix, &chain, &cfg(8, 30, 5), |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        assert_eq!(f.calls.lock().unwrap()[0].1, prefix);
     }
 
     #[tokio::test]

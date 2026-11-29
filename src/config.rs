@@ -485,7 +485,36 @@ pub struct Config {
     pub subtitle: SubtitleStyle,
     /// Subtitle layout limits (lines, line length, durations).
     pub layout: LayoutRules,
+    /// Local speech recognition for videos without (good) captions.
+    pub whisper: WhisperConfig,
     pub engines: Vec<EngineConfig>,
+}
+
+/// `[whisper]` section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WhisperConfig {
+    pub enabled: bool,
+    /// Model name from `chevren model list`.
+    pub model: String,
+    /// Use the GPU when built with `cuda` or `vulkan`.
+    pub use_gpu: bool,
+    /// Length of one transcription window (seconds).
+    pub window_secs: u64,
+    /// How far ahead of the playhead windows are transcribed (seconds).
+    pub lookahead_secs: u64,
+}
+
+impl Default for WhisperConfig {
+    fn default() -> Self {
+        WhisperConfig {
+            enabled: true,
+            model: crate::asr::model::DEFAULT_MODEL.into(),
+            use_gpu: true,
+            window_secs: 30,
+            lookahead_secs: 120,
+        }
+    }
 }
 
 impl Default for Config {
@@ -500,6 +529,7 @@ impl Default for Config {
             protected_names: Vec::new(),
             subtitle: SubtitleStyle::default(),
             layout: LayoutRules::default(),
+            whisper: WhisperConfig::default(),
             engines: Vec::new(),
         }
     }

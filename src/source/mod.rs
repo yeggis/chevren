@@ -1,5 +1,6 @@
 //! Subtitle sources.
 
+pub mod local;
 pub mod youtube;
 
 /// Errors raised while locating or downloading subtitles.

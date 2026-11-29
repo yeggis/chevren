@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::cue::{Cue, Origin};
+use crate::messages;
 
 /// Current `.cues.json` format version.
 pub const CUES_VERSION: u32 = 1;
@@ -62,6 +63,7 @@ pub struct CacheEntry {
     pub complete_langs: Vec<String>,
 }
 
+#[derive(Clone)]
 pub struct Cache {
     root: PathBuf,
 }
@@ -143,18 +145,26 @@ impl Cache {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        let v: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|e| invalid(format!("{}: bozuk JSON: {e}", path.display())))?;
+        let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+            invalid(messages::err_cache_bad_json(
+                &path.display().to_string(),
+                &e.to_string(),
+            ))
+        })?;
         let ver = v.get("version").and_then(|x| x.as_u64());
         if ver != Some(u64::from(CUES_VERSION)) {
-            return Err(invalid(format!(
-                "{}: desteklenmeyen önbellek sürümü {:?} (beklenen {CUES_VERSION})",
-                path.display(),
-                ver
+            return Err(invalid(messages::err_cache_bad_version(
+                &path.display().to_string(),
+                &format!("{ver:?}"),
+                CUES_VERSION,
             )));
         }
-        let d: CuesDisk = serde_json::from_value(v)
-            .map_err(|e| invalid(format!("{}: bozuk içerik: {e}", path.display())))?;
+        let d: CuesDisk = serde_json::from_value(v).map_err(|e| {
+            invalid(messages::err_cache_bad_content(
+                &path.display().to_string(),
+                &e.to_string(),
+            ))
+        })?;
         Ok(Some(CuesFile {
             cues: d
                 .cues

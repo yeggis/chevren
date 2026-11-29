@@ -90,6 +90,21 @@ max_duration_ms = 7000
 chain_gap_ms = 500      # gaps shorter than this are closed (cues made contiguous)
 ```
 
+### Whisper (videos without captions)
+
+When a video has no usable captions, chevren listens to the audio itself with a local Whisper model and translates what it hears. With only YouTube's automatic captions, those start first (fast) and Whisper replaces the later parts as its windows finish; the subtitle on screen is never swapped mid-sentence. A local audio or video file works too (`chevren talk.mp3`): the file is the only source, and it needs `ffmpeg` (and `ffprobe` for the length).
+
+```toml
+[whisper]
+enabled = true                    # false: videos without captions stop with an error
+model = "large-v3-turbo-q5_0"     # see `chevren model list`
+use_gpu = true                    # GPU when built with --features cuda or vulkan
+window_secs = 30                  # audio transcribed per step (the first step is 10 s)
+lookahead_secs = 120              # how far ahead of the playhead to transcribe
+```
+
+Whisper needs `ffmpeg` on the PATH. The model downloads on first use (it asks first when run in a terminal). Build with `--features cuda` (NVIDIA) or `--features vulkan` for GPU speed; the default build uses the CPU.
+
 ## Usage
 
 ```sh
@@ -117,4 +132,4 @@ Models are stored in chevren's data directory under `models/`.
 
 ## Limitations
 
-Whisper support for videos without captions arrives in the next release.
+Whisper timestamps are approximate: a subtitle may start slightly before or after the speech, and a sentence cut by a window edge is translated in two parts. Seeking ahead does not reorder the Whisper windows yet; they are transcribed in order. An interrupted Whisper run is not resumed (it starts over).

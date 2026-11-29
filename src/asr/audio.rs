@@ -183,6 +183,8 @@ pub struct Windower {
     spawner: Box<dyn Spawner>,
     input: AudioInput,
     window_ms: u64,
+    /// Length of window 0 when it differs from `window_ms` (fast first subtitle).
+    first_ms: u64,
     context_ms: u64,
     duration_ms: Option<u64>,
     next_index: u64,
@@ -217,6 +219,7 @@ impl Windower {
             spawner,
             input,
             window_ms,
+            first_ms: window_ms,
             context_ms,
             duration_ms,
             next_index: index,
@@ -231,6 +234,25 @@ impl Windower {
         }
     }
 
+    /// Makes window 0 `first_ms` long; later windows follow on the regular grid
+    /// shifted by the difference. Only valid on a fresh windower starting at 0.
+    pub fn with_first_window(mut self, first_ms: u64) -> Self {
+        if self.next_index == 0 && first_ms > 0 {
+            self.first_ms = first_ms;
+        }
+        self
+    }
+
+    /// Owned range of window `idx`.
+    fn bounds(&self, idx: u64) -> (u64, u64) {
+        if idx == 0 {
+            (0, self.first_ms)
+        } else {
+            let ws = self.first_ms + (idx - 1) * self.window_ms;
+            (ws, ws + self.window_ms)
+        }
+    }
+
     pub fn with_defaults(input: AudioInput, start_ms: u64, duration_ms: Option<u64>) -> Self {
         Self::new(
             input,
@@ -242,6 +264,16 @@ impl Windower {
         )
     }
 
+    /// Index of the window `next_window` will return.
+    pub fn next_index(&self) -> u64 {
+        self.next_index
+    }
+
+    /// Start time of the window `next_window` will return.
+    pub fn next_start_ms(&self) -> u64 {
+        self.bounds(self.next_index).0
+    }
+
     fn read_pos(&self) -> u64 {
         self.buf_start + self.buf.len() as u64
     }
@@ -249,8 +281,7 @@ impl Windower {
     /// Next window, or `None` when the audio is exhausted.
     pub async fn next_window(&mut self) -> Result<Option<Window>, AudioError> {
         let idx = self.next_index;
-        let ws = idx * self.window_ms;
-        let we = ws + self.window_ms;
+        let (ws, we) = self.bounds(idx);
         let pcm_start = ws.saturating_sub(self.context_ms);
         self.fill_to((we + self.context_ms) * SAMPLES_PER_MS)
             .await?;
@@ -520,6 +551,30 @@ mod tests {
             next += (b - a) as u64;
         }
         assert_eq!(next, total_samples);
+    }
+
+    #[tokio::test]
+    async fn short_first_window_then_regular_grid() {
+        let total = 9 * 16_000;
+        let (f, _, _) = fake(total, None, false);
+        let mut w = Windower::new(
+            AudioInput::File("x".into()),
+            Box::new(f),
+            3_000,
+            500,
+            0,
+            None,
+        )
+        .with_first_window(1_000);
+        let ws = collect(&mut w).await.unwrap();
+        let spans: Vec<_> = ws.iter().map(|x| (x.start_ms, x.end_ms)).collect();
+        assert_eq!(
+            spans,
+            [(0, 1_000), (1_000, 4_000), (4_000, 7_000), (7_000, 9_000)]
+        );
+        assert_eq!(ws[0].pcm.len(), 1_500 * 16);
+        assert_eq!(ws[1].pcm_offset_ms, 500);
+        assert_tiles(&ws, total, 0);
     }
 
     #[tokio::test]

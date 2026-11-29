@@ -90,6 +90,21 @@ max_duration_ms = 7000
 chain_gap_ms = 500      # bundan kısa boşluklar kapatılır (altyazılar bitişik olur)
 ```
 
+### Whisper (altyazısız videolar)
+
+Videoda kullanılabilir altyazı yoksa chevren sesi yerel bir Whisper modeliyle kendisi dinler ve duyduğunu çevirir. Yalnızca YouTube'un otomatik altyazısı varsa önce o başlar (hızlı), Whisper pencereleri bittikçe sonraki bölümleri onunla değiştirir; ekrandaki altyazı cümle ortasında değişmez. Yerel ses ya da video dosyası da olur (`chevren konusma.mp3`): tek kaynak dosyadır, `ffmpeg` (süre için `ffprobe`) gerekir.
+
+```toml
+[whisper]
+enabled = true                    # false: altyazısız videolar hata ile durur
+model = "large-v3-turbo-q5_0"     # `chevren model list`
+use_gpu = true                    # --features cuda ya da vulkan ile derlendiyse GPU
+window_secs = 30                  # her adımda çözümlenen ses (ilk adım 10 sn)
+lookahead_secs = 120              # izleme noktasının ne kadar ilerisi çözümlenir
+```
+
+Whisper için `ffmpeg` PATH'te olmalı. Model ilk kullanımda iner (terminalde önce sorar). GPU hızı için `--features cuda` (NVIDIA) ya da `--features vulkan` ile derle; varsayılan derleme CPU kullanır.
+
 ## Kullanım
 
 ```sh
@@ -117,4 +132,4 @@ Modeller chevren'in veri klasöründe `models/` altında durur.
 
 ## Sınırlamalar
 
-Altyazısız videolar için Whisper desteği bir sonraki sürümde.
+Whisper zaman damgaları yaklaşıktır: altyazı konuşmadan biraz önce ya da sonra başlayabilir, pencere kenarında kesilen cümle iki parça çevrilir. İleri sarma henüz Whisper pencerelerinin sırasını değiştirmez; sırayla çözümlenir. Yarıda kalan Whisper çalışması devam ettirilmez (baştan başlar).

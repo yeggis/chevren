@@ -54,6 +54,15 @@ pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 # max_duration_ms = 7000
 # chain_gap_ms = 500      # bundan kısa boşluklar kapatılır (altyazılar bitişik olur)
 
+# Altyazısı olmayan (ya da yalnız otomatik altyazılı) videolarda konuşmayı bu
+# bilgisayarda tanıyan Whisper. Modeller `chevren model list` ile görülür.
+# [whisper]
+# enabled = true
+# model = "large-v3-turbo-q5_0"
+# use_gpu = true             # cuda/vulkan ile derlendiyse GPU kullanılır
+# window_secs = 30           # bir seferde çözümlenen ses uzunluğu
+# lookahead_secs = 120       # izleme noktasının en çok bu kadar ilerisi çözümlenir
+
 # Çeviri motorları, sırayla denenir. En az bir motor gerekir.
 # Anahtarlarınızı buraya yazın; asla paylaşmayın.
 #
@@ -75,8 +84,7 @@ pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 # timeout_secs = 60
 "##;
 
-pub const ERR_NO_CAPTIONS: &str =
-    "bu videoda kullanılabilir altyazı yok (Whisper desteği bir sonraki sürümde)";
+pub const ERR_NO_CAPTIONS: &str = "bu videoda kullanılabilir altyazı yok; konuşmayı Whisper ile çözmek için ayar dosyasında [whisper] enabled = true yap";
 pub const ERR_NO_ENGINE: &str = "çeviri motoru ayarlı değil; ayar dosyasının yerini `chevren config path` ile öğrenip en az bir [[engines]] bloğu ekle";
 pub const ERR_YTDLP_MISSING: &str = "yt-dlp bulunamadı; kurup tekrar dene";
 pub const ERR_MPV_MISSING: &str = "mpv bulunamadı; kurup tekrar dene (ya da --no-play kullan)";
@@ -153,4 +161,26 @@ pub fn model_progress(name: &str, done: u64, total: u64) -> String {
         done / 1_000_000,
         total / 1_000_000
     )
+}
+
+pub fn warn_whisper_unavailable(detail: &str) -> String {
+    format!("chevren: Whisper kullanılamadı ({detail}); yalnız otomatik altyazı çevriliyor")
+}
+pub fn warn_whisper_stopped(detail: &str) -> String {
+    format!("chevren: Whisper durdu: {detail}")
+}
+pub fn err_cache_bad_json(path: &str, detail: &str) -> String {
+    format!("{path}: bozuk JSON: {detail}")
+}
+pub fn err_cache_bad_version(path: &str, found: &str, expected: u32) -> String {
+    format!("{path}: desteklenmeyen önbellek sürümü {found} (beklenen {expected})")
+}
+pub fn err_cache_bad_content(path: &str, detail: &str) -> String {
+    format!("{path}: bozuk içerik: {detail}")
+}
+pub fn err_asr(detail: &str) -> String {
+    format!("konuşma tanıma hatası: {detail}")
+}
+pub fn err_audio(detail: &str) -> String {
+    format!("ses okunamadı: {detail}")
 }
