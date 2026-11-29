@@ -151,6 +151,8 @@ pub fn err_model_http(detail: &str) -> String {
 pub fn err_model_io(detail: &str) -> String {
     format!("model dosyası hatası: {detail}")
 }
+pub const MODEL_LOCKED: &str = "başka bir indirme bu modeli zaten indiriyor";
+pub const MODEL_TOO_LARGE: &str = "sunucu beklenenden büyük dosya gönderdi; indirme durduruldu";
 pub fn model_ask_download(name: &str, size: &str) -> String {
     format!("{name} (~{size}) indirilsin mi? [y/N]")
 }

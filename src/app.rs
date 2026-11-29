@@ -166,13 +166,13 @@ impl Deps {
                 let cfg = cfg.clone();
                 Box::pin(async move {
                     use std::io::IsTerminal;
-                    // The download prompt reads stdin synchronously, so the whole
-                    // load runs on a blocking thread.
-                    let handle = tokio::runtime::Handle::current();
-                    let t = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
-                        let interactive = std::io::stdin().is_terminal();
-                        let path = handle.block_on(ensure_model(&cfg.model, interactive))?;
-                        Ok(WhisperTranscriber::new(&path, cfg.use_gpu)?)
+                    // Download and prompt are plain async work, so dropping
+                    // this future (cancelled run) stops them. Only the final
+                    // model load needs a blocking thread.
+                    let interactive = std::io::stdin().is_terminal();
+                    let path = ensure_model(&cfg.model, interactive).await?;
+                    let t = tokio::task::spawn_blocking(move || {
+                        WhisperTranscriber::new(&path, cfg.use_gpu)
                     })
                     .await
                     .map_err(|e| std::io::Error::other(e.to_string()))??;
