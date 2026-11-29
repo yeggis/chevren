@@ -137,6 +137,7 @@ impl EngineChain {
                     let mid = n / 2;
                     let first = BatchRequest {
                         lines: req.lines[..mid].to_vec(),
+                        durations_ms: req.durations_ms[..mid.min(req.durations_ms.len())].to_vec(),
                         ..req.clone()
                     };
                     let keep = req.context.len().max(1);
@@ -146,6 +147,7 @@ impl EngineChain {
                     let second = BatchRequest {
                         context: ctx,
                         lines: req.lines[mid..].to_vec(),
+                        durations_ms: req.durations_ms[mid.min(req.durations_ms.len())..].to_vec(),
                         ..req.clone()
                     };
                     let mut out = self.translate_boxed(&first).await;
@@ -332,6 +334,7 @@ mod tests {
             target_lang: "tr".into(),
             context: vec![],
             lines: lines.iter().map(|s| s.to_string()).collect(),
+            durations_ms: vec![],
             protected_names: vec![],
             max_group_lines: 4,
         }

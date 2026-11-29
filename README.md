@@ -53,6 +53,20 @@ font_size = 44
 margin_y = 40
 ```
 
+### Subtitle layout
+
+Translated sentences are laid out the way professional subtitles are (Netflix Timed Text rules): at most 2 lines of 42 characters, long sentences split into consecutive short subtitles (no ellipsis), lines broken at punctuation and before conjunctions, event times snapped to the original caption boundaries, and a minimum of 1 s / maximum of 7 s on screen. The translation prompt asks the model for concise text (about 17 characters per second); set `CHEVREN_DEBUG=1` to see warnings for subtitles that still read too fast.
+
+```toml
+[layout]
+max_lines = 2
+max_chars_per_line = 42
+max_cps = 17
+min_duration_ms = 1000
+max_duration_ms = 7000
+chain_gap_ms = 500      # gaps shorter than this are closed to ~80 ms
+```
+
 ## Usage
 
 ```sh

@@ -53,6 +53,20 @@ font_size = 44
 margin_y = 40
 ```
 
+### Altyazı yerleşimi
+
+Çevrilen cümleler profesyonel altyazı kurallarına (Netflix Timed Text) göre yerleştirilir: en çok 2 satır, satır başına 42 karakter; uzun cümleler üç nokta kullanılmadan ardışık kısa altyazılara bölünür; satırlar noktalamada ve bağlaçtan önce kırılır; zamanlar özgün altyazı sınırlarına oturtulur; ekranda en az 1 sn, en çok 7 sn kalır. Çeviri isteği modele kısa ve öz yazmasını söyler (saniyede ~17 karakter); yine de çok hızlı okunan altyazılar için uyarı görmek istersen `CHEVREN_DEBUG=1` kullan.
+
+```toml
+[layout]
+max_lines = 2
+max_chars_per_line = 42
+max_cps = 17
+min_duration_ms = 1000
+max_duration_ms = 7000
+chain_gap_ms = 500      # bundan kısa boşluklar ~80 ms'ye kapatılır
+```
+
 ## Kullanım
 
 ```sh

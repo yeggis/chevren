@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::messages;
+use crate::subtitle::layout::LayoutRules;
 
 /// Error text without the offending source line: `toml`'s own Display echoes
 /// it, and that line may hold an API key.
@@ -117,6 +118,8 @@ pub struct Config {
     pub max_group_lines: usize,
     pub protected_names: Vec<String>,
     pub subtitle: SubtitleStyle,
+    /// Subtitle layout limits (lines, line length, durations).
+    pub layout: LayoutRules,
     pub engines: Vec<EngineConfig>,
 }
 
@@ -131,6 +134,7 @@ impl Default for Config {
             max_group_lines: 4,
             protected_names: Vec::new(),
             subtitle: SubtitleStyle::default(),
+            layout: LayoutRules::default(),
             engines: Vec::new(),
         }
     }
@@ -356,6 +360,19 @@ models = ["m2"]
             ..Config::default()
         };
         assert!(!format!("{cfg:?}").contains("SECRET_KEY"));
+    }
+
+    #[test]
+    fn layout_defaults_and_overrides() {
+        let d = Config::default().layout;
+        assert_eq!((d.max_lines, d.max_chars_per_line, d.max_cps), (2, 42, 17));
+        assert_eq!(
+            (d.min_duration_ms, d.max_duration_ms, d.chain_gap_ms),
+            (1000, 7000, 500)
+        );
+        let cfg: Config = toml::from_str("[layout]\nmax_chars_per_line = 35\n").unwrap();
+        assert_eq!(cfg.layout.max_chars_per_line, 35);
+        assert_eq!(cfg.layout.max_lines, 2);
     }
 
     #[cfg(unix)]

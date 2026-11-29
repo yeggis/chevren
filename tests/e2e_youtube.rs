@@ -79,38 +79,53 @@ async fn real_captioned_video_translates_aligned() {
     println!("target: {}", report.lang);
     println!("cues: source={} output={}", expected.len(), got.len());
     println!("untranslated: {}", report.untranslated);
-    let mut next = 0usize;
-    for g in got.iter().take(4) {
-        let Some(j) = (next..expected.len()).find(|&j| expected[j].end_ms == g.end_ms) else {
-            break;
-        };
-        let src: Vec<String> = expected[next..=j]
-            .iter()
-            .map(|c| c.text.replace('\n', " "))
-            .collect();
+    for g in got.iter().take(6) {
         println!(
-            "  [{}..{}] {} -> {}",
-            next,
-            j,
-            src.join(" | "),
+            "  [{} --> {}] {}",
+            g.start_ms,
+            g.end_ms,
             g.text.replace('\n', " / ")
         );
-        next = j + 1;
     }
 
-    // Sentence grouping: each output cue covers a contiguous range of source
-    // cues; the ranges are ordered and together cover every source cue once.
-    assert!(!got.is_empty() && got.len() <= expected.len());
-    let mut next = 0usize;
+    // Layout invariants: every event lies in the source range, events are
+    // ordered and non-overlapping, and each fits the line/char limits unless
+    // it is a single unbreakable token.
+    assert!(!got.is_empty());
+    let rules = &cfg.layout;
+    let (lo, hi) = (
+        expected.first().unwrap().start_ms,
+        expected.last().unwrap().end_ms,
+    );
+    let mut prev_end = 0u64;
     for (k, g) in got.iter().enumerate() {
-        assert_eq!(
-            g.start_ms, expected[next].start_ms,
-            "output cue {k} does not start at source cue {next}"
+        assert!(g.start_ms >= lo, "cue {k} starts before the source");
+        // The last cue may be stretched to the minimum display duration.
+        assert!(
+            g.end_ms <= hi + rules.min_duration_ms,
+            "cue {k} ends past the source"
         );
-        let j = (next..expected.len())
-            .find(|&j| expected[j].end_ms == g.end_ms)
-            .unwrap_or_else(|| panic!("output cue {k} end matches no source cue end"));
-        next = j + 1;
+        assert!(g.end_ms > g.start_ms, "cue {k} has no duration");
+        assert!(g.start_ms >= prev_end, "cue {k} overlaps the previous one");
+        prev_end = g.end_ms;
+        let lines: Vec<&str> = g.text.split('\n').collect();
+        assert!(lines.len() <= rules.max_lines, "cue {k}: {:?}", g.text);
+        for l in lines {
+            assert!(
+                l.chars().count() <= rules.max_chars_per_line || !l.contains(' '),
+                "cue {k} line too long: {l:?}"
+            );
+        }
     }
-    assert_eq!(next, expected.len(), "source cues left uncovered");
+    let max_chars = got
+        .iter()
+        .flat_map(|g| g.text.split('\n').map(|l| l.chars().count()))
+        .max()
+        .unwrap_or(0);
+    let max_lines = got
+        .iter()
+        .map(|g| g.text.split('\n').count())
+        .max()
+        .unwrap_or(0);
+    println!("layout: max_lines={max_lines} max_line_chars={max_chars}");
 }

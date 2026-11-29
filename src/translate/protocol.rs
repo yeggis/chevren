@@ -10,6 +10,8 @@ pub struct BatchRequest {
     pub target_lang: String,
     pub context: Vec<String>,
     pub lines: Vec<String>,
+    /// Duration of each line in ms (parallel to `lines`; may be shorter).
+    pub durations_ms: Vec<u64>,
     pub protected_names: Vec<String>,
     /// Most source lines one output group may span.
     pub max_group_lines: usize,
@@ -60,6 +62,7 @@ pub fn build_prompt(req: &BatchRequest) -> String {
          - Group consecutive lines so that every group is one complete sentence (or one complete thought). A group has at most {max} lines: if a sentence runs longer, cut it at a natural clause break instead.\n\
          - Every id must appear in exactly one group; groups are in order, ids inside a group are consecutive and ascending. Do not skip, repeat or reorder ids.\n\
          - For each group write ONE natural, spoken {dst} translation of the whole sentence, as a native speaker would say it.\n\
+         - Subtitles are read on screen: each line has a duration \"ms\". Make the translation concise so it can be read at about 17 characters per second of the group's total duration, without losing meaning. Do not insert line breaks (\\n) in the text.\n\
          - If the last group's sentence clearly continues beyond the final line, still group what you have and set \"open_tail\" to true; otherwise false.\n\
          - \"context\" is only for understanding the meaning. Do NOT translate it and do NOT output it.\n\
          - Reply with ONLY this JSON, nothing else: {{\"groups\":[{{\"ids\":[1,2],\"text\":\"...\"}}],\"open_tail\":false}}\n"
@@ -76,7 +79,10 @@ pub fn build_prompt(req: &BatchRequest) -> String {
         .lines
         .iter()
         .enumerate()
-        .map(|(i, t)| json!({"id": i + 1, "text": t}))
+        .map(|(i, t)| match req.durations_ms.get(i) {
+            Some(ms) => json!({"id": i + 1, "ms": ms, "text": t}),
+            None => json!({"id": i + 1, "text": t}),
+        })
         .collect();
     let input = json!({"context": req.context, "lines": lines});
     p.push_str("\nInput:\n");
@@ -190,6 +196,7 @@ mod tests {
             target_lang: dst.into(),
             context: vec!["before".into()],
             lines: vec!["Hello \"world\"".into(), "line\ntwo".into()],
+            durations_ms: vec![1500, 2300],
             protected_names: names.iter().map(|s| s.to_string()).collect(),
             max_group_lines: 4,
         }
@@ -213,6 +220,16 @@ mod tests {
         assert!(p.contains("at most 4 lines"));
         assert!(p.contains("\"groups\"") && p.contains("\"ids\"") && p.contains("open_tail"));
         assert!(p.contains("complete sentence"));
+    }
+
+    #[test]
+    fn prompt_has_durations_and_concise_rule() {
+        let p = build_prompt(&req("en", "tr", &[]));
+        assert!(p.contains("\"ms\":1500") && p.contains("\"ms\":2300"));
+        assert!(p.contains("17 characters per second"));
+        assert!(p.contains("Do not insert line breaks"));
+        // Reply format is unchanged.
+        assert!(p.contains("{\"groups\":[{\"ids\":[1,2],\"text\":\"...\"}],\"open_tail\":false}"));
     }
 
     #[test]

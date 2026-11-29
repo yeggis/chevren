@@ -1,5 +1,6 @@
 //! Subtitle formats: SRT and WebVTT.
 
+pub mod layout;
 pub mod srt;
 pub mod vtt;
 

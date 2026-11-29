@@ -6,6 +6,7 @@ use std::ops::ControlFlow;
 
 use crate::config::Config;
 use crate::cue::Cue;
+use crate::subtitle::layout::{finalize_timing, layout_group};
 use crate::translate::{BatchRequest, EngineChain};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -18,7 +19,8 @@ pub struct PipelineOutput {
 }
 
 /// Translates `source` batch by batch, grouping caption lines into sentences.
-/// Output has one cue per group, spanning the group's source cues. A sentence
+/// Each group is laid out (split into short, line-broken events inside the
+/// group's source span) and timing is finalized over the whole output. A sentence
 /// the engine reports as continuing past a batch (`open_tail`) is carried to
 /// the front of the next batch instead of being output. `on_batch` receives
 /// all output so far after each batch that produced cues; returning `Break`
@@ -37,6 +39,8 @@ where
     let first = cfg.first_batch_lines.max(1);
     let regular = cfg.batch_lines.max(1);
     let mut cues: Vec<Cue> = Vec::with_capacity(source.len());
+    // Laid-out events before duration/gap finalization (which needs the next cue).
+    let mut laid: Vec<Cue> = Vec::with_capacity(source.len());
     let mut untranslated = 0;
     // `start`: first line not yet sent in any request. `carried`: lines just
     // before `start` that were sent before but not yet output.
@@ -60,6 +64,10 @@ where
                 .iter()
                 .map(|c| c.text.clone())
                 .collect(),
+            durations_ms: source[req_start..end]
+                .iter()
+                .map(|c| c.end_ms.saturating_sub(c.start_ms))
+                .collect(),
             protected_names: cfg.protected_names.clone(),
             max_group_lines: cfg.max_group_lines.max(1),
         };
@@ -76,17 +84,23 @@ where
                 }
             }
         }
+        let mut produced = false;
         for g in groups {
-            let (a, b) = (&source[req_start + g.first], &source[req_start + g.last]);
+            let slice = &source[req_start + g.first..=req_start + g.last];
             if !g.translated {
                 untranslated += g.last - g.first + 1;
             }
-            cues.push(Cue {
-                start_ms: a.start_ms,
-                end_ms: b.end_ms,
-                text: g.text,
-                origin: a.origin,
-            });
+            let lang = if g.translated {
+                &cfg.target_lang
+            } else {
+                &cfg.source_lang
+            };
+            laid.extend(layout_group(&g.text, slice, lang, &cfg.layout));
+            produced = true;
+        }
+        if produced {
+            cues = laid.clone();
+            finalize_timing(&mut cues, &cfg.layout);
         }
         start = end;
         if cues.is_empty() {
@@ -110,6 +124,7 @@ where
 mod tests {
     use super::*;
     use crate::cue::Origin;
+    use crate::subtitle::layout::LayoutRules;
     use crate::translate::{Engine, EngineError, Slot};
     use std::sync::{Arc, Mutex};
 
@@ -212,6 +227,12 @@ mod tests {
             first_batch_lines: first,
             batch_lines: batch,
             context_lines: ctx,
+            // Neutral timing so tests can compare against exact source spans.
+            layout: LayoutRules {
+                min_duration_ms: 0,
+                chain_gap_ms: 0,
+                ..LayoutRules::default()
+            },
             ..Config::default()
         }
     }
@@ -479,5 +500,82 @@ mod tests {
         .await;
         assert_eq!(sizes(&f), vec![1, 1, 1]);
         assert_eq!(out.cues.len(), 3);
+    }
+
+    const LONG_TR: &str = "Bu çok uzun bir cümle olduğu için ekrana tek seferde sığmayacak ve bu yüzden birkaç ardışık altyazıya bölünmesi gerekiyor, aksi halde videonun büyük bölümünü kapatacak.";
+
+    struct LongFake;
+
+    #[async_trait::async_trait]
+    impl Engine for LongFake {
+        async fn complete(&self, _m: &str, _k: &str, prompt: &str) -> Result<String, EngineError> {
+            let json = prompt.rsplit("Input:\n").next().unwrap();
+            let v: serde_json::Value = serde_json::from_str(json).unwrap();
+            let n = v["lines"].as_array().unwrap().len();
+            // Every line carries its duration.
+            assert!(v["lines"][0]["ms"].as_u64().is_some());
+            let ids: Vec<usize> = (1..=n).collect();
+            Ok(
+                serde_json::json!({"groups":[{"ids": ids, "text": LONG_TR}], "open_tail": false})
+                    .to_string(),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn long_groups_are_split_into_short_events_within_the_group_span() {
+        let chain = EngineChain::new(vec![Slot {
+            engine: Arc::new(LongFake),
+            model: "m".into(),
+            key: "k".into(),
+        }]);
+        let src: Vec<Cue> = (0..3)
+            .map(|i| Cue {
+                start_ms: 1000 + i * 3000,
+                end_ms: 1000 + i * 3000 + 2800,
+                text: format!("l{i}"),
+                origin: Origin::Auto,
+            })
+            .collect();
+        let c = Config {
+            max_group_lines: 4,
+            ..Config::default()
+        };
+        let out = translate_cues(&src, &chain, &c, |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        assert_eq!(out.untranslated, 0);
+        assert!(out.cues.len() >= 2, "{:?}", out.cues);
+        assert_eq!(out.cues[0].start_ms, 1000);
+        assert!(out.cues.last().unwrap().end_ms <= 1000 + 2 * 3000 + 2800 + 1000);
+        for w in out.cues.windows(2) {
+            assert!(w[0].end_ms <= w[1].start_ms);
+        }
+        for cue in &out.cues {
+            assert!(cue.end_ms > cue.start_ms);
+            let l: Vec<&str> = cue.text.split('\n').collect();
+            assert!(l.len() <= 2);
+            assert!(l.iter().all(|x| x.chars().count() <= 42), "{:?}", cue.text);
+        }
+    }
+
+    #[tokio::test]
+    async fn untranslated_groups_are_laid_out_too() {
+        let (_f, chain) = setup(|_| Err(EngineError::RateLimited));
+        let long = "word ".repeat(30).trim().to_string();
+        let src = vec![Cue {
+            start_ms: 0,
+            end_ms: 9000,
+            text: long,
+            origin: Origin::Auto,
+        }];
+        let out = translate_cues(&src, &chain, &Config::default(), |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        assert_eq!(out.untranslated, 1);
+        assert!(out.cues.len() >= 2);
+        assert!(out.cues.iter().all(|c| c.text.split('\n').count() <= 2));
     }
 }
