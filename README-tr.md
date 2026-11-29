@@ -57,9 +57,12 @@ box = true                  # false: zemin kutusu yok
 edge = "none"               # "none", "outline" ya da "shadow"
 position = "bottom"         # ya da "top"
 margin = 24
+blur = 0                    # 0-20; 0'dan büyükse altyazı arkasındaki video bulanır (deneysel)
 ```
 
-Videoda altta gömülü altyazı varsa `position = "top"` dene. Geçersiz renk, opaklık ya da seçenek açık bir mesajla durdurur. Eski anahtarlar `style`, `back_color`, `margin_y` hâlâ okunur; ikisi birden varsa yenisi geçerlidir.
+Videoda altta gömülü altyazı varsa `position = "top"` dene. **Blur (deneysel):** `blur > 0` iken chevren küçük bir GLSL gölgelendirici yükler (mpv `--vo=gpu-next`); videonun, o anki altyazının çizildiği şeridini bulanıklaştırır ve altyazı gelip gittikçe açıp kapatır. Çalışan bir GPU çıktısı gerekir; mpv ile bağlantı kurulamazsa oynatma blur olmadan sürer. `blur = 0` hiçbir şey yüklemez.
+
+Geçersiz renk, opaklık ya da seçenek açık bir mesajla durdurur. Eski anahtarlar `style`, `back_color`, `margin_y` hâlâ okunur; ikisi birden varsa yenisi geçerlidir.
 
 ### Altyazı yerleşimi
 

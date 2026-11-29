@@ -57,9 +57,12 @@ box = true                  # false: no background box
 edge = "none"               # "none", "outline" or "shadow"
 position = "bottom"         # or "top"
 margin = 24
+blur = 0                    # 0-20; above 0 blurs the video behind the subtitles (experimental)
 ```
 
-If the video has burned-in subtitles at the bottom, try `position = "top"`. Invalid colours, opacities or choices stop chevren with a clear message. The older keys `style`, `back_color` and `margin_y` are still read; the new keys win when both are present.
+If the video has burned-in subtitles at the bottom, try `position = "top"`. **Blur (experimental):** with `blur > 0` chevren loads a small GLSL shader (mpv `--vo=gpu-next`) that blurs a band of the video exactly where the current subtitle is drawn, and switches it on and off as subtitles appear and disappear. It needs a working GPU renderer; if the connection to mpv fails, playback continues without blur. `blur = 0` loads nothing.
+
+Invalid colours, opacities or choices stop chevren with a clear message. The older keys `style`, `back_color` and `margin_y` are still read; the new keys win when both are present.
 
 ### Subtitle layout
 

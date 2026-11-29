@@ -128,7 +128,12 @@ impl MpvIpc {
 }
 
 /// Command-line arguments for mpv, including subtitle styling.
-pub fn mpv_args(media: &str, socket: &Path, style: &SubtitleStyle) -> Vec<String> {
+pub fn mpv_args(
+    media: &str,
+    socket: &Path,
+    style: &SubtitleStyle,
+    shader: Option<&Path>,
+) -> Vec<String> {
     let mut args = vec![
         format!("--input-ipc-server={}", socket.display()),
         "--force-window=yes".to_string(),
@@ -169,13 +174,133 @@ pub fn mpv_args(media: &str, socket: &Path, style: &SubtitleStyle) -> Vec<String
         args.push(format!("--sub-outline-size={outline}"));
     }
     args.push(format!("--sub-shadow-offset={shadow}"));
+    if let (true, Some(shader)) = (style.blur > 0, shader) {
+        args.push("--vo=gpu-next".into());
+        args.push(format!("--glsl-shaders={}", shader.display()));
+        args.push(format!("--glsl-shader-opts=radius={},active=0", style.blur));
+    }
     args.push(media.to_string());
     args
+}
+
+/// The blur shader, embedded in the binary.
+const BLUR_SHADER: &str = include_str!("../../assets/subblur.glsl");
+
+/// mpv scales font sizes and margins to a 720-px-high frame.
+const OSD_HEIGHT: f32 = 720.0;
+/// Line height as a multiple of the font size.
+const LINE_HEIGHT: f32 = 1.25;
+
+/// Vertical extent (top, bottom) of the blurred band as fractions of the
+/// video height (0 = top edge), for `lines` lines of subtitle text. The band
+/// is the text block plus half a line of padding on every side.
+pub fn band_fractions(lines: usize, style: &SubtitleStyle) -> (f32, f32) {
+    let line_h = style.font_size as f32 * LINE_HEIGHT / OSD_HEIGHT;
+    let text_h = lines.max(1) as f32 * line_h;
+    let pad = line_h / 2.0;
+    let margin = style.margin as f32 / OSD_HEIGHT;
+    let (top, bottom) = match style.position {
+        Position::Bottom => (1.0 - margin - text_h - pad, 1.0 - margin + pad),
+        Position::Top => (margin - pad, margin + text_h + pad),
+    };
+    (top.clamp(0.0, 1.0), bottom.clamp(0.0, 1.0))
+}
+
+/// The `sub-text` value of an mpv `property-change` event line, with `""`
+/// for no subtitle. `None` for any other line.
+pub fn parse_sub_text_event(line: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    if v["event"].as_str() != Some("property-change") || v["name"].as_str() != Some("sub-text") {
+        return None;
+    }
+    Some(v["data"].as_str().unwrap_or("").to_string())
+}
+
+/// IPC command lines that move the blur band (or switch it off) for `text`.
+pub fn blur_commands(text: &str, style: &SubtitleStyle) -> Vec<String> {
+    let append = |kv: String| command_json(&["change-list", "glsl-shader-opts", "append", &kv], 0);
+    if text.trim().is_empty() {
+        return vec![append("active=0".into())];
+    }
+    let (top, bottom) = band_fractions(text.lines().count(), style);
+    vec![
+        append(format!("band_top={top:.4}")),
+        append(format!("band_bottom={bottom:.4}")),
+        append("active=1".into()),
+    ]
+}
+
+fn debug_warn(msg: &str) {
+    if std::env::var_os("CHEVREN_DEBUG").is_some() {
+        eprintln!("chevren: {msg}");
+    }
+}
+
+/// Watches `sub-text` over a second IPC connection and drives the blur
+/// shader's DYNAMIC parameters. Failure is reported once and never fatal.
+#[cfg(unix)]
+async fn run_blur_observer(socket: std::path::PathBuf, style: SubtitleStyle) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let stream = match tokio::net::UnixStream::connect(&socket).await {
+        Ok(s) => s,
+        Err(e) => {
+            debug_warn(&format!("blur disabled, observer connection failed: {e}"));
+            return;
+        }
+    };
+    let (rd, mut wr) = stream.into_split();
+    let observe = "{\"command\":[\"observe_property\",1,\"sub-text\"]}\n";
+    if let Err(e) = wr.write_all(observe.as_bytes()).await {
+        debug_warn(&format!("blur disabled, observer write failed: {e}"));
+        return;
+    }
+    let mut rd = tokio::io::BufReader::new(rd);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match rd.read_line(&mut line).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let Some(text) = parse_sub_text_event(&line) else {
+            continue;
+        };
+        let batch: String = blur_commands(&text, &style).concat();
+        if wr.write_all(batch.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn spawn_observer(socket: &Path, style: &SubtitleStyle) -> Option<tokio::task::JoinHandle<()>> {
+    Some(tokio::spawn(run_blur_observer(
+        socket.to_path_buf(),
+        style.clone(),
+    )))
+}
+
+#[cfg(not(unix))]
+fn spawn_observer(_socket: &Path, _style: &SubtitleStyle) -> Option<tokio::task::JoinHandle<()>> {
+    None
 }
 
 pub struct Mpv {
     child: tokio::process::Child,
     ipc: MpvIpc,
+    observer: Option<tokio::task::JoinHandle<()>>,
+    shader_file: Option<std::path::PathBuf>,
+}
+
+impl Drop for Mpv {
+    fn drop(&mut self) {
+        if let Some(h) = self.observer.take() {
+            h.abort();
+        }
+        if let Some(f) = self.shader_file.take() {
+            let _ = std::fs::remove_file(f);
+        }
+    }
 }
 
 impl Mpv {
@@ -186,14 +311,31 @@ impl Mpv {
         style: &SubtitleStyle,
     ) -> Result<Mpv, PlayerError> {
         let _ = std::fs::remove_file(socket);
+        // Blur needs the shader on disk before mpv starts.
+        let shader_file = if style.blur > 0 {
+            let f = socket.with_extension("glsl");
+            match std::fs::write(&f, BLUR_SHADER) {
+                Ok(()) => Some(f),
+                Err(e) => {
+                    debug_warn(&format!("blur disabled, cannot write shader: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let args = mpv_args(media, socket, style, shader_file.as_deref());
         let mut child = tokio::process::Command::new("mpv")
-            .args(mpv_args(media, socket, style))
+            .args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| {
+                if let Some(f) = &shader_file {
+                    let _ = std::fs::remove_file(f);
+                }
                 if e.kind() == std::io::ErrorKind::NotFound {
                     PlayerError::MpvMissing
                 } else {
@@ -204,14 +346,30 @@ impl Mpv {
         let mut last = PlayerError::Launch("mpv socket did not appear".into());
         for _ in 0..100 {
             if let Ok(Some(status)) = child.try_wait() {
+                if let Some(f) = &shader_file {
+                    let _ = std::fs::remove_file(f);
+                }
                 return Err(PlayerError::Launch(format!("mpv exited early: {status}")));
             }
             match MpvIpc::connect(socket).await {
-                Ok(ipc) => return Ok(Mpv { child, ipc }),
+                Ok(ipc) => {
+                    let observer = shader_file
+                        .as_ref()
+                        .and_then(|_| spawn_observer(socket, style));
+                    return Ok(Mpv {
+                        child,
+                        ipc,
+                        observer,
+                        shader_file,
+                    });
+                }
                 Err(PlayerError::Unsupported) => return Err(PlayerError::Unsupported),
                 Err(e) => last = e,
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if let Some(f) = &shader_file {
+            let _ = std::fs::remove_file(f);
         }
         Err(PlayerError::Launch(format!("could not connect: {last}")))
     }
@@ -243,6 +401,12 @@ impl SubPlayer for Mpv {
     }
     async fn wait(&mut self) {
         let _ = self.child.wait().await;
+        if let Some(h) = self.observer.take() {
+            h.abort();
+        }
+        if let Some(f) = self.shader_file.take() {
+            let _ = std::fs::remove_file(f);
+        }
     }
 }
 
@@ -256,7 +420,7 @@ mod tests {
 
     #[test]
     fn mpv_args_defaults() {
-        let a = mpv_args("URL", Path::new("/s.sock"), &SubtitleStyle::default());
+        let a = mpv_args("URL", Path::new("/s.sock"), &SubtitleStyle::default(), None);
         assert_eq!(
             a,
             vec![
@@ -284,16 +448,16 @@ mod tests {
             ..SubtitleStyle::default()
         };
         let p = Path::new("/s");
-        let a = mpv_args("U", p, &mk(Edge::Outline, true));
+        let a = mpv_args("U", p, &mk(Edge::Outline, true), None);
         assert!(has(&a, "--sub-outline-size=1.5") && has(&a, "--sub-shadow-offset=0"));
-        let a = mpv_args("U", p, &mk(Edge::Shadow, true));
+        let a = mpv_args("U", p, &mk(Edge::Shadow, true), None);
         assert!(has(&a, "--sub-shadow-offset=2"));
         assert!(!a.iter().any(|x| x.starts_with("--sub-outline-size")));
-        let a = mpv_args("U", p, &mk(Edge::Outline, false));
+        let a = mpv_args("U", p, &mk(Edge::Outline, false), None);
         assert!(has(&a, "--sub-border-style=outline-and-shadow"));
         assert!(has(&a, "--sub-outline-size=2.5"));
         assert!(!a.iter().any(|x| x.starts_with("--sub-back-color")));
-        let a = mpv_args("U", p, &mk(Edge::None, false));
+        let a = mpv_args("U", p, &mk(Edge::None, false), None);
         assert!(has(&a, "--sub-outline-size=0") && has(&a, "--sub-shadow-offset=0"));
     }
 
@@ -305,10 +469,98 @@ mod tests {
             text_opacity: 0.5,
             ..SubtitleStyle::default()
         };
-        let a = mpv_args("U", Path::new("/s"), &style);
+        let a = mpv_args("U", Path::new("/s"), &style, None);
         assert!(has(&a, "--sub-align-y=top"));
         assert!(has(&a, "--sub-color=#80FFD700"));
         assert_eq!(a.last().unwrap(), "U");
+    }
+
+    #[test]
+    fn shader_args_only_when_blur_positive() {
+        let sh = Path::new("/run/s.glsl");
+        let off = mpv_args("U", Path::new("/s"), &SubtitleStyle::default(), Some(sh));
+        assert!(!off.iter().any(|x| x.contains("glsl") || x.contains("--vo")));
+        let on = SubtitleStyle {
+            blur: 8,
+            ..SubtitleStyle::default()
+        };
+        let a = mpv_args("U", Path::new("/s"), &on, Some(sh));
+        assert!(has(&a, "--vo=gpu-next"));
+        assert!(has(&a, "--glsl-shaders=/run/s.glsl"));
+        assert!(has(&a, "--glsl-shader-opts=radius=8,active=0"));
+        assert_eq!(a.last().unwrap(), "U");
+        // No shader file available: no shader arguments.
+        let none = mpv_args("U", Path::new("/s"), &on, None);
+        assert!(!none.iter().any(|x| x.contains("glsl")));
+    }
+
+    #[test]
+    fn band_bottom_one_and_two_lines() {
+        let s = SubtitleStyle::default(); // size 30, margin 24
+        let line = 30.0 * 1.25 / 720.0;
+        let (t1, b1) = band_fractions(1, &s);
+        assert!((b1 - (1.0 - 24.0 / 720.0 + line / 2.0)).abs() < 1e-5);
+        assert!((b1 - t1 - 2.0 * line).abs() < 1e-5);
+        let (t2, b2) = band_fractions(2, &s);
+        assert_eq!(b1, b2);
+        assert!((b2 - t2 - 3.0 * line).abs() < 1e-5);
+        assert!(t2 < t1);
+    }
+
+    #[test]
+    fn band_top_position_and_clamping() {
+        let s = SubtitleStyle {
+            position: Position::Top,
+            margin: 0,
+            ..SubtitleStyle::default()
+        };
+        let line = 30.0 * 1.25 / 720.0;
+        let (t, b) = band_fractions(2, &s);
+        assert_eq!(t, 0.0); // clamped: padding would go above the frame
+        assert!((b - (2.0 * line + line / 2.0)).abs() < 1e-5);
+        let (t, b) = band_fractions(1, &SubtitleStyle::default());
+        assert!(t > 0.0 && b <= 1.0);
+    }
+
+    #[test]
+    fn parses_sub_text_property_change() {
+        let l = r#"{"event":"property-change","id":1,"name":"sub-text","data":"Merhaba\ndünya"}"#;
+        assert_eq!(parse_sub_text_event(l).as_deref(), Some("Merhaba\ndünya"));
+        let empty = r#"{"event":"property-change","id":1,"name":"sub-text","data":""}"#;
+        assert_eq!(parse_sub_text_event(empty).as_deref(), Some(""));
+        let null = r#"{"event":"property-change","id":1,"name":"sub-text"}"#;
+        assert_eq!(parse_sub_text_event(null).as_deref(), Some(""));
+        assert_eq!(parse_sub_text_event(r#"{"event":"idle"}"#), None);
+        assert_eq!(
+            parse_sub_text_event(r#"{"event":"property-change","name":"pause","data":true}"#),
+            None
+        );
+        assert_eq!(
+            parse_sub_text_event(r#"{"request_id":1,"error":"success"}"#),
+            None
+        );
+        assert_eq!(parse_sub_text_event("garbage"), None);
+    }
+
+    #[test]
+    fn blur_commands_use_change_list_append() {
+        let s = SubtitleStyle::default();
+        let on = blur_commands("a\nb", &s);
+        assert_eq!(on.len(), 3);
+        assert!(on[0].contains("\"change-list\",\"glsl-shader-opts\",\"append\",\"band_top="));
+        assert!(on[1].contains("band_bottom="));
+        assert!(on[2].contains("\"active=1\""));
+        let off = blur_commands("  ", &s);
+        assert_eq!(off.len(), 1);
+        assert!(off[0].contains("\"active=0\""));
+    }
+
+    #[test]
+    fn shader_asset_declares_dynamic_params() {
+        for p in ["active", "band_top", "band_bottom", "radius"] {
+            assert!(BLUR_SHADER.contains(&format!("//!PARAM {p}")), "{p}");
+        }
+        assert!(BLUR_SHADER.contains("DYNAMIC"));
     }
 
     #[test]
@@ -357,6 +609,43 @@ mod tests {
                 "{\"command\":[\"sub-add\",\"/x.srt\",\"select\"],\"request_id\":1}\n"
             );
             assert_eq!(got[1], "{\"command\":[\"sub-reload\"],\"request_id\":2}\n");
+        }
+
+        #[tokio::test]
+        async fn blur_observer_drives_shader_params() {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("m.sock");
+            let listener = UnixListener::bind(&sock).unwrap();
+            let server = tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut r = BufReader::new(s);
+                let mut l = String::new();
+                r.read_line(&mut l).await.unwrap();
+                assert!(l.contains("observe_property") && l.contains("sub-text"));
+                let ev = "{\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"hi\"}\n\
+                          {\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"\"}\n";
+                r.get_mut().write_all(ev.as_bytes()).await.unwrap();
+                let mut got = Vec::new();
+                for _ in 0..4 {
+                    let mut l = String::new();
+                    r.read_line(&mut l).await.unwrap();
+                    got.push(l);
+                }
+                got
+            });
+            let task = tokio::spawn(run_blur_observer(sock, SubtitleStyle::default()));
+            let got = server.await.unwrap();
+            assert!(got[0].contains("band_top="));
+            assert!(got[1].contains("band_bottom="));
+            assert!(got[2].contains("active=1"));
+            assert!(got[3].contains("active=0"));
+            task.abort();
+        }
+
+        #[tokio::test]
+        async fn blur_observer_missing_socket_returns_quietly() {
+            let dir = tempfile::tempdir().unwrap();
+            run_blur_observer(dir.path().join("none.sock"), SubtitleStyle::default()).await;
         }
 
         #[tokio::test]
