@@ -118,3 +118,39 @@ pub fn warn_glass_fallback(reason: &str) -> String {
 /// Printed on stderr when mpv never loaded the newest subtitle batch.
 pub const WARN_LAST_RELOAD_FAILED: &str =
     "chevren: son altyazı parçası oynatıcıya yüklenemedi; önbellek tamamlandı sayılmadı";
+
+pub const MODEL_INSTALLED: &str = "kurulu";
+pub const MODEL_NOT_INSTALLED: &str = "kurulu değil";
+pub const INFO_MODEL_READY: &str = "model hazır";
+
+pub fn err_model_unknown(name: &str) -> String {
+    format!("bilinmeyen model \"{name}\"; `chevren model list` ile seçenekleri gör")
+}
+pub fn err_model_missing(name: &str) -> String {
+    format!("Whisper modeli \"{name}\" kurulu değil; `chevren model get {name}` ile indir")
+}
+pub fn err_model_declined(name: &str) -> String {
+    format!("model \"{name}\" indirilmedi; `chevren model get {name}` ile sonra indirebilirsin")
+}
+pub fn err_model_sha(name: &str) -> String {
+    format!(
+        "model \"{name}\" indirildi ama SHA-256 doğrulaması tutmadı; dosya silindi, tekrar dene"
+    )
+}
+pub fn err_model_http(detail: &str) -> String {
+    format!("model indirilemedi: {detail}")
+}
+pub fn err_model_io(detail: &str) -> String {
+    format!("model dosyası hatası: {detail}")
+}
+pub fn model_ask_download(name: &str, size: &str) -> String {
+    format!("{name} (~{size}) indirilsin mi? [y/N]")
+}
+pub fn model_progress(name: &str, done: u64, total: u64) -> String {
+    let pct = (done * 100).checked_div(total).unwrap_or(0);
+    format!(
+        "{name}: {} / {} MB (%{pct})",
+        done / 1_000_000,
+        total / 1_000_000
+    )
+}

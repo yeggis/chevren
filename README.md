@@ -103,6 +103,18 @@ chevren config path                 # print the config file location
 
 The first translated lines appear in mpv within seconds; the rest arrive in the background as you watch. Caption lines are grouped into whole sentences and translated together, so sentences are not left hanging (`max_group_lines` in the config, default 4). Finished translations are cached and reused instantly.
 
+## Whisper model
+
+Speech recognition for videos without captions uses a local Whisper model (ggml files from `ggerganov/whisper.cpp`, SHA-256 verified). The default is `large-v3-turbo-q5_0` (~574 MB).
+
+```sh
+chevren model list                  # models, sizes, installed or not
+chevren model get large-v3-turbo-q5_0   # download (resumes if interrupted)
+chevren model path                  # print the default model's file path
+```
+
+Models are stored in chevren's data directory under `models/`.
+
 ## Limitations
 
 Whisper support for videos without captions arrives in the next release.

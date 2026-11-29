@@ -112,7 +112,8 @@ mod tests {
         assert!(matches!(err, AsrError::ModelLoad(_)));
     }
 
-    /// Needs `CHEVREN_WHISPER_MODEL=<ggml model>` and `espeak-ng` + `ffmpeg`.
+    /// Needs `CHEVREN_WHISPER_MODEL=<ggml model>` and `ffmpeg`, plus `espeak-ng` or
+    /// `CHEVREN_WHISPER_WAV=<speech file>` (any ffmpeg-readable audio).
     /// Run: `cargo test -- --ignored whisper_real`
     #[tokio::test]
     #[ignore]
@@ -122,16 +123,21 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let wav = dir.path().join("speech.wav");
-        let made = std::process::Command::new("espeak-ng")
-            .args(["-v", "en", "-w"])
-            .arg(&wav)
-            .arg("Hello world, this is a short test.")
-            .status();
-        if !matches!(made, Ok(s) if s.success()) {
-            eprintln!("skipped: espeak-ng is not installed");
-            return;
-        }
+        let wav = if let Ok(w) = std::env::var("CHEVREN_WHISPER_WAV") {
+            std::path::PathBuf::from(w)
+        } else {
+            let wav = dir.path().join("speech.wav");
+            let made = std::process::Command::new("espeak-ng")
+                .args(["-v", "en", "-w"])
+                .arg(&wav)
+                .arg("Hello world, this is a short test.")
+                .status();
+            if !matches!(made, Ok(s) if s.success()) {
+                eprintln!("skipped: espeak-ng is not installed");
+                return;
+            }
+            wav
+        };
         let raw = dir.path().join("speech.f32");
         let ok = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-i"])
@@ -148,14 +154,24 @@ mod tests {
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             .collect();
 
+        let custom = std::env::var("CHEVREN_WHISPER_WAV").is_ok();
         let t = WhisperTranscriber::new(Path::new(&model), true).unwrap();
+        let started = std::time::Instant::now();
         let segs = t.transcribe(&pcm, 10_000, "en").await.unwrap();
+        eprintln!(
+            "inference: {:?} for {:.1} s of audio",
+            started.elapsed(),
+            pcm.len() as f32 / 16_000.0
+        );
+        for s in &segs {
+            eprintln!("[{} -> {} ms] {}", s.start_ms, s.end_ms, s.text);
+        }
         assert!(!segs.is_empty(), "no segments");
         assert!(segs[0].start_ms >= 10_000, "timestamps must be absolute");
         let all = segs
             .iter()
             .map(|s| s.text.to_lowercase())
             .collect::<String>();
-        assert!(all.contains("hello"), "got: {all}");
+        assert!(custom || all.contains("hello"), "got: {all}");
     }
 }

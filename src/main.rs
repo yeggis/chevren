@@ -36,6 +36,21 @@ enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
+    /// Manage Whisper speech models
+    Model {
+        #[command(subcommand)]
+        action: ModelAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModelAction {
+    /// List available models and whether they are installed
+    List,
+    /// Download a model
+    Get { name: String },
+    /// Print the path of a model file (default model when omitted)
+    Path { name: Option<String> },
 }
 
 #[derive(Subcommand)]
@@ -66,6 +81,35 @@ async fn main() -> ExitCode {
         }) => {
             println!("{}", Config::default_path().display());
             ExitCode::SUCCESS
+        }
+        Some(Command::Model { action }) => {
+            use chevren::asr::model;
+            match action {
+                ModelAction::List => {
+                    print!("{}", model::format_list(&model::models_dir()));
+                    ExitCode::SUCCESS
+                }
+                ModelAction::Get { name } => match model::download(&name).await {
+                    Ok(p) => {
+                        eprintln!("{}: {}", messages::INFO_MODEL_READY, p.display());
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => fail(e),
+                },
+                ModelAction::Path { name } => {
+                    let name = name.unwrap_or_else(|| model::DEFAULT_MODEL.to_string());
+                    match model::lookup(&name) {
+                        Ok(info) => {
+                            println!(
+                                "{}",
+                                model::model_path_in(&model::models_dir(), info).display()
+                            );
+                            ExitCode::SUCCESS
+                        }
+                        Err(e) => fail(e),
+                    }
+                }
+            }
         }
         Some(Command::Cache { action }) => {
             let cache = Cache::new(Cache::default_root());

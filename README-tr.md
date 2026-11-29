@@ -103,6 +103,18 @@ chevren config path                 # ayar dosyasının yolunu yazdır
 
 İlk çevrilmiş satırlar birkaç saniyede mpv'de görünür; kalanı sen izlerken arkada gelir. Biten çeviriler önbelleğe alınır ve bir sonraki seferde anında açılır. Altyazı satırları tam cümle olarak gruplanıp birlikte çevrilir; cümleler askıda kalmaz (ayarda `max_group_lines`, varsayılan 4).
 
+## Whisper modeli
+
+Altyazısız videolarda konuşma tanıma yerel bir Whisper modeliyle yapılır (`ggerganov/whisper.cpp` ggml dosyaları, SHA-256 ile doğrulanır). Varsayılan `large-v3-turbo-q5_0` (~574 MB).
+
+```sh
+chevren model list                  # modeller, boyutlar, kurulu mu
+chevren model get large-v3-turbo-q5_0   # indir (yarıda kalırsa devam eder)
+chevren model path                  # varsayılan modelin dosya yolunu yazdır
+```
+
+Modeller chevren'in veri klasöründe `models/` altında durur.
+
 ## Sınırlamalar
 
 Altyazısız videolar için Whisper desteği bir sonraki sürümde.
