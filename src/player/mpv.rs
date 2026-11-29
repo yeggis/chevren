@@ -488,6 +488,55 @@ pub fn parse_sub_text_event(line: &str) -> Option<String> {
     Some(data.as_str().unwrap_or("").to_string())
 }
 
+/// The `time-pos` of an mpv `property-change` event line, in milliseconds.
+/// `None` for other lines and while mpv reports no position (`null`).
+pub fn parse_time_pos_event(line: &str) -> Option<u64> {
+    let (name, data) = parse_property_change(line)?;
+    if name != "time-pos" {
+        return None;
+    }
+    let secs = data.as_f64()?;
+    if !secs.is_finite() {
+        return None;
+    }
+    Some((secs.max(0.0) * 1000.0).round() as u64)
+}
+
+/// Publishes mpv's `time-pos` (ms) to `tx` over its own IPC connection until
+/// mpv closes the socket or every receiver is gone. Never fatal: a failed
+/// connection just leaves the playhead where it was.
+#[cfg(unix)]
+pub async fn run_time_pos_observer(
+    socket: std::path::PathBuf,
+    tx: tokio::sync::watch::Sender<u64>,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let Ok(stream) = tokio::net::UnixStream::connect(&socket).await else {
+        debug_warn("playhead observer connection failed");
+        return;
+    };
+    let (rd, mut wr) = stream.into_split();
+    let cmd = "{\"command\":[\"observe_property\",4,\"time-pos\"]}\n";
+    if wr.write_all(cmd.as_bytes()).await.is_err() {
+        debug_warn("playhead observer write failed");
+        return;
+    }
+    let mut rd = tokio::io::BufReader::new(rd);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match rd.read_line(&mut line).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {
+                let sent = parse_time_pos_event(&line).map(|ms| tx.send(ms));
+                if matches!(sent, Some(Err(_))) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// True for the reply (success or not) to one of our fallback commands.
 pub fn is_fallback_reply(line: &str) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
@@ -1192,6 +1241,21 @@ mod tests {
         assert!((b - (2.0 * line + line / 2.0)).abs() < 1e-5);
         let (t, b) = band_fractions(1, &classic(), Frame::filling(1280.0, 720.0));
         assert!(t > 0.0 && b <= 1.0);
+    }
+
+    #[test]
+    fn parses_time_pos_property_change() {
+        let l = r#"{"event":"property-change","id":4,"name":"time-pos","data":12.3456}"#;
+        assert_eq!(parse_time_pos_event(l), Some(12346));
+        let zero = r#"{"event":"property-change","id":4,"name":"time-pos","data":0}"#;
+        assert_eq!(parse_time_pos_event(zero), Some(0));
+        let neg = r#"{"event":"property-change","id":4,"name":"time-pos","data":-0.5}"#;
+        assert_eq!(parse_time_pos_event(neg), Some(0));
+        let null = r#"{"event":"property-change","id":4,"name":"time-pos"}"#;
+        assert_eq!(parse_time_pos_event(null), None);
+        let other = r#"{"event":"property-change","id":1,"name":"sub-text","data":"x"}"#;
+        assert_eq!(parse_time_pos_event(other), None);
+        assert_eq!(parse_time_pos_event("garbage"), None);
     }
 
     #[test]

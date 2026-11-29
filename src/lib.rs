@@ -8,6 +8,7 @@ pub mod cue;
 pub mod messages;
 pub mod pipeline;
 pub mod player;
+pub mod schedule;
 pub mod source;
 pub mod subtitle;
 pub mod translate;
