@@ -150,4 +150,4 @@ Modeller chevren'in veri klasöründe `models/` altında durur.
 
 ## Sınırlamalar
 
-Whisper zaman damgaları yaklaşıktır: altyazı konuşmadan biraz önce ya da sonra başlayabilir. İleri sarma henüz Whisper pencerelerinin sırasını değiştirmez; sırayla çözümlenir. Yarıda kalan Whisper çalışması devam ettirilmez (baştan başlar).
+Whisper zaman damgaları yaklaşıktır: altyazı konuşmadan biraz önce ya da sonra başlayabilir. İleri sarınca altyazı üretimi yeni konumda yeniden başlar (atlanan kısım sonradan doldurulur). Yarıda kalan Whisper çalışması devam ettirilmez (baştan başlar).

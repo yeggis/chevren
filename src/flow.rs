@@ -18,12 +18,14 @@ use crate::merge::merge_window;
 use crate::messages;
 use crate::pipeline::translate_cues_ctx;
 use crate::player::{PlayerError, SubPlayer};
-use crate::schedule::{CancelToken, Scheduler, Timed};
+use crate::schedule::{CancelToken, SeekSignal, Step, WindowPlan};
 use crate::subtitle::srt::write_srt_atomic;
 use crate::translate::EngineChain;
 
 /// The first Whisper window is this short so the first subtitle comes quickly.
 pub const FIRST_WINDOW_MS: u64 = 10_000;
+/// How often a waiting stage re-checks when a feed's sender is gone.
+const IDLE_POLL: Duration = Duration::from_millis(250);
 /// Trailing raw segments of the previous window shown to the repeat filter.
 const REPEAT_TAIL: usize = 2;
 
@@ -274,26 +276,14 @@ pub struct WindowOut {
     pub cues: Vec<Cue>,
 }
 
-struct WinItem {
-    index: usize,
-    start_ms: u64,
-}
-
-impl Timed for WinItem {
-    fn start_ms(&self) -> u64 {
-        self.start_ms
-    }
-    fn index(&self) -> usize {
-        self.index
-    }
-}
-
 #[derive(Default)]
 pub struct AsrOutcome {
-    /// The audio ended normally.
+    /// Every window of the audio was transcribed (also those a seek jumped over).
     pub eof: bool,
     /// Windows handed to the translation stage.
     pub windows: usize,
+    /// Number of windows in the whole audio (known once `eof`).
+    pub total_windows: usize,
     pub error: Option<AppError>,
     /// The model could not be loaded (nothing was transcribed).
     pub unavailable: bool,
@@ -302,35 +292,6 @@ pub struct AsrOutcome {
 pub struct AsrParams {
     pub lookahead_ms: u64,
     pub lang: String,
-}
-
-/// Waits until `windower`'s next window is within the look-ahead of the
-/// playhead (or immediately in sequential mode). `false` = cancelled.
-async fn gate(
-    windower: &Windower,
-    playhead: &Option<watch::Receiver<u64>>,
-    lost: &CancelToken,
-    cancel: &CancelToken,
-    lookahead_ms: u64,
-) -> bool {
-    let item = WinItem {
-        index: windower.next_index() as usize,
-        start_ms: windower.next_start_ms(),
-    };
-    match playhead {
-        Some(rx) if !lost.is_cancelled() => {
-            let mut sched = Scheduler::new(vec![item], rx.clone(), lookahead_ms, cancel.clone());
-            tokio::select! {
-                r = sched.next() => r.is_some(),
-                // The playhead feed died: stop throttling.
-                _ = lost.cancelled() => !cancel.is_cancelled(),
-            }
-        }
-        _ => {
-            let mut sched = Scheduler::sequential(vec![item], cancel.clone());
-            sched.next().await.is_some()
-        }
-    }
 }
 
 /// Drops hallucinated segments of `owned`, letting the repeat filter see the
@@ -353,13 +314,17 @@ fn to_cues(segs: Vec<Segment>) -> Vec<Cue> {
         .collect()
 }
 
-/// Reads windows in order, transcribes them and sends the cues on `tx`.
-/// Window 0 is read while the model loads. Stops on cancel, on a dropped
-/// receiver or at the end of the audio.
+/// Reads windows, transcribes them and sends the cues on `tx`. Window 0 is
+/// read while the model loads. Order follows a [`WindowPlan`]: the playhead's
+/// look-ahead first; after a seek the reader restarts at the new position and
+/// the windows it jumped over are filled once that region is covered.
+/// Stops on cancel, on a dropped receiver or when every window is done.
+#[allow(clippy::too_many_arguments)]
 pub async fn asr_stage<L>(
     load: L,
     mut windower: Windower,
     playhead: Option<watch::Receiver<u64>>,
+    seek: Option<watch::Receiver<SeekSignal>>,
     lost: CancelToken,
     cancel: CancelToken,
     params: AsrParams,
@@ -368,6 +333,7 @@ pub async fn asr_stage<L>(
 where
     L: std::future::Future<Output = Result<std::sync::Arc<dyn Transcriber>, AppError>>,
 {
+    let debug = std::env::var_os("CHEVREN_DEBUG").is_some();
     let mut out = AsrOutcome::default();
     let (loaded, first) = tokio::join!(load, windower.next_window());
     let transcriber = match loaded {
@@ -378,35 +344,69 @@ where
             return out;
         }
     };
+    let mut plan = WindowPlan::new(windower.grid());
+    let (mut playhead, mut seek) = (playhead, seek);
     let mut prefetched = Some(first);
     let mut tail: Vec<Segment> = Vec::new();
+    let mut last_idx: Option<u64> = None;
     loop {
         if cancel.is_cancelled() {
             break;
         }
+        if let Some(rx) = seek.as_mut() {
+            if rx.has_changed().unwrap_or(false) {
+                let s = *rx.borrow_and_update();
+                if debug {
+                    eprintln!("[chevren debug] seek to {} ms", s.to_ms);
+                }
+                plan.seek(s.to_ms);
+            }
+        }
         let res = match prefetched.take() {
             Some(r) => r,
             None => {
-                if !gate(&windower, &playhead, &lost, &cancel, params.lookahead_ms).await {
-                    break;
-                }
-                tokio::select! {
-                    r = windower.next_window() => r,
-                    _ = cancel.cancelled() => break,
+                let ph = playhead.as_mut().map_or(0, |r| *r.borrow_and_update());
+                let look =
+                    (playhead.is_some() && !lost.is_cancelled()).then_some(params.lookahead_ms);
+                match plan.next(ph, look) {
+                    Step::Finished => {
+                        out.eof = true;
+                        out.total_windows = plan.total().unwrap_or(0) as usize;
+                        break;
+                    }
+                    Step::Wait => {
+                        wait_for_change(&mut playhead, &mut seek, &lost, &cancel).await;
+                        continue;
+                    }
+                    Step::Process(idx) => {
+                        if idx != windower.next_index() {
+                            windower.seek_window(idx);
+                        }
+                        tokio::select! {
+                            r = windower.next_window() => r,
+                            _ = cancel.cancelled() => break,
+                        }
+                    }
                 }
             }
         };
         let win: Window = match res {
             Ok(Some(w)) => w,
             Ok(None) => {
-                out.eof = true;
-                break;
+                // The audio has no window here: that many windows exist.
+                plan.set_eof(windower.next_index());
+                continue;
             }
             Err(e) => {
                 out.error = Some(AppError::Audio(e));
                 break;
             }
         };
+        // A window processed out of order breaks the repeat-filter context.
+        if last_idx.is_none_or(|l| win.index != l + 1) {
+            tail.clear();
+        }
+        last_idx = Some(win.index);
         let segs = tokio::select! {
             r = transcriber.transcribe(&win.pcm, win.pcm_offset_ms, &params.lang) => r,
             _ = cancel.cancelled() => break,
@@ -418,7 +418,7 @@ where
                 break;
             }
         };
-        if std::env::var_os("CHEVREN_DEBUG").is_some() {
+        if debug {
             eprintln!(
                 "[chevren debug] asr window {} [{}..{} ms] pcm@{}: {} segment(s)",
                 win.index,
@@ -449,8 +449,37 @@ where
         if tx.send(item).await.is_err() {
             break;
         }
+        // Handed on whole (transcribed): only now does it count as done, so a
+        // window cut short by a stop is never skipped later.
+        plan.mark_done(win.index);
     }
     out
+}
+
+/// Waits until the playhead or a seek moved, the feed died or the run stopped.
+async fn wait_for_change(
+    playhead: &mut Option<watch::Receiver<u64>>,
+    seek: &mut Option<watch::Receiver<SeekSignal>>,
+    lost: &CancelToken,
+    cancel: &CancelToken,
+) {
+    async fn changed<T>(rx: &mut Option<watch::Receiver<T>>) {
+        match rx {
+            Some(r) => {
+                if r.changed().await.is_err() {
+                    // Sender gone: nothing will move; poll for cancel.
+                    tokio::time::sleep(IDLE_POLL).await;
+                }
+            }
+            None => std::future::pending().await,
+        }
+    }
+    tokio::select! {
+        _ = cancel.cancelled() => {}
+        _ = lost.cancelled() => {}
+        _ = changed(playhead) => {}
+        _ = changed(seek) => {}
+    }
 }
 
 #[derive(Default)]
@@ -536,16 +565,45 @@ pub async fn translate_stage(
         (Mode::AutoThenWhisper, Some(rx)) => *rx.borrow(),
         _ => 0,
     };
+    // Windows that arrived but are not translated yet: after a seek the one
+    // at the playhead goes first, not the oldest.
+    let mut queue: Vec<WindowOut> = Vec::new();
+    let mut closed = false;
+    // The window whose lines are the translation context / held tail.
+    let mut last_idx: Option<usize> = None;
     loop {
-        let w = tokio::select! {
-            w = rx.recv() => w,
-            _ = publisher.cancel.cancelled() => None,
-        };
-        let Some(w) = w else { break };
-        let joins = match (held.last(), w.cues.first()) {
-            (Some(t), Some(f)) => f.start_ms.saturating_sub(t.end_ms) <= TAIL_JOIN_MAX_GAP_MS,
-            _ => false,
-        };
+        if publisher.cancel.is_cancelled() {
+            break;
+        }
+        if queue.is_empty() {
+            let w = tokio::select! {
+                w = rx.recv() => w,
+                _ = publisher.cancel.cancelled() => None,
+            };
+            match w {
+                Some(w) => queue.push(w),
+                None => break,
+            }
+        }
+        while !closed {
+            match rx.try_recv() {
+                Ok(w) => queue.push(w),
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => closed = true,
+            }
+        }
+        let ph = playhead.as_ref().map_or(0, |r| *r.borrow());
+        let at = (0..queue.len())
+            .min_by_key(|&i| (queue[i].end_ms <= ph, queue[i].start_ms))
+            .unwrap_or(0);
+        let w = queue.swap_remove(at);
+        let contiguous = last_idx.is_some_and(|l| w.index == l + 1);
+        last_idx = Some(w.index);
+        let joins = contiguous
+            && match (held.last(), w.cues.first()) {
+                (Some(t), Some(f)) => f.start_ms.saturating_sub(t.end_ms) <= TAIL_JOIN_MAX_GAP_MS,
+                _ => false,
+            };
         if !joins
             && flush_held(
                 &mut held,
@@ -560,6 +618,10 @@ pub async fn translate_stage(
             .is_break()
         {
             return out;
+        }
+        if !contiguous {
+            // Another part of the video: its lines are no context here.
+            prefix.clear();
         }
         let mut source = std::mem::take(&mut held);
         source.extend(w.cues.iter().cloned());
@@ -760,5 +822,54 @@ mod tests {
         assert_eq!(seen[2], ["second one"]);
         let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
         assert_eq!(t, ["tr:first", "tr:second one"]);
+    }
+
+    #[tokio::test]
+    async fn queued_windows_are_translated_playhead_first_then_oldest() {
+        let (j, chain, publisher, _d) = setup(0);
+        let wins = vec![
+            win(0, 0, 10_000, vec![cue(1000, 2000, "a0")]),
+            win(1, 10_000, 40_000, vec![cue(11_000, 12_000, "a1")]),
+            win(2, 40_000, 70_000, vec![cue(41_000, 42_000, "a2")]),
+            win(3, 70_000, 100_000, vec![cue(71_000, 72_000, "a3")]),
+        ];
+        let (tx, rx) = mpsc::channel(8);
+        for w in wins {
+            tx.send(w).await.unwrap();
+        }
+        drop(tx);
+        let (_ph_tx, ph_rx) = watch::channel(75_000u64);
+        let cfg = Config::default();
+        let out =
+            translate_stage(rx, &chain, &cfg, Mode::WhisperOnly, &publisher, Some(ph_rx)).await;
+        let first_lines: Vec<String> = j
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|l| l[0].clone())
+            .collect();
+        assert_eq!(first_lines, ["a3", "a0", "a1", "a2"]);
+        assert_eq!(out.merged, 4);
+        // Out-of-order arrival still yields a time-ordered list, nothing lost.
+        let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
+        assert_eq!(t, ["tr:a0", "tr:a1", "tr:a2", "tr:a3"]);
+        assert_eq!(publisher.windows_done(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_held_sentence_is_not_joined_across_a_seek() {
+        // Window 0 ends open; the next window is 5 (a jump), 1 s later in time
+        // terms would otherwise look like a continuation.
+        let (j, chain, publisher, _d) = setup(1);
+        let wins = vec![
+            win(0, 0, 10_000, vec![cue(8000, 9500, "cut off")]),
+            win(5, 10_000, 40_000, vec![cue(10_500, 11_000, "new place")]),
+        ];
+        run_stage(wins, &chain, &publisher).await;
+        let seen = j.seen.lock().unwrap().clone();
+        assert_eq!(seen[0], ["cut off"]);
+        assert_eq!(seen[1], ["cut off"], "flushed alone");
+        assert!(!seen[2].contains(&"cut off".to_string()), "{seen:?}");
     }
 }

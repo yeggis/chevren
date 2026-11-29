@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
+use crate::asr::audio::Grid;
+
 /// Default look-ahead: how far past the playhead work may start (ms).
 pub const DEFAULT_LOOKAHEAD_MS: u64 = 120_000;
 /// An item that started this long before the playhead still counts as
@@ -42,6 +44,121 @@ impl CancelToken {
         let mut rx = self.0.subscribe();
         // The sender lives in `self`, so this only returns once cancelled.
         let _ = rx.wait_for(|c| *c).await;
+    }
+}
+
+/// A seek reported by the player: `n` counts seeks, `to_ms` is the new position.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SeekSignal {
+    pub n: u64,
+    pub to_ms: u64,
+}
+
+/// What a [`WindowPlan`] wants done next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Transcribe this window now.
+    Process(u64),
+    /// Work remains but lies beyond the look-ahead.
+    Wait,
+    /// Every window is done.
+    Finished,
+}
+
+/// Which Whisper windows still need work, in what order, across seeks.
+/// `cursor` is where the audio reader goes on; windows a forward seek jumped
+/// over become `gaps`, filled once the look-ahead of the new position is full.
+/// A window counts as done only once it was fully transcribed and handed on.
+pub struct WindowPlan {
+    grid: Grid,
+    cursor: u64,
+    done: BTreeSet<u64>,
+    gaps: BTreeSet<u64>,
+    /// Number of windows once the audio's end was seen.
+    total: Option<u64>,
+}
+
+impl WindowPlan {
+    pub fn new(grid: Grid) -> Self {
+        Self {
+            grid,
+            cursor: 0,
+            done: BTreeSet::new(),
+            gaps: BTreeSet::new(),
+            total: None,
+        }
+    }
+
+    pub fn total(&self) -> Option<u64> {
+        self.total
+    }
+
+    pub fn is_done(&self, idx: u64) -> bool {
+        self.done.contains(&idx)
+    }
+
+    /// The player jumped to `to_ms`: reading continues there; the windows
+    /// between the old and the new cursor that are not done become gaps.
+    pub fn seek(&mut self, to_ms: u64) {
+        let target = self.grid.index_at(to_ms);
+        if self.total.is_some_and(|t| target >= t) {
+            return;
+        }
+        if target > self.cursor {
+            for i in self.cursor..target {
+                if !self.done.contains(&i) {
+                    self.gaps.insert(i);
+                }
+            }
+        }
+        self.cursor = target;
+    }
+
+    /// Window `idx` was fully handled.
+    pub fn mark_done(&mut self, idx: u64) {
+        self.done.insert(idx);
+        self.gaps.remove(&idx);
+        if idx >= self.cursor {
+            self.cursor = idx + 1;
+        }
+    }
+
+    /// The audio has no window `idx`: `idx` is the window count.
+    pub fn set_eof(&mut self, idx: u64) {
+        self.total = Some(idx);
+        self.gaps.retain(|&g| g < idx);
+    }
+
+    /// Next window for `playhead`; `lookahead_ms = None` ignores the playhead
+    /// (no player: strict order, never waits).
+    pub fn next(&self, playhead: u64, lookahead_ms: Option<u64>) -> Step {
+        let mut forward = self.cursor;
+        while self.done.contains(&forward) {
+            forward += 1;
+        }
+        let forward = (self.total.is_none_or(|t| forward < t)).then_some(forward);
+        let Some(look) = lookahead_ms else {
+            return forward
+                .or_else(|| self.gaps.first().copied())
+                .map_or(Step::Finished, Step::Process);
+        };
+        let limit = playhead.saturating_add(look);
+        let start = |i: u64| self.grid.bounds(i).0;
+        // Behind the playhead = already played past (the window holding it
+        // is not behind).
+        let behind = |i: u64| self.grid.bounds(i).1 <= playhead;
+        let cands: Vec<u64> = forward
+            .into_iter()
+            .chain(self.gaps.iter().copied())
+            .collect();
+        if cands.is_empty() {
+            return Step::Finished;
+        }
+        cands
+            .into_iter()
+            .filter(|&i| start(i) <= limit)
+            .min_by_key(|&i| (behind(i), start(i)))
+            .map_or(Step::Wait, Step::Process)
     }
 }
 
@@ -308,5 +425,103 @@ mod tests {
         let (mut b, _tb, _cb) = sched(&[0, 1_000], 0);
         let (ra, rb) = tokio::join!(drain(&mut a), drain(&mut b));
         assert_eq!((ra, rb), (vec![0, 1, 2], vec![0, 1]));
+    }
+
+    // ---- WindowPlan ----
+
+    fn plan() -> WindowPlan {
+        // Windows of 10 s, window 0 included: 0..10, 10..20, ...
+        WindowPlan::new(Grid {
+            first_ms: 10_000,
+            window_ms: 10_000,
+        })
+    }
+
+    /// Runs the plan to the end for a fixed playhead; 12 windows of audio.
+    fn run_plan(p: &mut WindowPlan, playhead: u64, look: Option<u64>) -> Vec<u64> {
+        let mut order = Vec::new();
+        loop {
+            match p.next(playhead, look) {
+                Step::Process(i) => {
+                    if i >= 12 {
+                        p.set_eof(i);
+                        continue;
+                    }
+                    order.push(i);
+                    p.mark_done(i);
+                }
+                Step::Wait | Step::Finished => return order,
+            }
+        }
+    }
+
+    #[test]
+    fn plan_without_playhead_is_strictly_sequential() {
+        let mut p = plan();
+        assert_eq!(run_plan(&mut p, 0, None), (0..12).collect::<Vec<_>>());
+        assert_eq!(p.next(0, None), Step::Finished);
+        assert_eq!(p.total(), Some(12));
+    }
+
+    #[test]
+    fn plan_forward_seek_takes_the_target_first_and_fills_gaps_later() {
+        let mut p = plan();
+        for i in 0..2 {
+            p.mark_done(i);
+        }
+        // Seek to 80 s: window 8. Look-ahead 20 s covers windows 8..=10.
+        p.seek(80_000);
+        let order = run_plan(&mut p, 80_000, Some(20_000));
+        assert_eq!(&order[..3], [8, 9, 10], "{order:?}");
+        // Then the jumped-over windows 2..8, oldest first, each once.
+        assert_eq!(&order[3..], [2, 3, 4, 5, 6, 7]);
+        // The playhead moves on: the rest follows and the plan completes.
+        let rest = run_plan(&mut p, 120_000, Some(20_000));
+        assert_eq!(rest, [11]);
+        assert_eq!(p.next(120_000, Some(20_000)), Step::Finished);
+        let mut all: Vec<u64> = order.into_iter().chain(rest).collect();
+        all.sort_unstable();
+        assert_eq!(all, (2..12).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn plan_backward_seek_into_a_done_region_reprocesses_nothing() {
+        let mut p = plan();
+        for i in 0..6 {
+            p.mark_done(i);
+        }
+        p.seek(15_000); // window 1, done
+        assert_eq!(p.next(15_000, Some(60_000)), Step::Process(6));
+        let order = run_plan(&mut p, 15_000, Some(300_000));
+        assert_eq!(order, (6..12).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn plan_backward_seek_into_an_undone_gap_resumes_there() {
+        let mut p = plan();
+        p.mark_done(0);
+        p.seek(70_000); // gaps 1..7, cursor 7
+        p.mark_done(7);
+        p.seek(25_000); // window 2, a gap: cursor 2
+        assert_eq!(p.next(25_000, Some(30_000)), Step::Process(2));
+        let order = run_plan(&mut p, 25_000, Some(300_000));
+        assert_eq!(order, [2, 3, 4, 5, 6, 8, 9, 10, 11, 1]);
+    }
+
+    #[test]
+    fn plan_waits_when_everything_is_beyond_the_lookahead() {
+        let mut p = plan();
+        p.mark_done(0);
+        assert_eq!(p.next(0, Some(5_000)), Step::Wait);
+        assert_eq!(p.next(6_000, Some(5_000)), Step::Process(1));
+    }
+
+    #[test]
+    fn plan_seek_past_the_end_is_ignored() {
+        let mut p = plan();
+        p.mark_done(0);
+        p.set_eof(3);
+        p.seek(900_000);
+        assert_eq!(p.next(0, None), Step::Process(1));
     }
 }

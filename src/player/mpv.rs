@@ -502,6 +502,56 @@ pub fn parse_time_pos_event(line: &str) -> Option<u64> {
     Some((secs.max(0.0) * 1000.0).round() as u64)
 }
 
+/// Whether `line` is mpv's `seek` event (a seek started).
+pub fn is_seek_event(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line.trim())
+        .is_ok_and(|v| v["event"].as_str() == Some("seek"))
+}
+
+/// A playhead jump bigger than this beyond normal progress counts as a seek
+/// even if no `seek` event was seen.
+const SEEK_JUMP_MS: u64 = 5_000;
+/// After a `seek` event, a position this far from the last one is the target.
+const SEEK_EVENT_MIN_MS: u64 = 800;
+/// How long a `seek` event keeps waiting for the new position.
+const SEEK_EVENT_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+/// Normal progress is extrapolated for at most this long (pauses send nothing).
+const MAX_EXTRAPOLATE_MS: u64 = 2_500;
+
+/// Tells seeks apart from normal playback in the `time-pos` feed: a `seek`
+/// event followed by a moved position, or (without the event) a jump of more
+/// than 5 s against wall-clock progress.
+#[derive(Default)]
+pub struct SeekDetector {
+    last: Option<(u64, std::time::Instant)>,
+    flagged: Option<std::time::Instant>,
+}
+
+impl SeekDetector {
+    pub fn on_seek_event(&mut self, now: std::time::Instant) {
+        self.flagged = Some(now);
+    }
+
+    /// Feeds one position; `Some(pos)` when it is the target of a seek.
+    pub fn on_time_pos(&mut self, pos: u64, now: std::time::Instant) -> Option<u64> {
+        let (last, at) = self.last.replace((pos, now))?;
+        let progress = (now.duration_since(at).as_millis() as u64).min(MAX_EXTRAPOLATE_MS);
+        let off = pos.abs_diff(last + progress);
+        let flagged = self
+            .flagged
+            .is_some_and(|t| now.duration_since(t) <= SEEK_EVENT_WINDOW);
+        if flagged && pos.abs_diff(last) >= SEEK_EVENT_MIN_MS {
+            self.flagged = None;
+            return Some(pos);
+        }
+        if off > SEEK_JUMP_MS {
+            self.flagged = None;
+            return Some(pos);
+        }
+        None
+    }
+}
+
 /// Publishes mpv's `time-pos` (ms) to `tx` over its own IPC connection until
 /// mpv closes the socket or every receiver is gone. Never fatal: a failed
 /// connection just leaves the playhead where it was. Returns `true` when the
@@ -510,6 +560,7 @@ pub fn parse_time_pos_event(line: &str) -> Option<u64> {
 pub async fn run_time_pos_observer(
     socket: std::path::PathBuf,
     tx: tokio::sync::watch::Sender<u64>,
+    seek_tx: tokio::sync::watch::Sender<crate::schedule::SeekSignal>,
 ) -> bool {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let Ok(stream) = tokio::net::UnixStream::connect(&socket).await else {
@@ -524,13 +575,28 @@ pub async fn run_time_pos_observer(
     }
     let mut rd = tokio::io::BufReader::new(rd);
     let mut line = String::new();
+    let mut detector = SeekDetector::default();
+    let mut seeks = 0u64;
     loop {
         line.clear();
         match rd.read_line(&mut line).await {
             Ok(0) | Err(_) => return true,
             Ok(_) => {
-                let sent = parse_time_pos_event(&line).map(|ms| tx.send(ms));
-                if matches!(sent, Some(Err(_))) {
+                let now = std::time::Instant::now();
+                if is_seek_event(&line) {
+                    detector.on_seek_event(now);
+                }
+                let Some(ms) = parse_time_pos_event(&line) else {
+                    continue;
+                };
+                // The seek goes out first so a consumer woken by the new
+                // position already knows about it.
+                if let Some(to_ms) = detector.on_time_pos(ms, now) {
+                    seeks += 1;
+                    debug_warn("seek detected");
+                    seek_tx.send_replace(crate::schedule::SeekSignal { n: seeks, to_ms });
+                }
+                if tx.send(ms).is_err() {
                     return true;
                 }
             }
@@ -2050,5 +2116,48 @@ mod tests {
             let err = ipc.command(&["sub-reload"]).await.unwrap_err();
             assert!(matches!(err, PlayerError::Io(m) if m == "property unavailable"));
         }
+    }
+
+    #[test]
+    fn parses_the_seek_event() {
+        assert!(is_seek_event(r#"{"event":"seek"}"#));
+        assert!(!is_seek_event(r#"{"event":"playback-restart"}"#));
+        assert!(!is_seek_event("garbage"));
+    }
+
+    #[test]
+    fn detector_sees_a_jump_without_event_but_not_normal_play() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut d = SeekDetector::default();
+        assert_eq!(d.on_time_pos(1_000, at(0)), None);
+        // Normal ticks, a short stall and a 2x-speed tick are not seeks.
+        assert_eq!(d.on_time_pos(1_040, at(40)), None);
+        assert_eq!(d.on_time_pos(2_000, at(1_000)), None);
+        assert_eq!(d.on_time_pos(4_400, at(2_200)), None);
+        // A 10 s pause then resume at the same position: not a seek.
+        assert_eq!(d.on_time_pos(4_450, at(12_200)), None);
+        // Jumps both ways.
+        assert_eq!(d.on_time_pos(120_000, at(12_240)), Some(120_000));
+        assert_eq!(d.on_time_pos(30_000, at(12_280)), Some(30_000));
+        assert_eq!(d.on_time_pos(30_040, at(12_320)), None);
+    }
+
+    #[test]
+    fn detector_uses_the_seek_event_for_small_seeks_once() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut d = SeekDetector::default();
+        assert_eq!(d.on_time_pos(10_000, at(0)), None);
+        d.on_seek_event(at(100));
+        // The old position still reported right after the event: waits.
+        assert_eq!(d.on_time_pos(10_050, at(110)), None);
+        assert_eq!(d.on_time_pos(14_000, at(150)), Some(14_000));
+        assert_eq!(d.on_time_pos(14_040, at(190)), None, "one signal per seek");
+        // A stale event does not turn later movement into a seek.
+        d.on_seek_event(at(200));
+        assert_eq!(d.on_time_pos(16_000, at(5_000)), None);
     }
 }

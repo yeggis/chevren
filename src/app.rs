@@ -116,6 +116,8 @@ type PlayheadFn = Box<dyn Fn(&Path, CancelToken, CancelToken) -> Playhead + Send
 /// away; `lost` when no position can be read (the run stops throttling).
 pub struct Playhead {
     pub rx: tokio::sync::watch::Receiver<u64>,
+    /// Seeks the observer noticed (none: the feed cannot tell).
+    pub seek: Option<tokio::sync::watch::Receiver<crate::schedule::SeekSignal>>,
     pub _guard: Option<AbortOnDrop>,
 }
 
@@ -187,9 +189,10 @@ impl Deps {
 #[cfg(unix)]
 fn real_playhead(socket: &Path, closed: CancelToken, lost: CancelToken) -> Playhead {
     let (tx, rx) = tokio::sync::watch::channel(0u64);
+    let (seek_tx, seek) = tokio::sync::watch::channel(crate::schedule::SeekSignal::default());
     let socket = socket.to_path_buf();
     let h = tokio::spawn(async move {
-        if crate::player::mpv::run_time_pos_observer(socket, tx).await {
+        if crate::player::mpv::run_time_pos_observer(socket, tx, seek_tx).await {
             closed.cancel();
         } else {
             lost.cancel();
@@ -197,6 +200,7 @@ fn real_playhead(socket: &Path, closed: CancelToken, lost: CancelToken) -> Playh
     });
     Playhead {
         rx,
+        seek: Some(seek),
         _guard: Some(AbortOnDrop(h)),
     }
 }
@@ -206,6 +210,7 @@ fn real_playhead(_socket: &Path, _closed: CancelToken, lost: CancelToken) -> Pla
     lost.cancel();
     Playhead {
         rx: tokio::sync::watch::channel(0u64).1,
+        seek: None,
         _guard: None,
     }
 }
@@ -416,6 +421,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     let playhead = (mode.is_some() && has_player)
         .then(|| (deps.playhead)(&socket, cancel.clone(), lost.clone()));
     let ph_rx = playhead.as_ref().map(|p| p.rx.clone());
+    let seek_rx = playhead.as_ref().and_then(|p| p.seek.clone());
 
     let publisher = Publisher::new(
         srt.clone(),
@@ -463,6 +469,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
             load,
             windower,
             ph_rx.clone(),
+            seek_rx,
             lost.clone(),
             cancel.clone(),
             AsrParams {
@@ -498,7 +505,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
             None => {
                 whisper_complete = asr.eof && tr.merged == asr.windows;
                 if whisper_complete {
-                    publisher.finish_windows(asr.windows)?;
+                    publisher.finish_windows(asr.total_windows)?;
                 }
             }
         }
@@ -661,6 +668,7 @@ mod tests {
         });
         Playhead {
             rx,
+            seek: None,
             _guard: Some(AbortOnDrop(h)),
         }
     }
@@ -986,6 +994,7 @@ mod tests {
             });
             Playhead {
                 rx,
+                seek: None,
                 _guard: Some(AbortOnDrop(h)),
             }
         });
@@ -1023,6 +1032,7 @@ mod tests {
             });
             Playhead {
                 rx,
+                seek: None,
                 _guard: Some(AbortOnDrop(h)),
             }
         });
@@ -1034,6 +1044,174 @@ mod tests {
         .expect("run must stop on the closed signal")
         .unwrap();
         assert!(!f.deps.cache.is_complete("vid1", "tr"));
+    }
+
+    type Senders = (
+        tokio::sync::watch::Sender<u64>,
+        tokio::sync::watch::Sender<crate::schedule::SeekSignal>,
+    );
+
+    /// A playhead the test moves by hand; a seek sends the new position on
+    /// the seek feed first, then on the playhead (as the real observer does).
+    fn driven_playhead(f: &mut Fx) -> Senders {
+        let (ph_tx, ph_rx) = tokio::sync::watch::channel(0u64);
+        let (sk_tx, sk_rx) = tokio::sync::watch::channel(crate::schedule::SeekSignal::default());
+        f.deps.playhead = Box::new(move |_, _, _| Playhead {
+            rx: ph_rx.clone(),
+            seek: Some(sk_rx.clone()),
+            _guard: None,
+        });
+        (ph_tx, sk_tx)
+    }
+
+    fn do_seek(s: &Senders, to_ms: u64) {
+        let n = s.1.borrow().n + 1;
+        s.1.send_replace(crate::schedule::SeekSignal { n, to_ms });
+        s.0.send_replace(to_ms);
+    }
+
+    async fn until_calls(calls: &AsrCalls, n: usize) {
+        while calls.lock().unwrap().len() < n {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Offsets of the windows transcribed, in order (context start of each).
+    fn offsets(calls: &AsrCalls) -> Vec<u64> {
+        calls.lock().unwrap().iter().map(|c| c.0).collect()
+    }
+
+    /// 130 s of audio, 30 s windows (first one 10 s): windows start at
+    /// 0, 10, 40, 70, 100 s (offsets minus the 3 s context). 30 s look-ahead.
+    fn seek_fx(delay_ms: u64) -> (Fx, AsrCalls, Senders) {
+        seek_fx_with(info(&[]), delay_ms)
+    }
+
+    fn seek_fx_with(video: VideoInfo, delay_ms: u64) -> (Fx, AsrCalls, Senders) {
+        let mut f = fx(video, 3, true, false);
+        let calls = with_whisper(&mut f, 130_000, delay_ms);
+        whisper_cfg(&f, 30, 30);
+        with_player(&mut f, usize::MAX);
+        let s = driven_playhead(&mut f);
+        (f, calls, s)
+    }
+
+    fn assert_complete_once(f: &Fx, calls: &AsrCalls) {
+        let mut o = offsets(calls);
+        o.sort_unstable();
+        assert_eq!(o, [0, 7_000, 37_000, 67_000, 97_000], "each window once");
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        let cf = cues_file(f);
+        assert_eq!(cf.windows_done, vec![0, 1, 2, 3, 4]);
+        assert_eq!(cf.whisper_total_windows, Some(5));
+        assert!(cf.cues.windows(2).all(|p| p[0].end_ms <= p[1].start_ms));
+    }
+
+    #[tokio::test]
+    async fn seek_forward_processes_the_target_first_and_fills_the_gap_later() {
+        let (f, calls, s) = seek_fx(20);
+        let driver = async {
+            // Windows 0 and 1 are in; window 2 (40 s) is beyond the look-ahead.
+            until_calls(&calls, 2).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert_eq!(offsets(&calls), [0, 7_000]);
+            do_seek(&s, 100_000);
+            until_calls(&calls, 3).await;
+            assert_eq!(offsets(&calls)[2], 97_000, "the target window is next");
+            // Playing on from the new position lets the rest finish.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            s.0.send_replace(100_500);
+        };
+        let (r, _) = tokio::join!(
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                run("u", RunOptions::default(), &f.deps)
+            ),
+            driver
+        );
+        r.expect("run completes").unwrap();
+        // Window 4 first, then the jumped-over 2 and 3 oldest first.
+        assert_eq!(offsets(&calls), [0, 7_000, 97_000, 37_000, 67_000]);
+        assert_complete_once(&f, &calls);
+    }
+
+    #[tokio::test]
+    async fn seek_back_into_a_done_region_reprocesses_nothing() {
+        let (f, calls, s) = seek_fx(20);
+        let driver = async {
+            until_calls(&calls, 2).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            do_seek(&s, 100_000);
+            until_calls(&calls, 3).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            // Back to window 0 (done) and on to the gap at 40 s.
+            do_seek(&s, 5_000);
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            s.0.send_replace(40_000);
+            until_calls(&calls, 5).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            s.0.send_replace(130_000);
+        };
+        let (r, _) = tokio::join!(
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                run("u", RunOptions::default(), &f.deps)
+            ),
+            driver
+        );
+        r.expect("run completes").unwrap();
+        assert_eq!(offsets(&calls), [0, 7_000, 97_000, 37_000, 67_000]);
+        assert_complete_once(&f, &calls);
+    }
+
+    #[tokio::test]
+    async fn seek_during_an_in_flight_window_lets_it_finish_once() {
+        let (f, calls, s) = seek_fx(300);
+        let driver = async {
+            // Window 1 is being transcribed when the seek comes.
+            until_calls(&calls, 2).await;
+            do_seek(&s, 100_000);
+            until_calls(&calls, 3).await;
+            assert_eq!(offsets(&calls)[..3], [0, 7_000, 97_000]);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            s.0.send_replace(100_500);
+        };
+        let (r, _) = tokio::join!(
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                run("u", RunOptions::default(), &f.deps)
+            ),
+            driver
+        );
+        r.expect("run completes").unwrap();
+        assert_complete_once(&f, &calls);
+        // Window 1's cue was published (translated) like any other.
+        let texts: Vec<String> = cues_file(&f).cues.into_iter().map(|c| c.text).collect();
+        assert!(texts.contains(&"tr:w7000".to_string()), "{texts:?}");
+    }
+
+    #[tokio::test]
+    async fn seek_in_auto_then_whisper_run_still_completes() {
+        let (f, calls, s) = seek_fx_with(auto_info(), 20);
+        let driver = async {
+            until_calls(&calls, 2).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            do_seek(&s, 100_000);
+            until_calls(&calls, 3).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            s.0.send_replace(100_500);
+        };
+        let (r, _) = tokio::join!(
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                run("u", RunOptions::default(), &f.deps)
+            ),
+            driver
+        );
+        r.expect("run completes").unwrap();
+        assert_eq!(offsets(&calls)[2], 97_000);
+        let cf = cues_file(&f);
+        assert_eq!(cf.windows_done, vec![0, 1, 2, 3, 4]);
     }
 
     #[tokio::test]

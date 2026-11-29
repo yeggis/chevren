@@ -179,6 +179,34 @@ pub struct Window {
     pub pcm_offset_ms: u64,
 }
 
+/// The window grid: window 0 is `first_ms` long, the rest `window_ms`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Grid {
+    pub first_ms: u64,
+    pub window_ms: u64,
+}
+
+impl Grid {
+    /// Owned range of window `idx`.
+    pub fn bounds(&self, idx: u64) -> (u64, u64) {
+        if idx == 0 {
+            (0, self.first_ms)
+        } else {
+            let ws = self.first_ms + (idx - 1) * self.window_ms;
+            (ws, ws + self.window_ms)
+        }
+    }
+
+    /// Index of the window that owns time `ms`.
+    pub fn index_at(&self, ms: u64) -> u64 {
+        if ms < self.first_ms {
+            0
+        } else {
+            1 + (ms - self.first_ms) / self.window_ms.max(1)
+        }
+    }
+}
+
 pub struct Windower {
     spawner: Box<dyn Spawner>,
     input: AudioInput,
@@ -245,12 +273,28 @@ impl Windower {
 
     /// Owned range of window `idx`.
     fn bounds(&self, idx: u64) -> (u64, u64) {
-        if idx == 0 {
-            (0, self.first_ms)
-        } else {
-            let ws = self.first_ms + (idx - 1) * self.window_ms;
-            (ws, ws + self.window_ms)
+        self.grid().bounds(idx)
+    }
+
+    pub fn grid(&self) -> Grid {
+        Grid {
+            first_ms: self.first_ms,
+            window_ms: self.window_ms,
         }
+    }
+
+    /// Restarts reading at window `idx` (a seek): drops the buffer and the
+    /// running decoder; the next read decodes from that window's context start.
+    pub fn seek_window(&mut self, idx: u64) {
+        let (ws, _) = self.bounds(idx);
+        self.next_index = idx;
+        self.buf.clear();
+        self.buf_start = ws.saturating_sub(self.context_ms) * SAMPLES_PER_MS;
+        self.stream = None;
+        self.partial.clear();
+        self.skip = 0;
+        self.eof = false;
+        self.retries = 0;
     }
 
     pub fn with_defaults(input: AudioInput, start_ms: u64, duration_ms: Option<u64>) -> Self {
@@ -575,6 +619,42 @@ mod tests {
         assert_eq!(ws[0].pcm.len(), 1_500 * 16);
         assert_eq!(ws[1].pcm_offset_ms, 500);
         assert_tiles(&ws, total, 0);
+    }
+
+    #[tokio::test]
+    async fn seek_window_restarts_at_the_window_and_back() {
+        let total = 12 * 16_000;
+        let (f, opens, _) = fake(total, None, false);
+        let mut w = Windower::new(
+            AudioInput::File("x".into()),
+            Box::new(f),
+            3_000,
+            500,
+            0,
+            None,
+        )
+        .with_first_window(1_000);
+        let g = w.grid();
+        assert_eq!(g.index_at(0), 0);
+        assert_eq!(g.index_at(999), 0);
+        assert_eq!(g.index_at(1_000), 1);
+        assert_eq!(g.index_at(7_000), 3);
+        assert_eq!(g.bounds(3), (7_000, 10_000));
+        assert_eq!(w.next_window().await.unwrap().unwrap().index, 0);
+        w.seek_window(3);
+        assert_eq!((w.next_index(), w.next_start_ms()), (3, 7_000));
+        let win = w.next_window().await.unwrap().unwrap();
+        assert_eq!(
+            (win.index, win.start_ms, win.pcm_offset_ms),
+            (3, 7_000, 6_500)
+        );
+        // The samples are the file's own (value = absolute sample index).
+        assert_eq!(win.pcm[0], (6_500 * 16) as f32);
+        w.seek_window(1);
+        let win = w.next_window().await.unwrap().unwrap();
+        assert_eq!((win.index, win.start_ms), (1, 1_000));
+        assert_eq!(win.pcm[0], (500 * 16) as f32);
+        assert_eq!(*opens.lock().unwrap(), vec![0, 6_500, 500]);
     }
 
     #[tokio::test]

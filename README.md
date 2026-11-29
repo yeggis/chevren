@@ -150,4 +150,4 @@ Models are stored in chevren's data directory under `models/`.
 
 ## Limitations
 
-Whisper timestamps are approximate: a subtitle may start slightly before or after the speech. Seeking ahead does not reorder the Whisper windows yet; they are transcribed in order. An interrupted Whisper run is not resumed (it starts over).
+Whisper timestamps are approximate: a subtitle may start slightly before or after the speech. Seeking forward restarts subtitle generation at the new position (the part you skipped is filled in afterwards). An interrupted Whisper run is not resumed (it starts over).
