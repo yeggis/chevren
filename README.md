@@ -2,19 +2,27 @@
 
 chevren translates YouTube subtitles on the fly so you can watch videos in a language you do not fully understand. Start it on a video and translated subtitles appear within moments, with the rest produced in the background as you watch.
 
-**Status:** v2 is under development. v1 (Python) lives at the `v1-python` tag.
+**Status:** v2.0.0. It is a full rewrite in Rust; v1 (Python) lives at the `v1-python` tag. See [CHANGELOG.md](CHANGELOG.md).
+
+## Quick start
+
+1. **Install** chevren (below), plus `mpv` and `yt-dlp` (and `ffmpeg` for Whisper).
+2. **Register the links:** `chevren setup` (once; lets the browser open `chevren://` links).
+3. **Install the userscript** for the YouTube button (see "YouTube button"). Optional: you can also just run `chevren <URL>`.
+4. **Add your Gemini key:** run `chevren config path`, open that file and put your key in `api_keys` of the `[[engines]]` block (see "Configuration"). Get a free key at <https://aistudio.google.com/apikey>.
+5. **First run:** open a YouTube video and click the chevren button, or run `chevren 'https://www.youtube.com/watch?v=...'`. The first subtitles appear in mpv within a few seconds. If the video has no captions, chevren asks once to download the Whisper model (~574 MB).
 
 ## Installation
 
 ### Arch Linux (AUR)
 
 ```sh
-yay -S chevren          # once published; builds with Vulkan Whisper support
+yay -S chevren          # builds with Vulkan Whisper support
 ```
 
 ### Debian / Ubuntu / Fedora
 
-Download the `.deb` or `.rpm` from the [Releases](https://github.com/yeggis/chevren/releases) page and install it with your package manager (`sudo apt install ./chevren_*.deb` or `sudo dnf install ./chevren-*.rpm`). These packages are CPU-only builds.
+Download the `.deb` or `.rpm` from the [Releases](https://github.com/yeggis/chevren/releases) page and install it with your package manager (`sudo apt install ./chevren_*.deb` or `sudo dnf install ./chevren-*.rpm`). These packages (and the portable `chevren-*-x86_64-linux.tar.gz` next to them) are CPU-only builds that run on any x86-64 CPU with AVX2 (2013 or newer). For GPU Whisper, build from source or use the AUR package.
 
 ### From source
 
@@ -221,4 +229,4 @@ Models are stored in chevren's data directory under `models/`.
 
 ## Limitations
 
-Whisper timestamps are approximate: a subtitle may start slightly before or after the speech. Seeking forward restarts subtitle generation at the new position (the part you skipped is filled in afterwards). An interrupted Whisper run is not resumed (it starts over).
+Whisper timestamps are approximate: a subtitle may start slightly before or after the speech. Seeking forward restarts subtitle generation at the new position (the part you skipped is filled in afterwards). An interrupted Whisper run is not resumed (it starts over). Whisper can invent text in silence or music. The clipboard watcher needs Wayland, and `chevren setup` works on Linux only. See [CHANGELOG.md](CHANGELOG.md) for the full list.

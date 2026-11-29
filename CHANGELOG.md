@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [2.0.0] - 2026-11-30
+
+chevren v2 is a ground-up rewrite. v1 (Python plus a browser extension) stays available at the `v1-python` tag.
+
+### Added
+- Rust rewrite: one `chevren` binary, no Python or Node runtime.
+- Playback in mpv: translated subtitles are loaded live, the first ones within seconds, the rest produced in the background while you watch.
+- Captions plus Whisper: YouTube captions are used when present; videos without usable captions are transcribed locally with Whisper (default `large-v3-turbo-q5_0`, SHA-256 verified model download, `chevren model list|get|path`). Automatic captions start first and Whisper replaces later parts as its windows finish. A look-ahead scheduler follows the playhead, and seeking restarts generation at the new position.
+- Local audio and video files work as sources; `--from X --to X` transcribes without translating (no API key needed).
+- Sentence grouping: caption lines are merged into whole sentences and translated together; every source line still belongs to exactly one group (line shift is zero).
+- Netflix-style subtitle layout: at most 2 lines of 42 characters, 17 characters per second, 1 to 7 s on screen, line breaks at punctuation and conjunctions, contiguous events. Configurable under `[layout]`.
+- Rounded glass subtitle box drawn with a GLSL shader on mpv `gpu-next`, with presets `glass`, `apple`, `netflix` and `classic`, plus fine-grained `[subtitle]` settings. Falls back to mpv's square box if the shader cannot load.
+- Translation engines: Gemini (several models and keys with fallback and per-request timeouts) and any OpenAI-compatible server such as Ollama.
+- Cache commands: `chevren cache list|rm|clear|path|export|restore`, `--refresh`, `--refresh-whisper`, content-based ids for local files, and a kept previous version (`tr.prev.srt`).
+- One-click opening: `chevren://` links (`chevren setup`), a YouTube userscript that adds a player button, and `chevren <URL> --start SECONDS`.
+- Clipboard watcher: `chevren watch` offers to translate copied YouTube links; `chevren setup --watch` installs an optional systemd user service.
+- Faster video info through rustypipe with a yt-dlp fallback.
+- Packaging: AUR (`chevren` and `chevren-git`), `.deb`, `.rpm` and a portable `.tar.gz` for Linux x86_64; `chevren uninstall-data` removes personal data before uninstalling.
+- Debugging aid: `CHEVREN_DEBUG=1` prints model, line count, time and outcome for every engine call.
+
+### Changed
+- Configuration moved to a new TOML file (`chevren config path`); the v1 config is not read.
+- The cache moved to a new location with a new layout; v1 cache entries are not migrated.
+- The AUR package now builds the Rust binary (Vulkan Whisper) instead of installing Python code.
+- Release binaries (`.deb`, `.rpm`, `.tar.gz`) are built without `-march=native`, so they run on any x86-64 CPU with AVX2 (Haswell or newer, 2013+). The AUR package builds on your own machine and keeps native tuning.
+
+### Removed
+- The Python implementation and the browser extension of v1.
+
+### Known limitations
+- Whisper timestamps are approximate; a subtitle can start slightly before or after the speech.
+- Whisper can invent text in silence or music; known phrases and repeats are filtered but an occasional made-up line gets through.
+- An interrupted Whisper run is not resumed; seeking forward fills the skipped part afterwards.
+- `--refresh-whisper` reruns the whole language rather than resuming.
+- The CPU-only build is far slower than real time on the default model; use a smaller model (for example `small`) or a GPU build (`--features cuda` or `vulkan`).
+- The Vulkan build and CPU speed are only compile-tested or unmeasured; measurements were taken on an RTX 2070 CUDA build.
+- The clipboard watcher needs Wayland (`wl-clipboard`) and `notify-send`; `chevren setup` is Linux only. The userscript was not tested on every browser.
+- Gemini free tier: Google may use submitted subtitle text for training. Use a paid key or a local engine if that matters.
+
+[2.0.0]: https://github.com/yeggis/chevren/releases/tag/v2.0.0

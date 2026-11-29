@@ -2,19 +2,27 @@
 
 chevren, YouTube altyazılarını anında çevirir; tam anlamadığın dildeki videoları izleyebilmen için. Bir videoda başlatınca çevrilmiş altyazı hemen görünür, geri kalanı sen izlerken arkada üretilir.
 
-**Durum:** v2 geliştirme aşamasında — v1 (Python) `v1-python` etiketinde.
+**Durum:** v2.0.0. Rust ile baştan yazıldı; v1 (Python) `v1-python` etiketinde. Bkz. [CHANGELOG.md](CHANGELOG.md) (İngilizce).
+
+## Hızlı başlangıç
+
+1. chevren'i **kur** (aşağıda); ayrıca `mpv` ve `yt-dlp` (Whisper için `ffmpeg`) gerekir.
+2. **Bağlantıları kaydet:** `chevren setup` (bir kez; tarayıcının `chevren://` bağlantılarını açmasını sağlar).
+3. YouTube düğmesi için **userscript'i kur** ("YouTube düğmesi" bölümü). İsteğe bağlı: doğrudan `chevren <URL>` da çalıştırabilirsin.
+4. **Gemini anahtarını ekle:** `chevren config path` komutunun yazdığı dosyayı aç ve `[[engines]]` bloğundaki `api_keys` içine anahtarını yaz ("Ayar" bölümü). Ücretsiz anahtar: <https://aistudio.google.com/apikey>.
+5. **İlk çalıştırma:** bir YouTube videosu aç ve chevren düğmesine bas ya da `chevren 'https://www.youtube.com/watch?v=...'` çalıştır. İlk altyazılar birkaç saniyede mpv'de görünür. Videoda altyazı yoksa chevren Whisper modelini (~574 MB) indirmek için bir kez sorar.
 
 ## Kurulum
 
 ### Arch Linux (AUR)
 
 ```sh
-yay -S chevren          # yayımlandıktan sonra; Whisper için Vulkan desteğiyle derlenir
+yay -S chevren          # Whisper için Vulkan desteğiyle derlenir
 ```
 
 ### Debian / Ubuntu / Fedora
 
-[Releases](https://github.com/yeggis/chevren/releases) sayfasından `.deb` ya da `.rpm` dosyasını indirip paket yöneticinle kur (`sudo apt install ./chevren_*.deb` ya da `sudo dnf install ./chevren-*.rpm`). Bu paketler yalnız CPU derlemesidir.
+[Releases](https://github.com/yeggis/chevren/releases) sayfasından `.deb` ya da `.rpm` dosyasını indirip paket yöneticinle kur (`sudo apt install ./chevren_*.deb` ya da `sudo dnf install ./chevren-*.rpm`). Bu paketler (ve yanlarındaki taşınabilir `chevren-*-x86_64-linux.tar.gz`) yalnız CPU derlemesidir ve AVX2'li (2013 ve sonrası) her x86-64 işlemcide çalışır. GPU'lu Whisper için kaynaktan derle ya da AUR paketini kullan.
 
 ### Kaynaktan
 
@@ -221,4 +229,4 @@ Modeller chevren'in veri klasöründe `models/` altında durur.
 
 ## Sınırlamalar
 
-Whisper zaman damgaları yaklaşıktır: altyazı konuşmadan biraz önce ya da sonra başlayabilir. İleri sarınca altyazı üretimi yeni konumda yeniden başlar (atlanan kısım sonradan doldurulur). Yarıda kalan Whisper çalışması devam ettirilmez (baştan başlar).
+Whisper zaman damgaları yaklaşıktır: altyazı konuşmadan biraz önce ya da sonra başlayabilir. İleri sarınca altyazı üretimi yeni konumda yeniden başlar (atlanan kısım sonradan doldurulur). Yarıda kalan Whisper çalışması devam ettirilmez (baştan başlar). Whisper sessizlikte ya da müzikte metin uydurabilir. Pano izleyici Wayland ister, `chevren setup` yalnız Linux'ta çalışır. Tam liste için [CHANGELOG.md](CHANGELOG.md) (İngilizce).
