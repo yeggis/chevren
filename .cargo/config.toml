@@ -1,0 +1,3 @@
+# whisper-rs-sys: use its bundled, pregenerated bindings so libclang (bindgen) is not required.
+[env]
+WHISPER_DONT_GENERATE_BINDINGS = "1"

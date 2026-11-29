@@ -1,6 +1,7 @@
 //! chevren engine: subtitle sources, translation, cache and player integration.
 
 pub mod app;
+pub mod asr;
 pub mod cache;
 pub mod config;
 pub mod cue;

@@ -1,0 +1,161 @@
+//! Whisper backend (whisper.cpp through `whisper-rs`).
+//!
+//! The model is loaded once; inference runs on the blocking thread pool.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+};
+
+use super::{AsrError, Segment, Transcriber};
+
+pub struct WhisperTranscriber {
+    ctx: Arc<WhisperContext>,
+}
+
+impl WhisperTranscriber {
+    /// Load a ggml model. `use_gpu` only has an effect when built with `cuda` or `vulkan`.
+    pub fn new(model_path: &Path, use_gpu: bool) -> Result<Self, AsrError> {
+        let path = model_path
+            .to_str()
+            .ok_or_else(|| AsrError::ModelLoad("model path is not valid UTF-8".into()))?;
+        let mut params = WhisperContextParameters::default();
+        params.use_gpu(use_gpu);
+        let ctx = WhisperContext::new_with_params(path, params)
+            .map_err(|e| AsrError::ModelLoad(e.to_string()))?;
+        Ok(Self { ctx: Arc::new(ctx) })
+    }
+}
+
+/// whisper.cpp reports times in 10 ms units; turn them into absolute milliseconds.
+fn abs_ms(centis: i64, offset_ms: u64) -> u64 {
+    offset_ms + centis.max(0) as u64 * 10
+}
+
+fn run(
+    ctx: &WhisperContext,
+    pcm: &[f32],
+    offset_ms: u64,
+    lang: &str,
+) -> Result<Vec<Segment>, AsrError> {
+    let mut state: WhisperState = ctx
+        .create_state()
+        .map_err(|e| AsrError::Inference(e.to_string()))?;
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    params.set_language(Some(lang));
+    params.set_detect_language(false);
+    params.set_translate(false);
+    params.set_print_special(false);
+    params.set_print_progress(false);
+    params.set_print_realtime(false);
+    params.set_print_timestamps(false);
+    state
+        .full(params, pcm)
+        .map_err(|e| AsrError::Inference(e.to_string()))?;
+
+    let mut out = Vec::new();
+    for seg in state.as_iter() {
+        let text = seg
+            .to_str_lossy()
+            .map_err(|e| AsrError::Inference(e.to_string()))?
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            continue;
+        }
+        out.push(Segment {
+            start_ms: abs_ms(seg.start_timestamp(), offset_ms),
+            end_ms: abs_ms(seg.end_timestamp(), offset_ms),
+            text,
+            no_speech_prob: seg.no_speech_probability(),
+        });
+    }
+    Ok(out)
+}
+
+#[async_trait]
+impl Transcriber for WhisperTranscriber {
+    async fn transcribe(
+        &self,
+        pcm: &[f32],
+        offset_ms: u64,
+        lang: &str,
+    ) -> Result<Vec<Segment>, AsrError> {
+        let ctx = Arc::clone(&self.ctx);
+        let pcm = pcm.to_vec();
+        let lang = lang.to_string();
+        tokio::task::spawn_blocking(move || run(&ctx, &pcm, offset_ms, &lang))
+            .await
+            .map_err(|e| AsrError::Inference(format!("inference task failed: {e}")))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn centiseconds_become_absolute_milliseconds() {
+        assert_eq!(abs_ms(0, 30_000), 30_000);
+        assert_eq!(abs_ms(150, 30_000), 31_500);
+        assert_eq!(abs_ms(-5, 1_000), 1_000);
+    }
+
+    #[test]
+    fn missing_model_is_a_load_error() {
+        let err = WhisperTranscriber::new(Path::new("/nonexistent/model.bin"), false)
+            .err()
+            .expect("must fail");
+        assert!(matches!(err, AsrError::ModelLoad(_)));
+    }
+
+    /// Needs `CHEVREN_WHISPER_MODEL=<ggml model>` and `espeak-ng` + `ffmpeg`.
+    /// Run: `cargo test -- --ignored whisper_real`
+    #[tokio::test]
+    #[ignore]
+    async fn whisper_real_model_transcribes_speech() {
+        let Ok(model) = std::env::var("CHEVREN_WHISPER_MODEL") else {
+            eprintln!("skipped: CHEVREN_WHISPER_MODEL is not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("speech.wav");
+        let made = std::process::Command::new("espeak-ng")
+            .args(["-v", "en", "-w"])
+            .arg(&wav)
+            .arg("Hello world, this is a short test.")
+            .status();
+        if !matches!(made, Ok(s) if s.success()) {
+            eprintln!("skipped: espeak-ng is not installed");
+            return;
+        }
+        let raw = dir.path().join("speech.f32");
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-i"])
+            .arg(&wav)
+            .args(["-ar", "16000", "-ac", "1", "-f", "f32le"])
+            .arg(&raw)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "ffmpeg conversion failed");
+        let pcm: Vec<f32> = std::fs::read(&raw)
+            .unwrap()
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+
+        let t = WhisperTranscriber::new(Path::new(&model), true).unwrap();
+        let segs = t.transcribe(&pcm, 10_000, "en").await.unwrap();
+        assert!(!segs.is_empty(), "no segments");
+        assert!(segs[0].start_ms >= 10_000, "timestamps must be absolute");
+        let all = segs
+            .iter()
+            .map(|s| s.text.to_lowercase())
+            .collect::<String>();
+        assert!(all.contains("hello"), "got: {all}");
+    }
+}

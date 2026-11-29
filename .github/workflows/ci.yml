@@ -16,6 +16,15 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  vulkan-build:
+    # Compile-only (spec 6.7): proves the `vulkan` feature builds; no GPU on the runner.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libvulkan-dev glslc cmake
+      - run: cargo build --features vulkan
+
   windows-build:
     runs-on: windows-latest
     steps:
