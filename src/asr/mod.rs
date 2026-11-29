@@ -1,5 +1,6 @@
 //! Speech recognition: the `Transcriber` abstraction and the Whisper backend.
 
+pub mod audio;
 pub mod model;
 pub mod whisper;
 

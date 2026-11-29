@@ -1,0 +1,797 @@
+//! Audio source and windowing for Whisper.
+//!
+//! An [`AudioInput`] is turned into a 16 kHz mono f32 PCM stream by ffmpeg
+//! (URLs are resolved with `yt-dlp -g` first). A [`Windower`] cuts that stream
+//! into fixed windows on an absolute grid (`index * window_ms`), each carrying
+//! context margins on both sides. Ownership of a segment is decided by
+//! [`owned_segments`], so overlapping context never yields duplicates or gaps.
+//! If the stream breaks mid-way, the windower re-resolves the URL and resumes
+//! from the last fully read sample.
+
+use std::path::PathBuf;
+use std::process::Stdio;
+
+use async_trait::async_trait;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::{Child, ChildStdout, Command};
+
+use super::Segment;
+
+pub const SAMPLE_RATE: u64 = 16_000;
+pub const SAMPLES_PER_MS: u64 = SAMPLE_RATE / 1000;
+pub const DEFAULT_WINDOW_MS: u64 = 30_000;
+pub const DEFAULT_CONTEXT_MS: u64 = 3_000;
+/// Maximum consecutive resume attempts that make no progress.
+pub const MAX_RETRIES: u32 = 3;
+/// A stream that ends this far before the known duration counts as broken.
+const SHORT_STREAM_TOLERANCE_MS: u64 = 2_000;
+const NO_SPEECH_MAX: f32 = 0.6;
+const REPEAT_MAX: usize = 2;
+/// Phrases (lowercase) Whisper tends to invent over silence or music.
+const HALLUCINATION_PHRASES: &[&str] = &[
+    "thanks for watching",
+    "thank you for watching",
+    "thank you for listening",
+    "thanks for listening",
+    "please subscribe",
+    "subscribe",
+    "altyazı",
+    "abone ol",
+    "izlediğiniz için teşekkür",
+    "subtitles by",
+    "amara.org",
+];
+/// A phrase only drops a segment that is not much longer than the phrase itself.
+const PHRASE_EXTRA_CHARS: usize = 30;
+
+#[derive(Debug, Clone)]
+pub enum AudioInput {
+    Url(String),
+    File(PathBuf),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AudioError {
+    #[error("could not start `{0}`: {1}")]
+    Spawn(&'static str, String),
+    #[error("could not resolve audio URL: {0}")]
+    Resolve(String),
+    #[error("audio stream failed: {0}")]
+    Stream(String),
+    #[error("audio stream kept failing after {0} retries")]
+    RetriesExhausted(u32),
+}
+
+/// A running PCM byte stream (f32 little-endian).
+#[async_trait]
+pub trait PcmStream: Send {
+    async fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize>;
+    /// Called after EOF: report whether the producer exited cleanly.
+    async fn finish(&mut self) -> Result<(), AudioError>;
+}
+
+/// Process spawner, injectable so tests can fake failures.
+#[async_trait]
+pub trait Spawner: Send + Sync {
+    /// Turn the input into something ffmpeg can open (URL: `yt-dlp -g`).
+    async fn resolve(&self, input: &AudioInput) -> Result<String, AudioError>;
+    /// Start decoding `src` from `start_ms`.
+    async fn open(&self, src: &str, start_ms: u64) -> Result<Box<dyn PcmStream>, AudioError>;
+}
+
+pub struct RealSpawner;
+
+struct FfmpegStream {
+    child: Child,
+    stdout: ChildStdout,
+}
+
+#[async_trait]
+impl PcmStream for FfmpegStream {
+    async fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stdout.read(buf).await
+    }
+    async fn finish(&mut self) -> Result<(), AudioError> {
+        let status = self
+            .child
+            .wait()
+            .await
+            .map_err(|e| AudioError::Stream(e.to_string()))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(AudioError::Stream(format!("ffmpeg exited with {status}")))
+        }
+    }
+}
+
+#[async_trait]
+impl Spawner for RealSpawner {
+    async fn resolve(&self, input: &AudioInput) -> Result<String, AudioError> {
+        match input {
+            AudioInput::File(p) => Ok(p.to_string_lossy().into_owned()),
+            AudioInput::Url(url) => {
+                let out = Command::new("yt-dlp")
+                    .args(["-f", "bestaudio", "-g", url])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .output()
+                    .await
+                    .map_err(|e| AudioError::Spawn("yt-dlp", e.to_string()))?;
+                if !out.status.success() {
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    return Err(AudioError::Resolve(err.trim().to_string()));
+                }
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .map(|l| l.trim().to_string())
+                    .ok_or_else(|| AudioError::Resolve("yt-dlp printed no URL".into()))
+            }
+        }
+    }
+
+    async fn open(&self, src: &str, start_ms: u64) -> Result<Box<dyn PcmStream>, AudioError> {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-nostdin", "-loglevel", "error"]);
+        if start_ms > 0 {
+            cmd.arg("-ss")
+                .arg(format!("{}.{:03}", start_ms / 1000, start_ms % 1000));
+        }
+        cmd.args(["-i", src, "-f", "f32le", "-ac", "1", "-ar", "16000", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| AudioError::Spawn("ffmpeg", e.to_string()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AudioError::Stream("no ffmpeg stdout".into()))?;
+        Ok(Box::new(FfmpegStream { child, stdout }))
+    }
+}
+
+/// Adapter so an `AsyncRead` can serve as a stream (used by tests/fakes).
+pub struct ReaderStream<R: AsyncRead + Unpin + Send>(pub R);
+
+#[async_trait]
+impl<R: AsyncRead + Unpin + Send> PcmStream for ReaderStream<R> {
+    async fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf).await
+    }
+    async fn finish(&mut self) -> Result<(), AudioError> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Window {
+    pub index: u64,
+    /// Owned range `[start_ms, end_ms)`; the last window is clamped to the audio end.
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// PCM including the context margins.
+    pub pcm: Vec<f32>,
+    /// Absolute time where `pcm` starts.
+    pub pcm_offset_ms: u64,
+}
+
+pub struct Windower {
+    spawner: Box<dyn Spawner>,
+    input: AudioInput,
+    window_ms: u64,
+    context_ms: u64,
+    duration_ms: Option<u64>,
+    next_index: u64,
+    /// Absolute sample index of `buf[0]`.
+    buf_start: u64,
+    buf: Vec<f32>,
+    stream: Option<Box<dyn PcmStream>>,
+    src: Option<String>,
+    /// Leftover bytes of an incomplete f32.
+    partial: Vec<u8>,
+    /// Samples to discard from the freshly opened stream (resume alignment).
+    skip: u64,
+    eof: bool,
+    retries: u32,
+}
+
+impl Windower {
+    /// `start_ms` is aligned down to the window grid. `duration_ms` (if known)
+    /// enables detecting streams that end early.
+    pub fn new(
+        input: AudioInput,
+        spawner: Box<dyn Spawner>,
+        window_ms: u64,
+        context_ms: u64,
+        start_ms: u64,
+        duration_ms: Option<u64>,
+    ) -> Self {
+        let window_ms = window_ms.max(1);
+        let index = start_ms / window_ms;
+        let stream_start = (index * window_ms).saturating_sub(context_ms);
+        Self {
+            spawner,
+            input,
+            window_ms,
+            context_ms,
+            duration_ms,
+            next_index: index,
+            buf_start: stream_start * SAMPLES_PER_MS,
+            buf: Vec::new(),
+            stream: None,
+            src: None,
+            partial: Vec::new(),
+            skip: 0,
+            eof: false,
+            retries: 0,
+        }
+    }
+
+    pub fn with_defaults(input: AudioInput, start_ms: u64, duration_ms: Option<u64>) -> Self {
+        Self::new(
+            input,
+            Box::new(RealSpawner),
+            DEFAULT_WINDOW_MS,
+            DEFAULT_CONTEXT_MS,
+            start_ms,
+            duration_ms,
+        )
+    }
+
+    fn read_pos(&self) -> u64 {
+        self.buf_start + self.buf.len() as u64
+    }
+
+    /// Next window, or `None` when the audio is exhausted.
+    pub async fn next_window(&mut self) -> Result<Option<Window>, AudioError> {
+        let idx = self.next_index;
+        let ws = idx * self.window_ms;
+        let we = ws + self.window_ms;
+        let pcm_start = ws.saturating_sub(self.context_ms);
+        self.fill_to((we + self.context_ms) * SAMPLES_PER_MS)
+            .await?;
+
+        let avail_end = self.read_pos();
+        if avail_end <= ws * SAMPLES_PER_MS {
+            return Ok(None);
+        }
+        let end_ms = we.min(avail_end / SAMPLES_PER_MS);
+        let pcm_end = ((we + self.context_ms) * SAMPLES_PER_MS).min(avail_end);
+        let from = (pcm_start * SAMPLES_PER_MS - self.buf_start) as usize;
+        let to = (pcm_end - self.buf_start) as usize;
+        let pcm = self.buf[from..to].to_vec();
+
+        // Keep only what the next window's leading context needs.
+        let keep_from = (we.saturating_sub(self.context_ms)) * SAMPLES_PER_MS;
+        if keep_from > self.buf_start {
+            let drop = ((keep_from - self.buf_start) as usize).min(self.buf.len());
+            self.buf.drain(..drop);
+            self.buf_start += drop as u64;
+        }
+        self.next_index += 1;
+        Ok(Some(Window {
+            index: idx,
+            start_ms: ws,
+            end_ms,
+            pcm,
+            pcm_offset_ms: pcm_start,
+        }))
+    }
+
+    /// Read until `read_pos >= target` samples or the stream truly ends.
+    async fn fill_to(&mut self, target: u64) -> Result<(), AudioError> {
+        let mut chunk = vec![0u8; 64 * 1024];
+        while self.read_pos() < target && !self.eof {
+            if self.stream.is_none() {
+                self.open_stream().await?;
+            }
+            let res = self.stream.as_mut().unwrap().read(&mut chunk).await;
+            match res {
+                Ok(0) => {
+                    let fin = self.stream.as_mut().unwrap().finish().await;
+                    self.stream = None;
+                    let short = self.duration_ms.is_some_and(|d| {
+                        self.read_pos() / SAMPLES_PER_MS + SHORT_STREAM_TOLERANCE_MS < d
+                    });
+                    if fin.is_err() || short {
+                        self.schedule_retry()?;
+                    } else {
+                        self.eof = true;
+                    }
+                }
+                Ok(n) => {
+                    let before = self.read_pos();
+                    self.ingest(&chunk[..n]);
+                    if self.read_pos() > before {
+                        self.retries = 0;
+                    }
+                }
+                Err(_) => {
+                    self.stream = None;
+                    self.schedule_retry()?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn schedule_retry(&mut self) -> Result<(), AudioError> {
+        if self.retries >= MAX_RETRIES {
+            return Err(AudioError::RetriesExhausted(MAX_RETRIES));
+        }
+        self.retries += 1;
+        // Expired URLs must be re-resolved on resume.
+        self.src = None;
+        Ok(())
+    }
+
+    async fn open_stream(&mut self) -> Result<(), AudioError> {
+        let src = match &self.src {
+            Some(s) => s.clone(),
+            None => {
+                let s = self.spawner.resolve(&self.input).await?;
+                self.src = Some(s.clone());
+                s
+            }
+        };
+        let pos = self.read_pos();
+        let start_ms = pos / SAMPLES_PER_MS;
+        self.skip = pos - start_ms * SAMPLES_PER_MS;
+        self.partial.clear();
+        self.stream = Some(self.spawner.open(&src, start_ms).await?);
+        Ok(())
+    }
+
+    fn ingest(&mut self, bytes: &[u8]) {
+        self.partial.extend_from_slice(bytes);
+        let whole = self.partial.len() / 4 * 4;
+        for c in self.partial[..whole].chunks_exact(4) {
+            if self.skip > 0 {
+                self.skip -= 1;
+                continue;
+            }
+            self.buf.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+        }
+        self.partial.drain(..whole);
+    }
+}
+
+/// Keep segments whose midpoint lies in `[window.start_ms, window.end_ms)`.
+pub fn owned_segments(window: &Window, segments: Vec<Segment>) -> Vec<Segment> {
+    segments
+        .into_iter()
+        .filter(|s| {
+            let mid = (s.start_ms + s.end_ms) / 2;
+            mid >= window.start_ms && mid < window.end_ms
+        })
+        .collect()
+}
+
+fn normalize(text: &str) -> String {
+    text.trim().to_lowercase()
+}
+
+fn is_known_phrase(norm: &str) -> bool {
+    HALLUCINATION_PHRASES
+        .iter()
+        .any(|p| norm.contains(p) && norm.chars().count() <= p.chars().count() + PHRASE_EXTRA_CHARS)
+}
+
+/// Drop likely Whisper hallucinations: high no-speech probability, known
+/// boilerplate phrases, and the same text repeated more than twice in a row.
+pub fn filter_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
+    let mut out = Vec::with_capacity(segments.len());
+    let mut prev: Option<String> = None;
+    let mut run = 0usize;
+    for s in segments {
+        let norm = normalize(&s.text);
+        if prev.as_deref() == Some(norm.as_str()) {
+            run += 1;
+        } else {
+            prev = Some(norm.clone());
+            run = 1;
+        }
+        if s.no_speech_prob > NO_SPEECH_MAX || is_known_phrase(&norm) || run > REPEAT_MAX {
+            continue;
+        }
+        out.push(s);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// In-memory source: sample i has value i. `cut_after` truncates the first
+    /// open (fail = non-zero exit, else clean-but-short EOF).
+    struct Fake {
+        total: u64,
+        first_cut: Option<(u64, bool)>,
+        always_fail: bool,
+        opens: Arc<Mutex<Vec<u64>>>,
+        resolves: Arc<Mutex<u32>>,
+    }
+
+    type Opens = Arc<Mutex<Vec<u64>>>;
+    type Resolves = Arc<Mutex<u32>>;
+
+    struct FakeStream {
+        data: Vec<u8>,
+        pos: usize,
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl PcmStream for FakeStream {
+        async fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            // Small odd-sized reads exercise partial-f32 handling.
+            let n = buf.len().min(self.data.len() - self.pos).min(1001);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+        async fn finish(&mut self) -> Result<(), AudioError> {
+            if self.fail {
+                Err(AudioError::Stream("ffmpeg exited with 1".into()))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Spawner for Fake {
+        async fn resolve(&self, _: &AudioInput) -> Result<String, AudioError> {
+            *self.resolves.lock().unwrap() += 1;
+            Ok("fake://audio".into())
+        }
+        async fn open(&self, _: &str, start_ms: u64) -> Result<Box<dyn PcmStream>, AudioError> {
+            let mut opens = self.opens.lock().unwrap();
+            let first = opens.is_empty();
+            opens.push(start_ms);
+            let from = start_ms * SAMPLES_PER_MS;
+            let mut to = self.total;
+            let mut fail = false;
+            if self.always_fail {
+                to = from;
+                fail = true;
+            } else if let (true, Some((cut, f))) = (first, self.first_cut) {
+                to = cut;
+                fail = f;
+            }
+            let data = (from..to).flat_map(|i| (i as f32).to_le_bytes()).collect();
+            Ok(Box::new(FakeStream { data, pos: 0, fail }))
+        }
+    }
+
+    fn fake(
+        total: u64,
+        first_cut: Option<(u64, bool)>,
+        always_fail: bool,
+    ) -> (Fake, Opens, Resolves) {
+        let opens = Arc::new(Mutex::new(Vec::new()));
+        let resolves = Arc::new(Mutex::new(0));
+        (
+            Fake {
+                total,
+                first_cut,
+                always_fail,
+                opens: opens.clone(),
+                resolves: resolves.clone(),
+            },
+            opens,
+            resolves,
+        )
+    }
+
+    fn seg(start: u64, end: u64, text: &str, nsp: f32) -> Segment {
+        Segment {
+            start_ms: start,
+            end_ms: end,
+            text: text.into(),
+            no_speech_prob: nsp,
+        }
+    }
+
+    async fn collect(w: &mut Windower) -> Result<Vec<Window>, AudioError> {
+        let mut v = Vec::new();
+        while let Some(x) = w.next_window().await? {
+            v.push(x);
+        }
+        Ok(v)
+    }
+
+    /// Owned (non-context) parts of all windows must tile 0..total exactly.
+    fn assert_tiles(windows: &[Window], total_samples: u64, first_ms: u64) {
+        let mut next = first_ms * SAMPLES_PER_MS;
+        for w in windows {
+            let pcm_from = w.pcm_offset_ms * SAMPLES_PER_MS;
+            let a = (w.start_ms * SAMPLES_PER_MS - pcm_from) as usize;
+            let b = (w.end_ms * SAMPLES_PER_MS - pcm_from) as usize;
+            for (k, v) in w.pcm[a..b].iter().enumerate() {
+                assert_eq!(*v as u64, next + k as u64, "window {}", w.index);
+            }
+            next += (b - a) as u64;
+        }
+        assert_eq!(next, total_samples);
+    }
+
+    #[tokio::test]
+    async fn boundaries_and_context() {
+        let total = 7 * 16_000 + 8_000; // 7.5 s
+        let (f, _, _) = fake(total, None, false);
+        let mut w = Windower::new(
+            AudioInput::File("x".into()),
+            Box::new(f),
+            2_000,
+            500,
+            0,
+            None,
+        );
+        let ws = collect(&mut w).await.unwrap();
+        assert_eq!(ws.len(), 4);
+        // first: no left context, 500 ms right context
+        assert_eq!(
+            (ws[0].start_ms, ws[0].end_ms, ws[0].pcm_offset_ms),
+            (0, 2_000, 0)
+        );
+        assert_eq!(ws[0].pcm.len(), 2_500 * 16);
+        // middle: context on both sides
+        assert_eq!(
+            (ws[1].start_ms, ws[1].end_ms, ws[1].pcm_offset_ms),
+            (2_000, 4_000, 1_500)
+        );
+        assert_eq!(ws[1].pcm.len(), 3_000 * 16);
+        // last: clamped to audio end, no right context available
+        assert_eq!(
+            (ws[3].start_ms, ws[3].end_ms, ws[3].pcm_offset_ms),
+            (6_000, 7_500, 5_500)
+        );
+        assert_eq!(ws[3].pcm.len(), 2_000 * 16);
+        assert_tiles(&ws, total, 0);
+    }
+
+    #[tokio::test]
+    async fn start_is_aligned_to_grid_and_streams_from_context() {
+        let total = 10 * 16_000;
+        let (f, opens, _) = fake(total, None, false);
+        let mut w = Windower::new(
+            AudioInput::File("x".into()),
+            Box::new(f),
+            2_000,
+            500,
+            5_300,
+            None,
+        );
+        let ws = collect(&mut w).await.unwrap();
+        assert_eq!(ws[0].index, 2);
+        assert_eq!(ws[0].start_ms, 4_000);
+        assert_eq!(ws[0].pcm_offset_ms, 3_500);
+        assert_eq!(*opens.lock().unwrap(), vec![3_500]);
+        assert_tiles(&ws, total, 4_000);
+    }
+
+    #[tokio::test]
+    async fn ownership_has_no_duplicates_or_gaps() {
+        let total = 9 * 16_000;
+        let (f, _, _) = fake(total, None, false);
+        let mut w = Windower::new(
+            AudioInput::File("x".into()),
+            Box::new(f),
+            2_000,
+            500,
+            0,
+            None,
+        );
+        let ws = collect(&mut w).await.unwrap();
+        // Segments every 300 ms (some straddling boundaries), each window sees
+        // every segment overlapping its pcm range.
+        let all: Vec<Segment> = (0..30u64)
+            .map(|i| seg(i * 300 + 40, i * 300 + 420, &format!("s{i}"), 0.0))
+            .collect();
+        let mut seen = Vec::new();
+        for win in &ws {
+            let lo = win.pcm_offset_ms;
+            let hi = lo + win.pcm.len() as u64 / SAMPLES_PER_MS;
+            let visible: Vec<_> = all
+                .iter()
+                .filter(|s| s.end_ms > lo && s.start_ms < hi)
+                .cloned()
+                .collect();
+            seen.extend(owned_segments(win, visible));
+        }
+        let texts: Vec<_> = seen.iter().map(|s| s.text.clone()).collect();
+        let want: Vec<_> = all.iter().map(|s| s.text.clone()).collect();
+        assert_eq!(texts, want);
+    }
+
+    #[tokio::test]
+    async fn resume_after_midstream_failure_continues_at_right_sample() {
+        let total = 8 * 16_000;
+        // cut at an odd, non-ms-aligned sample so skip alignment is exercised
+        let (f, opens, resolves) = fake(total, Some((40_005, true)), false);
+        let mut w = Windower::new(
+            AudioInput::Url("u".into()),
+            Box::new(f),
+            2_000,
+            500,
+            0,
+            Some(8_000),
+        );
+        let ws = collect(&mut w).await.unwrap();
+        assert_tiles(&ws, total, 0);
+        // restarted from floor(40005/16)=2500 ms
+        assert_eq!(*opens.lock().unwrap(), vec![0, 2_500]);
+        assert_eq!(*resolves.lock().unwrap(), 2, "URL must be re-resolved");
+    }
+
+    #[tokio::test]
+    async fn clean_but_short_stream_is_resumed_when_duration_known() {
+        let total = 8 * 16_000;
+        let (f, opens, _) = fake(total, Some((3 * 16_000, false)), false);
+        let mut w = Windower::new(
+            AudioInput::Url("u".into()),
+            Box::new(f),
+            2_000,
+            500,
+            0,
+            Some(8_000),
+        );
+        let ws = collect(&mut w).await.unwrap();
+        assert_tiles(&ws, total, 0);
+        assert_eq!(opens.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn retries_are_capped() {
+        let (f, opens, _) = fake(8 * 16_000, None, true);
+        let mut w = Windower::new(
+            AudioInput::Url("u".into()),
+            Box::new(f),
+            2_000,
+            500,
+            0,
+            Some(8_000),
+        );
+        let err = loop {
+            match w.next_window().await {
+                Ok(Some(_)) => continue,
+                Ok(None) => panic!("should not finish"),
+                Err(e) => break e,
+            }
+        };
+        assert!(matches!(err, AudioError::RetriesExhausted(3)));
+        assert!(opens.lock().unwrap().len() >= 4);
+    }
+
+    #[test]
+    fn filter_drops_hallucinations() {
+        let segs = vec![
+            seg(0, 1000, "Hello there", 0.1),
+            seg(1000, 2000, "Maybe speech", 0.7),
+            seg(2000, 3000, "  Thanks for watching!  ", 0.0),
+            seg(3000, 4000, "Altyazı M.K.", 0.0),
+            seg(4000, 5000, "Abone ol", 0.0),
+            seg(5000, 6000, "Please subscribe to my channel", 0.0),
+            seg(6000, 7000, "Okay", 0.0),
+            seg(7000, 8000, "okay", 0.0),
+            seg(8000, 9000, "OKAY", 0.0),
+            seg(9000, 10000, "Okay", 0.0),
+            seg(10000, 11000, "Fine", 0.0),
+            seg(
+                11000,
+                12000,
+                "I will subscribe to the newsletter that arrives every week, honestly",
+                0.0,
+            ),
+        ];
+        let kept: Vec<_> = filter_hallucinations(segs)
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(
+            kept,
+            vec![
+                "Hello there",
+                "Okay",
+                "okay",
+                "Fine",
+                "I will subscribe to the newsletter that arrives every week, honestly"
+            ]
+        );
+    }
+
+    // ---- real ffmpeg ----
+
+    fn ffmpeg_ok() -> bool {
+        std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    fn make_wav(dir: &std::path::Path, secs: u32) -> PathBuf {
+        let p = dir.join("t.wav");
+        let st = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!(
+                "sine=frequency=440:sample_rate=16000:duration={secs}"
+            ))
+            .args(["-ac", "1"])
+            .arg(&p)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        p
+    }
+
+    #[tokio::test]
+    async fn real_ffmpeg_file_windows() {
+        if !ffmpeg_ok() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let wav = make_wav(dir.path(), 7);
+        let mut w = Windower::new(
+            AudioInput::File(wav.clone()),
+            Box::new(RealSpawner),
+            3_000,
+            1_000,
+            0,
+            Some(7_000),
+        );
+        let ws = collect(&mut w).await.unwrap();
+        assert_eq!(ws.len(), 3);
+        assert_eq!((ws[0].start_ms, ws[0].end_ms), (0, 3_000));
+        assert_eq!(ws[0].pcm.len(), 4_000 * 16);
+        assert_eq!(
+            (ws[1].start_ms, ws[1].end_ms, ws[1].pcm_offset_ms),
+            (3_000, 6_000, 2_000)
+        );
+        assert_eq!(ws[1].pcm.len(), 5_000 * 16);
+        assert_eq!((ws[2].start_ms, ws[2].end_ms), (6_000, 7_000));
+        assert!(
+            ws[1].pcm.iter().any(|v| v.abs() > 0.1),
+            "sine should be audible"
+        );
+
+        // seek/resume start in the middle of the file
+        let mut w = Windower::new(
+            AudioInput::File(wav),
+            Box::new(RealSpawner),
+            3_000,
+            1_000,
+            4_000,
+            None,
+        );
+        let ws = collect(&mut w).await.unwrap();
+        assert_eq!(ws[0].index, 1);
+        assert_eq!(ws[0].start_ms, 3_000);
+        assert_eq!(ws[0].pcm_offset_ms, 2_000);
+        assert_eq!(ws.last().unwrap().end_ms, 7_000);
+    }
+
+    #[tokio::test]
+    async fn real_ffmpeg_missing_file_is_error_after_retries_not_hang() {
+        if !ffmpeg_ok() {
+            eprintln!("skipping: ffmpeg not installed");
+            return;
+        }
+        let mut w = Windower::new(
+            AudioInput::File("/nonexistent/x.wav".into()),
+            Box::new(RealSpawner),
+            3_000,
+            1_000,
+            0,
+            None,
+        );
+        assert!(w.next_window().await.is_err());
+    }
+}
