@@ -35,6 +35,9 @@ fn abs_ms(centis: i64, offset_ms: u64) -> u64 {
     offset_ms + centis.max(0) as u64 * 10
 }
 
+/// Longest segment (characters) before whisper.cpp splits it at a word.
+const MAX_SEGMENT_CHARS: i32 = 84;
+
 fn run(
     ctx: &WhisperContext,
     pcm: &[f32],
@@ -52,6 +55,12 @@ fn run(
     params.set_print_progress(false);
     params.set_print_realtime(false);
     params.set_print_timestamps(false);
+    // Without this large models often return one segment for the whole
+    // window (a 23 s cue). Token timestamps plus a length cap make
+    // whisper.cpp split at word boundaries with per-token times.
+    params.set_token_timestamps(true);
+    params.set_max_len(MAX_SEGMENT_CHARS);
+    params.set_split_on_word(true);
     state
         .full(params, pcm)
         .map_err(|e| AsrError::Inference(e.to_string()))?;
@@ -66,8 +75,20 @@ fn run(
         if text.is_empty() {
             continue;
         }
+        // The segment start is often the window start even after leading
+        // silence; the first spoken token knows better.
+        let first_t0 = (0..seg.n_tokens())
+            .filter_map(|i| seg.get_token(i))
+            .find(|t| {
+                t.to_str()
+                    .is_ok_and(|s| !s.trim().is_empty() && !s.starts_with(['[', '<']))
+            })
+            .map(|t| t.token_data().t0);
+        let seg_start = first_t0
+            .filter(|t0| *t0 > seg.start_timestamp() && *t0 < seg.end_timestamp())
+            .unwrap_or_else(|| seg.start_timestamp());
         out.push(Segment {
-            start_ms: abs_ms(seg.start_timestamp(), offset_ms),
+            start_ms: abs_ms(seg_start, offset_ms),
             end_ms: abs_ms(seg.end_timestamp(), offset_ms),
             text,
             no_speech_prob: seg.no_speech_probability(),
