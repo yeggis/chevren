@@ -3,6 +3,7 @@
 pub mod chain;
 pub mod engine;
 pub mod gemini;
+pub mod limit;
 pub mod openai;
 pub mod protocol;
 

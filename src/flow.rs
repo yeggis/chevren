@@ -1451,7 +1451,7 @@ mod tests {
     #[async_trait::async_trait]
     impl Engine for Quota {
         async fn complete(&self, _m: &str, _k: &str, _p: &str) -> Result<String, EngineError> {
-            Err(EngineError::RateLimited)
+            Err(EngineError::RateLimitedDay)
         }
     }
 

@@ -70,8 +70,8 @@ models = ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
 api_keys = ["YOUR_GEMINI_KEY"]
 # Gemini düşünme seviyesi; boşsa istekte gönderilmez. Bazı modeller "minimal" kabul etmez.
 thinking = "low"
-# İstek başına zaman aşımı (sn, varsayılan 20); dolunca sıradaki modele geçilir.
-timeout_secs = 20
+# İstek başına zaman aşımı (sn, varsayılan 40); dolunca sıradaki modele geçilir.
+timeout_secs = 40
 
 # OpenAI uyumlu yerel sunucu (ör. Ollama)
 [[engines]]
@@ -80,6 +80,17 @@ base_url = "http://localhost:11434/v1"
 models = ["YOUR_MODEL_NAME"]
 api_keys = []
 ```
+
+**İstek sınırları.** Gemini ücretsiz katmanını token değil istek sayısı sınırlar (model başına dakikalık ve günlük). chevren istekleri sıraya koyar: 429 yemek yerine boş hak bekler, günlük istekleri anahtar ve model başına önbellek klasöründeki `request-usage.json` dosyasında sayar (yalnız anahtarın kısa özeti tutulur, anahtarın kendisi asla; gün Pasifik saatiyle gece yarısı sıfırlanır) ve günlük hakkı biten modeli atlar. Dakikalık sınır bildiren 429 beklenip (en çok 60 sn) yeniden denenir; günlük 429 o modeli o günlük emekli eder. Hazır ücretsiz katman değerleri: `gemini-3.5-flash-lite` dakikada 15 / günde 500, `gemini-3.6-flash`, `gemini-3.8-flash` ve `gemini-2.5-flash` 5 / 20; diğer modeller sınırsız. Planın farklıysa motor başına değiştir (`0` sınırsız demek; noktalı model adları tırnak ister):
+
+```toml
+[engines.rpm]
+"gemini-3.6-flash" = 10
+[engines.rpd]
+"gemini-3.6-flash" = 0
+```
+
+`CHEVREN_DEBUG=1` çalışma sonunda bir istek özeti basar (model başına istek, 429, bekleme).
 
 **Gizlilik uyarısı:** Gemini ücretsiz katmanında gönderdiğin metinler (altyazılar) Google tarafından ürünlerini geliştirmek ve modelleri eğitmek için kullanılabilir. Bu seni ilgilendiriyorsa ücretli anahtar ya da yerel motor kullan. Ayar dosyasını kimseyle paylaşma; API anahtarların içinde.
 

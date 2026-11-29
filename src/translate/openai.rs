@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::engine::{Engine, EngineError, build_client, network_error, status_error};
+use super::engine::{Engine, EngineError, build_client, network_error, response_error};
 
 pub struct OpenAiCompatEngine {
     base: String,
@@ -35,8 +35,8 @@ impl Engine for OpenAiCompatEngine {
             req = req.bearer_auth(key);
         }
         let resp = req.send().await.map_err(network_error)?;
-        if let Some(err) = status_error(resp.status()) {
-            return Err(err);
+        if !resp.status().is_success() {
+            return Err(response_error(resp).await);
         }
         let value: Value = resp
             .json()

@@ -70,8 +70,8 @@ models = ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
 api_keys = ["YOUR_GEMINI_KEY"]
 # Gemini thinking level; omitted from the request when unset. Some models reject "minimal".
 thinking = "low"
-# Per-request timeout in seconds (default 20); on timeout the next model is tried.
-timeout_secs = 20
+# Per-request timeout in seconds (default 40); on timeout the next model is tried.
+timeout_secs = 40
 
 # Local model through an OpenAI-compatible server (e.g. Ollama)
 [[engines]]
@@ -80,6 +80,17 @@ base_url = "http://localhost:11434/v1"
 models = ["YOUR_MODEL_NAME"]
 api_keys = []
 ```
+
+**Request limits.** The Gemini free tier is limited by request count (per minute and per day, per model), not by tokens. chevren paces its requests so it waits for a free slot instead of running into a 429, counts the daily requests per key and model in `request-usage.json` in the cache folder (only a short hash of the key, never the key; the day resets at midnight Pacific time), and skips a model whose daily budget is used. A 429 that names a per-minute limit is waited out (at most 60 s) and retried; a per-day 429 retires that model for the day. Built-in free-tier defaults: `gemini-3.5-flash-lite` 15 per minute / 500 per day, `gemini-3.6-flash`, `gemini-3.8-flash` and `gemini-2.5-flash` 5 / 20; other models are unlimited. Override them per engine (`0` means unlimited, model names with dots need quotes) if your plan differs:
+
+```toml
+[engines.rpm]
+"gemini-3.6-flash" = 10
+[engines.rpd]
+"gemini-3.6-flash" = 0
+```
+
+`CHEVREN_DEBUG=1` prints a request summary (per model, 429s, waits) at the end of a run.
 
 **Privacy warning:** on the Gemini free tier, Google may use your submitted text (the subtitles) to improve its products and train models. Use a paid key or a local engine if that matters to you. Never share your config file; it holds your API keys.
 

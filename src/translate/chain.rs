@@ -1,21 +1,38 @@
-//! Engine chain: key/model fallback, protocol retry, batch splitting and
-//! source-text fallback. Guarantees every input line lands in exactly one
-//! output group, groups ordered and contiguous.
+//! Engine chain: key/model fallback, request pacing, protocol retry, batch
+//! splitting and source-text fallback. Guarantees every input line lands in
+//! exactly one output group, groups ordered and contiguous.
 
+use std::collections::BTreeMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::config::{ConfigError, EngineConfig, EngineKind};
+use crate::schedule::CancelToken;
 
 use super::engine::{Engine, EngineError, request_timeout};
 use super::gemini::GeminiEngine;
+use super::limit::{DAY_SPENT, Ledger, MinuteGate, SlotLimit, key_hash};
 use super::openai::OpenAiCompatEngine;
 use super::protocol::{BatchRequest, Reply, build_prompt, parse_reply};
 
 /// Extra attempts on the same slot after a protocol error.
-const PROTOCOL_RETRIES: usize = 2;
+const PROTOCOL_RETRIES: usize = 1;
+/// Longest wait after a per-minute 429.
+const MAX_429_WAIT: Duration = Duration::from_secs(60);
+/// Wait after a 429 that names no delay.
+const DEFAULT_429_WAIT: Duration = Duration::from_secs(30);
+/// Per-minute 429s in a row (no success between) before a slot is given up.
+const MAX_MINUTE_429: usize = 3;
+/// The sliding window the per-minute limit counts over.
+const MINUTE: Duration = Duration::from_secs(60);
+/// File (in the cache dir) that holds the daily request counts.
+const USAGE_FILE: &str = "request-usage.json";
 
 #[derive(Clone)]
 pub struct Slot {
@@ -40,13 +57,39 @@ pub struct Translation {
     pub open_tail: bool,
 }
 
+/// Pacing state of one slot.
+struct SlotRt {
+    limit: SlotLimit,
+    gate: Mutex<MinuteGate>,
+    /// Short hash of the key (the key itself is never stored anywhere).
+    hash: String,
+    /// Per-minute 429s since the last success.
+    minute_429: AtomicUsize,
+    /// Unexplained 429s since the last success.
+    unknown_429: AtomicUsize,
+}
+
+#[derive(Default)]
+struct Stats {
+    requests: BTreeMap<String, usize>,
+    rate_limited: usize,
+    waits: usize,
+    waited: Duration,
+    daily_skips: usize,
+}
+
 pub struct EngineChain {
     slots: Vec<Slot>,
+    rt: Vec<SlotRt>,
     dead: Mutex<Vec<bool>>,
     /// How often "every slot is dead" was noticed (the notice prints once).
     exhausted: AtomicUsize,
     /// Source language = target language: lines pass through, no engine call.
     passthrough: bool,
+    ledger: Ledger,
+    /// Stops every wait (player closed / run cancelled).
+    cancel: Mutex<Option<CancelToken>>,
+    stats: Mutex<Stats>,
 }
 
 enum Outcome {
@@ -57,31 +100,68 @@ enum Outcome {
     Split,
 }
 
+fn build_rt(slots: &[Slot], limits: &[SlotLimit], window: Duration) -> Vec<SlotRt> {
+    slots
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let limit = limits.get(i).copied().unwrap_or_default();
+            SlotRt {
+                limit,
+                gate: Mutex::new(MinuteGate::new(limit.rpm, window)),
+                hash: key_hash(&s.key),
+                minute_429: AtomicUsize::new(0),
+                unknown_429: AtomicUsize::new(0),
+            }
+        })
+        .collect()
+}
+
 impl EngineChain {
     pub fn new(slots: Vec<Slot>) -> Self {
         let dead = Mutex::new(vec![false; slots.len()]);
+        let rt = build_rt(&slots, &[], MINUTE);
         EngineChain {
             slots,
+            rt,
             dead,
             exhausted: AtomicUsize::new(0),
             passthrough: false,
+            ledger: Ledger::new(None),
+            cancel: Mutex::new(None),
+            stats: Mutex::new(Stats::default()),
         }
+    }
+
+    /// Per-slot request limits (same order as the slots).
+    pub fn with_limits(mut self, limits: &[SlotLimit]) -> Self {
+        self.rt = build_rt(&self.slots, limits, MINUTE);
+        self
+    }
+
+    /// Where the daily request counts are kept (none: not tracked).
+    pub fn with_usage_file(mut self, path: Option<PathBuf>) -> Self {
+        self.ledger = Ledger::new(path);
+        self
+    }
+
+    /// Makes every rate-limit wait stop when `cancel` fires.
+    pub fn set_cancel(&self, cancel: CancelToken) {
+        *self.cancel.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel);
     }
 
     /// A chain for transcription only: every line comes back as its own
     /// group, as given, and no engine is ever called.
     pub fn passthrough() -> Self {
-        EngineChain {
-            slots: Vec::new(),
-            dead: Mutex::new(Vec::new()),
-            exhausted: AtomicUsize::new(0),
-            passthrough: true,
-        }
+        let mut c = Self::new(Vec::new());
+        c.passthrough = true;
+        c
     }
 
     /// Slot order: engines as configured, then models, then keys.
     pub fn from_config(engines: &[EngineConfig]) -> Result<Self, ConfigError> {
         let mut slots = Vec::new();
+        let mut limits = Vec::new();
         for cfg in engines {
             let timeout = request_timeout(cfg.timeout_secs);
             let engine: Arc<dyn Engine> = match cfg.kind {
@@ -105,16 +185,21 @@ impl EngineChain {
                 cfg.api_keys.clone()
             };
             for model in &cfg.models {
+                let limit = SlotLimit::resolve(cfg, model);
                 for key in &keys {
                     slots.push(Slot {
                         engine: engine.clone(),
                         model: model.clone(),
                         key: key.clone(),
                     });
+                    limits.push(limit);
                 }
             }
         }
-        Ok(Self::new(slots))
+        let usage = crate::cache::Cache::default_root().join(USAGE_FILE);
+        Ok(Self::new(slots)
+            .with_limits(&limits)
+            .with_usage_file(Some(usage)))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -222,28 +307,161 @@ impl EngineChain {
         self.exhausted.load(Ordering::SeqCst)
     }
 
+    fn stats(&self) -> std::sync::MutexGuard<'_, Stats> {
+        self.stats.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// One line: requests per model, 429s and waits (for `CHEVREN_DEBUG`).
+    pub fn summary(&self) -> String {
+        let st = self.stats();
+        let total: usize = st.requests.values().sum();
+        let per_model: Vec<String> = st
+            .requests
+            .iter()
+            .map(|(m, n)| format!("{m}={n}"))
+            .collect();
+        format!(
+            "requests={total} [{}] 429s={} waits={} waited={:.1}s daily-skips={}",
+            per_model.join(", "),
+            st.rate_limited,
+            st.waits,
+            st.waited.as_secs_f64(),
+            st.daily_skips
+        )
+    }
+
+    /// Total requests sent so far.
+    pub fn request_count(&self) -> usize {
+        self.stats().requests.values().sum()
+    }
+
+    /// Sleeps `d`; false when the run was cancelled meanwhile.
+    async fn pause(&self, d: Duration) -> bool {
+        let cancel = self
+            .cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        {
+            let mut st = self.stats();
+            st.waits += 1;
+            st.waited += d;
+        }
+        match cancel {
+            Some(c) => {
+                tokio::select! {
+                    _ = tokio::time::sleep(d) => true,
+                    _ = c.cancelled() => false,
+                }
+            }
+            None => {
+                tokio::time::sleep(d).await;
+                true
+            }
+        }
+    }
+
+    /// Waits for the slot's per-minute allowance; false when cancelled.
+    async fn acquire(&self, i: usize, model: &str) -> bool {
+        let wait = self.rt[i]
+            .gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reserve(Instant::now());
+        if wait.is_zero() {
+            return true;
+        }
+        if std::env::var_os("CHEVREN_DEBUG").is_some() {
+            eprintln!(
+                "[chevren debug] {model} waits {:.1}s for its per-minute limit",
+                wait.as_secs_f64()
+            );
+        }
+        self.pause(wait).await
+    }
+
+    /// The slot's daily budget is used up (counted here or declared by a 429).
+    fn day_spent(&self, i: usize) -> bool {
+        let rt = &self.rt[i];
+        let model = &self.slots[i].model;
+        let limit = rt.limit.rpd.unwrap_or(DAY_SPENT);
+        self.ledger.used(&rt.hash, model) >= limit
+    }
+
+    fn count_request(&self, i: usize) {
+        let model = &self.slots[i].model;
+        *self.stats().requests.entry(model.clone()).or_insert(0) += 1;
+        if self.rt[i].limit.rpd.is_some() {
+            self.ledger.add(&self.rt[i].hash, model);
+        }
+    }
+
     async fn attempt(&self, req: &BatchRequest) -> Outcome {
         let prompt = build_prompt(req);
         let expected = req.lines.len();
-        let mut protocol_failed = false;
         for (i, slot) in self.slots.iter().enumerate() {
             if self.is_dead(i) {
                 continue;
             }
-            for try_no in 0..=PROTOCOL_RETRIES {
+            if self.day_spent(i) {
+                self.stats().daily_skips += 1;
+                debug_note(&slot.model, "daily budget used, skipped");
+                self.mark_dead(i);
+                continue;
+            }
+            let rt = &self.rt[i];
+            let mut try_no = 0;
+            loop {
+                if !self.acquire(i, &slot.model).await {
+                    return Outcome::Exhausted;
+                }
+                self.count_request(i);
                 let t0 = std::time::Instant::now();
                 let res = slot.engine.complete(&slot.model, &slot.key, &prompt).await;
                 match res {
                     Err(e) => {
                         debug_log(&slot.model, expected, t0, &format!("engine error: {e}"));
-                        if matches!(e, EngineError::RateLimited | EngineError::Auth) {
-                            self.mark_dead(i);
+                        match e {
+                            EngineError::RateLimitedMinute(delay) => {
+                                self.stats().rate_limited += 1;
+                                let n = rt.minute_429.fetch_add(1, Ordering::SeqCst) + 1;
+                                if n >= MAX_MINUTE_429 {
+                                    self.mark_dead(i);
+                                    break;
+                                }
+                                if !self.wait_after_429(&slot.model, delay).await {
+                                    return Outcome::Exhausted;
+                                }
+                                continue;
+                            }
+                            EngineError::RateLimited => {
+                                self.stats().rate_limited += 1;
+                                // Unexplained: once like a per-minute limit,
+                                // then the slot is given up.
+                                if rt.unknown_429.fetch_add(1, Ordering::SeqCst) >= 1 {
+                                    self.mark_dead(i);
+                                    break;
+                                }
+                                if !self.wait_after_429(&slot.model, None).await {
+                                    return Outcome::Exhausted;
+                                }
+                                continue;
+                            }
+                            EngineError::RateLimitedDay => {
+                                self.stats().rate_limited += 1;
+                                self.ledger.spend(&rt.hash, &slot.model);
+                                self.mark_dead(i);
+                            }
+                            EngineError::Auth => self.mark_dead(i),
+                            _ => {}
                         }
                         break;
                     }
                     Ok(raw) => match parse_reply(&raw, expected, req.max_group_lines) {
                         Ok(reply) => {
                             debug_log(&slot.model, expected, t0, "ok");
+                            rt.minute_429.store(0, Ordering::SeqCst);
+                            rt.unknown_429.store(0, Ordering::SeqCst);
                             return Outcome::Done(reply);
                         }
                         Err(e) => {
@@ -252,18 +470,40 @@ impl EngineChain {
                                 let head: String = raw.chars().take(700).collect();
                                 eprintln!("[chevren debug]   raw reply: {head}");
                             }
-                            if try_no == PROTOCOL_RETRIES {
-                                protocol_failed = true;
+                            // The service answered: not a limit problem.
+                            rt.minute_429.store(0, Ordering::SeqCst);
+                            rt.unknown_429.store(0, Ordering::SeqCst);
+                            if try_no >= PROTOCOL_RETRIES {
+                                return Outcome::Split;
                             }
+                            try_no += 1;
                         }
                     },
                 }
             }
-            if protocol_failed {
-                return Outcome::Split;
-            }
         }
         Outcome::Exhausted
+    }
+
+    /// Waits out a per-minute 429 (capped); false when cancelled.
+    async fn wait_after_429(&self, model: &str, delay: Option<Duration>) -> bool {
+        let d = delay.unwrap_or(DEFAULT_429_WAIT).min(MAX_429_WAIT);
+        eprintln!("{}", crate::messages::info_rate_wait(model, d.as_secs()));
+        self.pause(d).await
+    }
+}
+
+impl Drop for EngineChain {
+    fn drop(&mut self) {
+        if std::env::var_os("CHEVREN_DEBUG").is_some() && self.request_count() > 0 {
+            eprintln!("[chevren debug] summary: {}", self.summary());
+        }
+    }
+}
+
+fn debug_note(model: &str, note: &str) {
+    if std::env::var_os("CHEVREN_DEBUG").is_some() {
+        eprintln!("[chevren debug] {model} {note}");
     }
 }
 
@@ -297,6 +537,7 @@ fn source_fallback(lines: &[String]) -> Translation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     type Handler = dyn Fn(&str, &str, &[String]) -> Result<String, EngineError> + Send + Sync;
 
@@ -395,7 +636,7 @@ mod tests {
     async fn uses_next_key_then_next_model_on_rate_limit() {
         let f = fake(|m, k, lines| {
             if m == "m1" {
-                Err(EngineError::RateLimited)
+                Err(EngineError::RateLimitedDay)
             } else {
                 assert_eq!(k, "k1");
                 Ok(reply(lines))
@@ -423,7 +664,7 @@ mod tests {
     async fn exhaustion_is_announced_once_when_every_slot_is_dead() {
         let f = fake(|m, _, lines| {
             if m == "m1" {
-                Err(EngineError::RateLimited)
+                Err(EngineError::RateLimitedDay)
             } else {
                 Ok(reply(lines))
             }
@@ -431,7 +672,7 @@ mod tests {
         let chain = EngineChain::new(vec![slot(&f, "m1", "k"), slot(&f, "m2", "k")]);
         chain.translate(&req(&["a"])).await;
         assert!(!chain.exhaustion_announced(), "one slot still lives");
-        let f2 = fake(|_, _, _| Err(EngineError::RateLimited));
+        let f2 = fake(|_, _, _| Err(EngineError::RateLimitedDay));
         let dead = EngineChain::new(vec![slot(&f2, "m1", "k"), slot(&f2, "m2", "k")]);
         assert!(!dead.exhaustion_announced());
         dead.translate(&req(&["a"])).await;
@@ -447,7 +688,7 @@ mod tests {
     async fn dead_slot_is_skipped_on_next_batch() {
         let f = fake(|m, _, lines| {
             if m == "m1" {
-                Err(EngineError::RateLimited)
+                Err(EngineError::RateLimitedDay)
             } else {
                 Ok(reply(lines))
             }
@@ -496,7 +737,7 @@ mod tests {
             ]
         );
         let sizes: Vec<usize> = calls(&f).into_iter().map(|c| c.2).collect();
-        assert_eq!(sizes, vec![4, 4, 4, 2, 2]);
+        assert_eq!(sizes, vec![4, 4, 2, 2]);
     }
 
     #[tokio::test]
@@ -535,9 +776,9 @@ mod tests {
         r.context = vec!["x".into(), "y".into()];
         chain.translate(&r).await;
         let ctxs = seen.lock().unwrap().clone();
-        // 3 full-batch tries, then first half, then second half.
-        assert_eq!(ctxs[3], vec!["x", "y"]);
-        assert_eq!(ctxs[4], vec!["a", "b"]);
+        // 2 full-batch tries, then first half, then second half.
+        assert_eq!(ctxs[2], vec!["x", "y"]);
+        assert_eq!(ctxs[3], vec!["a", "b"]);
     }
 
     #[tokio::test]
@@ -547,12 +788,12 @@ mod tests {
         let out = chain.translate(&req(&["hello"])).await;
         assert_eq!(out.groups, vec![g(0, 0, "hello", false)]);
         assert!(!out.open_tail);
-        assert_eq!(calls(&f).len(), 3);
+        assert_eq!(calls(&f).len(), 2);
     }
 
     #[tokio::test]
     async fn all_slots_rate_limited_falls_back_to_source() {
-        let f = fake(|_, _, _| Err(EngineError::RateLimited));
+        let f = fake(|_, _, _| Err(EngineError::RateLimitedDay));
         let chain = EngineChain::new(vec![slot(&f, "m1", "k"), slot(&f, "m2", "k")]);
         let out = chain.translate(&req(&["a", "b", "c"])).await;
         assert_eq!(
@@ -600,7 +841,7 @@ mod tests {
         // First half's open_tail (false) ignored; second half's (true) counts.
         assert!(out.open_tail);
         let sizes: Vec<usize> = calls(&f).into_iter().map(|c| c.2).collect();
-        assert_eq!(sizes, vec![4, 4, 4, 2, 2]);
+        assert_eq!(sizes, vec![4, 4, 2, 2]);
     }
 
     #[tokio::test]
@@ -635,6 +876,8 @@ mod tests {
                 api_keys: vec!["k1".into(), "k2".into()],
                 thinking: None,
                 timeout_secs: None,
+                rpm: Default::default(),
+                rpd: Default::default(),
             },
             EngineConfig {
                 kind: EngineKind::OpenaiCompat,
@@ -643,6 +886,8 @@ mod tests {
                 api_keys: vec![],
                 thinking: None,
                 timeout_secs: None,
+                rpm: Default::default(),
+                rpd: Default::default(),
             },
         ];
         let chain = EngineChain::from_config(&engines).unwrap();
@@ -672,10 +917,222 @@ mod tests {
             api_keys: vec![],
             thinking: None,
             timeout_secs: None,
+            rpm: Default::default(),
+            rpd: Default::default(),
         }];
         assert!(matches!(
             EngineChain::from_config(&engines),
             Err(ConfigError::Parse(_))
         ));
+    }
+
+    // ---- pacing and 429 handling (virtual time) ----
+
+    fn limit(rpm: Option<u32>, rpd: Option<u32>) -> SlotLimit {
+        SlotLimit { rpm, rpd }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn per_minute_429_waits_the_given_delay_and_retries_the_same_slot() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        let f = fake(move |_, _, lines| {
+            if n2.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(EngineError::RateLimitedMinute(Some(Duration::from_secs(5))))
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m", "k1"), slot(&f, "m", "k2")]);
+        let t0 = Instant::now();
+        let out = chain.translate(&req(&["a"])).await;
+        assert!(t0.elapsed() >= Duration::from_secs(5));
+        assert!(t0.elapsed() < Duration::from_secs(6));
+        let keys: Vec<String> = calls(&f).into_iter().map(|c| c.1).collect();
+        assert_eq!(keys, vec!["k1", "k1"], "same slot, not the next key");
+        assert_eq!(out.groups, vec![g(0, 0, "tr:a", true)]);
+        assert!(!chain.exhaustion_announced());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn per_minute_wait_is_capped_at_sixty_seconds() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        let f = fake(move |_, _, lines| {
+            if n2.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(EngineError::RateLimitedMinute(Some(Duration::from_secs(
+                    900,
+                ))))
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
+        let t0 = Instant::now();
+        chain.translate(&req(&["a"])).await;
+        assert!(t0.elapsed() >= Duration::from_secs(60));
+        assert!(t0.elapsed() < Duration::from_secs(61));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeated_per_minute_429s_eventually_give_the_slot_up() {
+        let f = fake(|m, _, lines| {
+            if m == "m1" {
+                Err(EngineError::RateLimitedMinute(Some(Duration::from_secs(1))))
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m1", "k"), slot(&f, "m2", "k")]);
+        let out = chain.translate(&req(&["a"])).await;
+        let models: Vec<String> = calls(&f).into_iter().map(|c| c.0).collect();
+        assert_eq!(models, vec!["m1", "m1", "m1", "m2"]);
+        assert_eq!(out.groups, vec![g(0, 0, "tr:a", true)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unexplained_429_is_waited_once_then_the_slot_is_dead() {
+        let f = fake(|m, _, lines| {
+            if m == "m1" {
+                Err(EngineError::RateLimited)
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m1", "k"), slot(&f, "m2", "k")]);
+        let t0 = Instant::now();
+        chain.translate(&req(&["a"])).await;
+        let models: Vec<String> = calls(&f).into_iter().map(|c| c.0).collect();
+        assert_eq!(models, vec!["m1", "m1", "m2"]);
+        assert!(t0.elapsed() >= Duration::from_secs(30));
+        // Dead for the rest of the run.
+        chain.translate(&req(&["b"])).await;
+        assert_eq!(calls(&f).len(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn per_day_429_kills_the_slot_and_records_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let usage = dir.path().join("usage.json");
+        let f = fake(|m, _, lines| {
+            if m == "m1" {
+                Err(EngineError::RateLimitedDay)
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let mk = || {
+            EngineChain::new(vec![
+                slot(&f, "m1", "SECRET-KEY"),
+                slot(&f, "m2", "SECRET-KEY"),
+            ])
+            .with_limits(&[limit(None, Some(20)), limit(None, None)])
+            .with_usage_file(Some(usage.clone()))
+        };
+        let chain = mk();
+        let t0 = Instant::now();
+        chain.translate(&req(&["a"])).await;
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "no waiting for a daily 429"
+        );
+        assert_eq!(calls(&f).len(), 2);
+        let text = std::fs::read_to_string(&usage).unwrap();
+        assert!(!text.contains("SECRET-KEY"), "{text}");
+        // A later run starts with that budget spent: m1 is not even tried.
+        let again = mk();
+        again.translate(&req(&["b"])).await;
+        let models: Vec<String> = calls(&f).into_iter().map(|c| c.0).collect();
+        assert_eq!(models, vec!["m1", "m2", "m2"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn daily_budget_used_up_skips_the_slot_without_sending() {
+        let dir = tempfile::tempdir().unwrap();
+        let usage = dir.path().join("usage.json");
+        let ledger = Ledger::new(Some(usage.clone()));
+        let h = key_hash("k");
+        ledger.add(&h, "m1");
+        ledger.add(&h, "m1");
+        let f = fake(|_, _, lines| Ok(reply(lines)));
+        let chain = EngineChain::new(vec![slot(&f, "m1", "k"), slot(&f, "m2", "k")])
+            .with_limits(&[limit(None, Some(2)), limit(None, Some(2))])
+            .with_usage_file(Some(usage));
+        chain.translate(&req(&["a"])).await;
+        let models: Vec<String> = calls(&f).into_iter().map(|c| c.0).collect();
+        assert_eq!(models, vec!["m2"]);
+        // m2 has now been used once of two; the count is persisted.
+        assert_eq!(ledger.used(&h, "m2"), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn all_budgets_spent_announces_exhaustion_without_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let usage = dir.path().join("usage.json");
+        let ledger = Ledger::new(Some(usage.clone()));
+        ledger.spend(&key_hash("k"), "m1");
+        let f = fake(|_, _, lines| Ok(reply(lines)));
+        let chain = EngineChain::new(vec![slot(&f, "m1", "k")])
+            .with_limits(&[limit(None, Some(20))])
+            .with_usage_file(Some(usage));
+        let out = chain.translate(&req(&["a"])).await;
+        assert!(calls(&f).is_empty());
+        assert_eq!(out.groups, vec![g(0, 0, "a", false)]);
+        assert!(chain.exhaustion_announced());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn per_minute_limit_makes_requests_wait_instead_of_failing() {
+        let f = fake(|_, _, lines| Ok(reply(lines)));
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]).with_limits(&[limit(Some(2), None)]);
+        let t0 = Instant::now();
+        chain.translate(&req(&["a"])).await;
+        chain.translate(&req(&["b"])).await;
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "two fit in the minute"
+        );
+        chain.translate(&req(&["c"])).await;
+        assert!(
+            t0.elapsed() >= Duration::from_secs(60),
+            "third waits for the window"
+        );
+        assert_eq!(calls(&f).len(), 3);
+        assert!(chain.summary().contains("m=3"), "{}", chain.summary());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn limiter_wait_is_cancellable() {
+        let f = fake(|_, _, lines| Ok(reply(lines)));
+        let chain = Arc::new(
+            EngineChain::new(vec![slot(&f, "m", "k")]).with_limits(&[limit(Some(1), None)]),
+        );
+        let cancel = CancelToken::new();
+        chain.set_cancel(cancel.clone());
+        chain.translate(&req(&["a"])).await;
+        let c2 = chain.clone();
+        let task = tokio::spawn(async move { c2.translate(&req(&["b"])).await });
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        cancel.cancel();
+        let t0 = Instant::now();
+        let out = task.await.unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert_eq!(calls(&f).len(), 1, "the waiting request was never sent");
+        assert_eq!(out.groups, vec![g(0, 0, "b", false)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn protocol_error_retries_once_on_the_same_slot_then_splits() {
+        let f = fake(|_, _, lines| {
+            if lines.len() == 2 {
+                Ok("garbage".into())
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
+        chain.translate(&req(&["a", "b"])).await;
+        let sizes: Vec<usize> = calls(&f).into_iter().map(|c| c.2).collect();
+        assert_eq!(sizes, vec![2, 2, 1, 1]);
     }
 }

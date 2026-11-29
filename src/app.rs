@@ -517,6 +517,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         cancel.clone(),
     );
     let publisher = &publisher;
+    chain.set_cancel(cancel.clone());
     publisher.set_key(key);
     // Continue where an earlier, unfinished run stopped: its subtitles show
     // at once, only what is missing is transcribed and translated.
@@ -826,6 +827,8 @@ mod tests {
                     api_keys: vec!["K".into()],
                     thinking: None,
                     timeout_secs: None,
+                    rpm: Default::default(),
+                    rpd: Default::default(),
                 }],
                 ..Config::default()
             };
@@ -1583,7 +1586,7 @@ mod tests {
     #[async_trait::async_trait]
     impl Engine for Limited {
         async fn complete(&self, _m: &str, _k: &str, _p: &str) -> Result<String, EngineError> {
-            Err(EngineError::RateLimited)
+            Err(EngineError::RateLimitedDay)
         }
     }
 
@@ -1798,6 +1801,8 @@ mod tests {
                 api_keys: vec![],
                 thinking: None,
                 timeout_secs: None,
+                rpm: Default::default(),
+                rpd: Default::default(),
             }],
             ..Config::default()
         };

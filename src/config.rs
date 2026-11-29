@@ -1,5 +1,6 @@
 //! TOML configuration: languages, batching and the translation engine list.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -54,9 +55,16 @@ pub struct EngineConfig {
     /// Gemini `thinkingLevel` (e.g. "low"); omitted from requests when unset.
     #[serde(default)]
     pub thinking: Option<String>,
-    /// Per-request timeout in seconds (default 20).
+    /// Per-request timeout in seconds (default 40).
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    /// Requests per minute allowed per model (`0` = unlimited). Gemini
+    /// models in the built-in free-tier table get defaults.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rpm: BTreeMap<String, u32>,
+    /// Requests per day allowed per model (`0` = unlimited).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rpd: BTreeMap<String, u32>,
 }
 
 impl std::fmt::Debug for EngineConfig {
@@ -67,6 +75,8 @@ impl std::fmt::Debug for EngineConfig {
             .field("models", &self.models)
             .field("thinking", &self.thinking)
             .field("timeout_secs", &self.timeout_secs)
+            .field("rpm", &self.rpm)
+            .field("rpd", &self.rpd)
             .field(
                 "api_keys",
                 &format_args!("[REDACTED; {}]", self.api_keys.len()),
@@ -901,6 +911,27 @@ models = ["m2"]
     }
 
     #[test]
+    fn engine_rpm_and_rpd_maps_parse_from_toml() {
+        let cfg: Config = toml::from_str(
+            r#"
+[[engines]]
+kind = "gemini"
+models = ["gemini-2.5-flash"]
+api_keys = ["K"]
+[engines.rpm]
+"gemini-2.5-flash" = 3
+[engines.rpd]
+"gemini-2.5-flash" = 0
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.engines[0].rpm["gemini-2.5-flash"], 3);
+        assert_eq!(cfg.engines[0].rpd["gemini-2.5-flash"], 0);
+        let plain: Config = toml::from_str("[[engines]]\nkind = \"gemini\"\n").unwrap();
+        assert!(plain.engines[0].rpm.is_empty() && plain.engines[0].rpd.is_empty());
+    }
+
+    #[test]
     fn debug_output_redacts_api_keys() {
         let e = EngineConfig {
             kind: EngineKind::Gemini,
@@ -909,6 +940,8 @@ models = ["m2"]
             api_keys: vec!["SECRET_KEY_ONE".into(), "SECRET_KEY_TWO".into()],
             thinking: Some("low".into()),
             timeout_secs: Some(7),
+            rpm: BTreeMap::new(),
+            rpd: BTreeMap::new(),
         };
         let out = format!("{e:?}");
         assert!(!out.contains("SECRET_KEY"));

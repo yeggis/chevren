@@ -363,7 +363,7 @@ mod tests {
         // Call 0 (first batch of 5) fails, the second batch translates.
         let (_f, chain) = setup(|i| {
             if i == 0 {
-                Err(EngineError::RateLimited)
+                Err(EngineError::RateLimitedDay)
             } else {
                 Ok(())
             }
@@ -547,7 +547,7 @@ mod tests {
     async fn counts_untranslated() {
         let (_f, chain) = setup(|i| {
             if i >= 1 {
-                Err(EngineError::RateLimited)
+                Err(EngineError::RateLimitedDay)
             } else {
                 Ok(())
             }
@@ -660,7 +660,7 @@ mod tests {
 
     #[tokio::test]
     async fn untranslated_groups_are_laid_out_too() {
-        let (_f, chain) = setup(|_| Err(EngineError::RateLimited));
+        let (_f, chain) = setup(|_| Err(EngineError::RateLimitedDay));
         let long = "word ".repeat(30).trim().to_string();
         let src = vec![Cue {
             start_ms: 0,

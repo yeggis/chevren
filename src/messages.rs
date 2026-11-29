@@ -73,8 +73,17 @@ pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 # api_keys = ["YOUR_GEMINI_KEY"]
 # Gemini düşünme seviyesi (boşsa gönderilmez; bazı modeller "minimal" kabul etmez).
 # thinking = "low"
-# İstek başına zaman aşımı (sn); dolunca sıradaki modele geçilir. Varsayılan 20.
-# timeout_secs = 20
+# İstek başına zaman aşımı (sn); dolunca sıradaki modele geçilir. Varsayılan 40.
+# timeout_secs = 40
+# Model başına dakikalık / günlük istek sınırı (0 = sınırsız). Ücretsiz Gemini
+# katmanındaki bilinen modeller için hazır değerler vardır (örn. flash-lite 15/500,
+# diğer flash modeller 5/20); kendi planına göre buradan değiştir. Sınıra gelen
+# istek 429 yemeden bekler; günlük hak bitince model o gün atlanır (gün
+# Pasifik saatiyle gece yarısı sıfırlanır). Noktalı model adları tırnak ister.
+# [engines.rpm]
+# "gemini-3.6-flash" = 5
+# [engines.rpd]
+# "gemini-3.6-flash" = 20
 #
 # [[engines]]
 # kind = "openai_compat"
@@ -170,6 +179,11 @@ pub fn warn_glass_fallback(reason: &str) -> String {
 }
 
 /// Printed once on stderr when every engine slot is dead (quota spent).
+/// Printed when a 429 makes the run wait (`secs` seconds) before retrying.
+pub fn info_rate_wait(model: &str, secs: u64) -> String {
+    format!("chevren: {model} istek sınırına takıldı; {secs} sn bekleniyor")
+}
+
 pub const WARN_QUOTA_EXHAUSTED: &str = "chevren: çeviri kotası doldu; kalan satırlar kaynak dilde, daha sonra `chevren <url>` ile devam edilebilir";
 
 /// Printed on stderr when an unfinished run is continued from its cache.

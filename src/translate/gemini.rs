@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::engine::{Engine, EngineError, build_client, network_error, status_error};
+use super::engine::{Engine, EngineError, build_client, network_error, response_error};
 
 const DEFAULT_BASE: &str = "https://generativelanguage.googleapis.com";
 
@@ -50,8 +50,8 @@ impl Engine for GeminiEngine {
             .send()
             .await
             .map_err(network_error)?;
-        if let Some(err) = status_error(resp.status()) {
-            return Err(err);
+        if !resp.status().is_success() {
+            return Err(response_error(resp).await);
         }
         let value: Value = resp
             .json()
@@ -173,6 +173,54 @@ mod tests {
         assert_eq!(
             e.complete("m1", "test-key", "p").await,
             Err(EngineError::RateLimited)
+        );
+    }
+
+    #[tokio::test]
+    async fn per_minute_429_carries_the_retry_delay() {
+        let (_s, e) = engine_with(
+            429,
+            json!({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "details": [
+                {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [
+                    {"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]},
+                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "34s"}]}}),
+        )
+        .await;
+        assert_eq!(
+            e.complete("m1", "test-key", "p").await,
+            Err(EngineError::RateLimitedMinute(Some(Duration::from_secs(
+                34
+            ))))
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_after_header_on_429_is_per_minute() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "9"))
+            .mount(&server)
+            .await;
+        let e = GeminiEngine::new(Some(server.uri()), TEST_TIMEOUT);
+        assert_eq!(
+            e.complete("m1", "test-key", "p").await,
+            Err(EngineError::RateLimitedMinute(Some(Duration::from_secs(9))))
+        );
+    }
+
+    #[tokio::test]
+    async fn per_day_429_is_a_spent_quota() {
+        let (_s, e) = engine_with(
+            429,
+            json!({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "details": [
+                {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [
+                    {"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]},
+                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "20s"}]}}),
+        )
+        .await;
+        assert_eq!(
+            e.complete("m1", "test-key", "p").await,
+            Err(EngineError::RateLimitedDay)
         );
     }
 
