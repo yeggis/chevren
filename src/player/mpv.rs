@@ -591,10 +591,18 @@ pub enum PassHealth {
     Missing,
     /// Nothing rendered yet (or property unavailable): no verdict.
     Unknown,
+    /// The media has no video (audio only): the hook has no frame to run on,
+    /// so its absence says nothing about the shader.
+    NoVideo,
 }
 
 /// Judges a `vo-passes` value: our shader's passes are described "glass ...".
-pub fn shader_pass_health(passes: &serde_json::Value) -> PassHealth {
+/// `has_video` is whether mpv reports decoded video parameters; without a
+/// video frame the shader never runs and that is not a failure.
+pub fn shader_pass_health(passes: &serde_json::Value, has_video: bool) -> PassHealth {
+    if !has_video {
+        return PassHealth::NoVideo;
+    }
     let descs: Vec<&str> = ["fresh", "redraw"]
         .iter()
         .filter_map(|k| passes[k].as_array())
@@ -671,9 +679,9 @@ fn debug_warn(msg: &str) {
     }
 }
 
-/// Properties the observer watches (mpv observer ids 1-3).
+/// Properties the observer watches (mpv observer ids 1-4).
 #[cfg(unix)]
-const OBSERVE: [&str; 3] = ["sub-text", "osd-dimensions", "current-vo"];
+const OBSERVE: [&str; 4] = ["sub-text", "osd-dimensions", "current-vo", "video-params"];
 
 /// Watches `sub-text` and the video size over a second IPC connection and
 /// drives the glass shader's DYNAMIC parameters. Failure is reported once
@@ -742,6 +750,7 @@ async fn run_blur_observer(
     let mut passes_at: Option<tokio::time::Instant> = None;
     let mut passes_tries = 0u32;
     let mut passes_armed = false;
+    let mut has_video = false;
     // Until the real size is known, assume a 16:9 frame.
     let frame = |osd: Option<Frame>| osd.unwrap_or(Frame::filling(1920.0, 1080.0));
     loop {
@@ -786,14 +795,14 @@ async fn run_blur_observer(
             failure = shader_failure(&line, &shader_str);
         }
         if let Some(data) = parse_passes_reply(&line) {
-            match shader_pass_health(&data) {
+            match shader_pass_health(&data, has_video) {
                 PassHealth::Missing => {
                     failure = Some("the shader's render pass is not running".into());
                 }
                 PassHealth::Unknown if passes_tries < PASSES_TRIES => {
                     passes_at = Some(tokio::time::Instant::now() + PASSES_RECHECK);
                 }
-                PassHealth::Running | PassHealth::Unknown => {}
+                PassHealth::Running | PassHealth::Unknown | PassHealth::NoVideo => {}
             }
         }
         let mut resend = false;
@@ -823,6 +832,9 @@ async fn run_blur_observer(
                     let new = Frame::from_osd_dimensions(&data);
                     resend = new != osd && active && !text.trim().is_empty();
                     osd = new;
+                }
+                "video-params" => {
+                    has_video = data.is_object();
                 }
                 "current-vo" => {
                     if let Some(vo) = data.as_str().filter(|v| !v.is_empty() && *v != "gpu-next") {
@@ -1483,19 +1495,25 @@ mod tests {
             "fresh": [{"desc":"debanding"},{"desc":"glass blur horizontal"},{"desc":"glass box"}],
             "redraw": [{"desc":"overlay"}]
         });
-        assert_eq!(shader_pass_health(&run), PassHealth::Running);
+        assert_eq!(shader_pass_health(&run, true), PassHealth::Running);
         let missing = serde_json::json!({
             "fresh": [{"desc":"debanding"}],
             "redraw": [{"desc":"overlay, color decoding"}]
         });
-        assert_eq!(shader_pass_health(&missing), PassHealth::Missing);
+        assert_eq!(shader_pass_health(&missing, true), PassHealth::Missing);
+        // Audio only: the hook never runs, which is not a shader failure.
+        assert_eq!(shader_pass_health(&missing, false), PassHealth::NoVideo);
+        assert_eq!(
+            shader_pass_health(&serde_json::Value::Null, false),
+            PassHealth::NoVideo
+        );
         // No frame rendered yet / property unavailable: no verdict.
         assert_eq!(
-            shader_pass_health(&serde_json::json!({"fresh":[],"redraw":[]})),
+            shader_pass_health(&serde_json::json!({"fresh":[],"redraw":[]}), true),
             PassHealth::Unknown
         );
         assert_eq!(
-            shader_pass_health(&serde_json::Value::Null),
+            shader_pass_health(&serde_json::Value::Null, true),
             PassHealth::Unknown
         );
     }
@@ -1626,7 +1644,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (s, _) = listener.accept().await.unwrap();
                 let mut r = BufReader::new(s);
-                for (i, name) in ["sub-text", "osd-dimensions", "current-vo"]
+                for (i, name) in ["sub-text", "osd-dimensions", "current-vo", "video-params"]
                     .iter()
                     .enumerate()
                 {
@@ -1674,7 +1692,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (s, _) = listener.accept().await.unwrap();
                 let mut r = BufReader::new(s);
-                for _ in 0..4 {
+                for _ in 0..5 {
                     let mut l = String::new();
                     r.read_line(&mut l).await.unwrap();
                 }
@@ -1719,7 +1737,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (s, _) = listener.accept().await.unwrap();
                 let mut r = BufReader::new(s);
-                for _ in 0..4 {
+                for _ in 0..5 {
                     let mut l = String::new();
                     r.read_line(&mut l).await.unwrap();
                 }
@@ -1745,7 +1763,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (s, _) = listener.accept().await.unwrap();
                 let mut r = BufReader::new(s);
-                for _ in 0..4 {
+                for _ in 0..5 {
                     let mut l = String::new();
                     r.read_line(&mut l).await.unwrap();
                 }
@@ -1768,10 +1786,12 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (s, _) = listener.accept().await.unwrap();
                 let mut r = BufReader::new(s);
-                for _ in 0..4 {
+                for _ in 0..5 {
                     let mut l = String::new();
                     r.read_line(&mut l).await.unwrap();
                 }
+                let v = "{\"event\":\"property-change\",\"id\":4,\"name\":\"video-params\",\"data\":{\"w\":1280,\"h\":720}}\n";
+                r.get_mut().write_all(v.as_bytes()).await.unwrap();
                 let t = "{\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"hi\"}\n";
                 r.get_mut().write_all(t.as_bytes()).await.unwrap();
                 // The 12 box parameters, then (after the first check) the query.
@@ -1794,6 +1814,45 @@ mod tests {
             let got = server.await.unwrap();
             assert_fallback_commands(&got);
             let _ = task.await;
+        }
+
+        #[tokio::test]
+        async fn audio_only_media_never_falls_back_on_a_missing_pass() {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("m.sock");
+            let listener = UnixListener::bind(&sock).unwrap();
+            let server = tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut r = BufReader::new(s);
+                for _ in 0..5 {
+                    let mut l = String::new();
+                    r.read_line(&mut l).await.unwrap();
+                }
+                // No video-params ever arrive (audio only); a subtitle shows.
+                let t = "{\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"hi\"}\n";
+                r.get_mut().write_all(t.as_bytes()).await.unwrap();
+                for _ in 0..12 {
+                    let mut l = String::new();
+                    r.read_line(&mut l).await.unwrap();
+                }
+                let mut q = String::new();
+                r.read_line(&mut q).await.unwrap();
+                assert!(q.contains("vo-passes"), "{q}");
+                // The player renders something, but not our pass.
+                let reply = "{\"request_id\":9,\"error\":\"success\",\"data\":{\"fresh\":[{\"desc\":\"other\"}],\"redraw\":[]}}\n";
+                r.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                // No fallback command may follow within the next checks.
+                let mut l = String::new();
+                let next = tokio::time::timeout(Duration::from_secs(2), r.read_line(&mut l)).await;
+                assert!(
+                    next.is_err() || !l.contains("sub-border-style"),
+                    "fell back: {l}"
+                );
+            });
+            let style = crate::config::Preset::Glass.base();
+            let task = tokio::spawn(run_blur_observer(sock, style, "/s.glsl".into()));
+            server.await.unwrap();
+            task.abort();
         }
 
         /// Reads the 4 fallback commands, first sends stray id-0 replies and
@@ -1858,7 +1917,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (s, _) = listener.accept().await.unwrap();
                 let mut r = BufReader::new(s);
-                for _ in 0..4 {
+                for _ in 0..5 {
                     let mut l = String::new();
                     r.read_line(&mut l).await.unwrap();
                 }
