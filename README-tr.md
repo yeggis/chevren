@@ -9,8 +9,15 @@ chevren, YouTube altyazılarını anında çevirir; tam anlamadığın dildeki v
 `PATH` üzerinde [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) ve [`mpv`](https://mpv.io) gerekir.
 
 ```sh
-cargo install --path .
+cargo install --path . --features cuda   # NVIDIA GPU (Whisper için önerilir)
+cargo install --path .                   # yalnız CPU: her yerde çalışır, Whisper yavaştır
 ```
+
+### Sistem gereksinimleri
+
+- `PATH` üzerinde `yt-dlp`, `mpv` (cam altyazı kutusu için `gpu-next` video çıkışıyla) ve Whisper için `ffmpeg`/`ffprobe`.
+- Whisper GPU derlemeleri: `--features cuda` derleme sırasında CUDA araç takımı ve `cmake` ister; `--features vulkan` için `cmake`, Vulkan başlıkları ve `glslc`/`shaderc` gerekir. Varsayılan derleme yalnız CPU kullanır: her yerde çalışır ama varsayılan modelde gerçek zamandan çok yavaştır; CPU'da kalacaksan daha küçük bir model seç (`model = "small"`).
+- Disk ve bellek: varsayılan model diskte ~574 MB. Yazarın makinesinde (RTX 2070, 8 GB) bir çalışma Whisper için yaklaşık 1,1 ile 1,7 GB ek GPU belleği kullandı (masaüstünün kendi 2,5 GB'ıyla birlikte tepe 3,6 GB; mpv'nin cam kutusu da oynarken 4,2 GB), kartın sınırının çok altında.
 
 ## Ayar
 
@@ -103,7 +110,18 @@ window_secs = 30                  # her adımda çözümlenen ses (ilk adım 10 
 lookahead_secs = 120              # izleme noktasının ne kadar ilerisi çözümlenir
 ```
 
-Whisper için `ffmpeg` PATH'te olmalı. Model ilk kullanımda iner (terminalde önce sorar). GPU hızı için `--features cuda` (NVIDIA) ya da `--features vulkan` ile derle; varsayılan derleme CPU kullanır.
+Whisper için `ffmpeg` PATH'te olmalı. Model ilk kullanımda iner (terminalde önce sorar). GPU hızı için `--features cuda` (NVIDIA) ya da `--features vulkan` ile derle; varsayılan derleme CPU kullanır ve yavaştır.
+
+RTX 2070 (8 GB), CUDA derlemesi, varsayılan model `large-v3-turbo-q5_0`, gerçek YouTube videolarında ölçüldü:
+
+| Durum | İlk altyazı | Tüm video |
+|---|---|---|
+| Hiç altyazı yok (3,3 dk konuşma), yalnız Whisper | 6,6 ile 7,2 sn | 15 ile 20 sn'de çözümlenip çevrildi |
+| Yalnız otomatik altyazı (2 dk video), önce o, sonra Whisper değiştirir | 3,9 sn | Whisper 15 sn sonra her yeri değiştirmişti |
+
+İlk altyazı mpv'nin, yt-dlp'nin açılmasını, modelin yüklenmesini ve ilk çeviriyi içerir; tasarımdaki sınır 30 sn olduğundan varsayılan model kalır. 60 sn'lik oynatmada ekrandaki altyazı her 50 ms'de örneklendi: komşu altyazılar arasında boş an yok, video altyazının önüne geçmedi. Vulkan derlemesi ve CPU hızı henüz ölçülmedi.
+
+Whisper sessizlikte ya da müzikte metin uydurabilir ("Thanks for watching", tekrar eden satırlar). chevren bilinen kalıpları, tekrarları ve modelin kendisinin konuşma değil dediği parçaları eler; yine de ara sıra uydurma bir satır geçebilir: Whisper altyazısını kusursuz bir döküm değil, iyi bir yol gösterici say.
 
 ## Kullanım
 
@@ -132,4 +150,4 @@ Modeller chevren'in veri klasöründe `models/` altında durur.
 
 ## Sınırlamalar
 
-Whisper zaman damgaları yaklaşıktır: altyazı konuşmadan biraz önce ya da sonra başlayabilir, pencere kenarında kesilen cümle iki parça çevrilir. İleri sarma henüz Whisper pencerelerinin sırasını değiştirmez; sırayla çözümlenir. Yarıda kalan Whisper çalışması devam ettirilmez (baştan başlar).
+Whisper zaman damgaları yaklaşıktır: altyazı konuşmadan biraz önce ya da sonra başlayabilir. İleri sarma henüz Whisper pencerelerinin sırasını değiştirmez; sırayla çözümlenir. Yarıda kalan Whisper çalışması devam ettirilmez (baştan başlar).

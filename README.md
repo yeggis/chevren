@@ -9,8 +9,15 @@ chevren translates YouTube subtitles on the fly so you can watch videos in a lan
 Requires [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`mpv`](https://mpv.io) on your `PATH`.
 
 ```sh
-cargo install --path .
+cargo install --path . --features cuda   # NVIDIA GPU (recommended for Whisper)
+cargo install --path .                   # CPU only: works everywhere, Whisper is slow
 ```
+
+### System requirements
+
+- `yt-dlp`, `mpv` (with the `gpu-next` video output, for the glass subtitle box) and, for Whisper, `ffmpeg`/`ffprobe` on the `PATH`.
+- Whisper GPU builds: `--features cuda` needs the CUDA toolkit and `cmake` at build time; `--features vulkan` needs `cmake`, the Vulkan headers and `glslc`/`shaderc`. The default build is CPU-only: it works anywhere but is far slower than real time on the default model, so use a smaller one (`model = "small"`) if you stay on the CPU.
+- Disk and memory: the default model is ~574 MB on disk. On the author's machine (RTX 2070, 8 GB) a run used about 1.1 to 1.7 GB of extra GPU memory for Whisper (peak 3.6 GB in use with the desktop's own 2.5 GB, 4.2 GB with mpv's glass box playing), far below the card's limit.
 
 ## Configuration
 
@@ -103,7 +110,18 @@ window_secs = 30                  # audio transcribed per step (the first step i
 lookahead_secs = 120              # how far ahead of the playhead to transcribe
 ```
 
-Whisper needs `ffmpeg` on the PATH. The model downloads on first use (it asks first when run in a terminal). Build with `--features cuda` (NVIDIA) or `--features vulkan` for GPU speed; the default build uses the CPU.
+Whisper needs `ffmpeg` on the PATH. The model downloads on first use (it asks first when run in a terminal). Build with `--features cuda` (NVIDIA) or `--features vulkan` for GPU speed; the default build uses the CPU and is slow.
+
+Measured on RTX 2070 (8 GB), CUDA build, default model `large-v3-turbo-q5_0`, real YouTube videos:
+
+| Case | First subtitle | Whole video |
+|---|---|---|
+| No captions at all (3.3 min talk), Whisper only | 6.6 to 7.2 s | transcribed and translated in 15 to 20 s |
+| Only auto captions (2 min video), auto first, Whisper replaces | 3.9 s | Whisper had replaced everything after 15 s |
+
+The first subtitle includes starting mpv, yt-dlp, loading the model and the first translation; the spec ceiling is 30 s, so the default model stays. Over a 60 s playback the on-screen subtitle was sampled every 50 ms: no blank gap between neighbouring subtitles and no moment where the video was ahead of the subtitles. The Vulkan build and CPU speed are not measured yet.
+
+Whisper can invent text in silence or music ("Thanks for watching", repeated lines). chevren drops known phrases, repeats and segments the model itself marks as non-speech, but an occasional made-up line can still get through: treat Whisper subtitles as a good guide, not a transcript.
 
 ## Usage
 
@@ -132,4 +150,4 @@ Models are stored in chevren's data directory under `models/`.
 
 ## Limitations
 
-Whisper timestamps are approximate: a subtitle may start slightly before or after the speech, and a sentence cut by a window edge is translated in two parts. Seeking ahead does not reorder the Whisper windows yet; they are transcribed in order. An interrupted Whisper run is not resumed (it starts over).
+Whisper timestamps are approximate: a subtitle may start slightly before or after the speech. Seeking ahead does not reorder the Whisper windows yet; they are transcribed in order. An interrupted Whisper run is not resumed (it starts over).
