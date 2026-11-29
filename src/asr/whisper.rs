@@ -22,12 +22,25 @@ impl WhisperTranscriber {
         let path = model_path
             .to_str()
             .ok_or_else(|| AsrError::ModelLoad("model path is not valid UTF-8".into()))?;
+        quiet_native_logs();
         let mut params = WhisperContextParameters::default();
         params.use_gpu(use_gpu);
         let ctx = WhisperContext::new_with_params(path, params)
             .map_err(|e| AsrError::ModelLoad(e.to_string()))?;
         Ok(Self { ctx: Arc::new(ctx) })
     }
+}
+
+/// whisper.cpp and ggml print ~50 model-load lines to stderr. Without a `log`/`tracing`
+/// backend the whisper-rs hooks swallow them; with `CHEVREN_DEBUG` set we leave the
+/// default stderr output alone. Runs once, before the first model load.
+fn quiet_native_logs() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if std::env::var_os("CHEVREN_DEBUG").is_none() {
+            whisper_rs::install_logging_hooks();
+        }
+    });
 }
 
 /// whisper.cpp reports times in 10 ms units; turn them into absolute milliseconds.
