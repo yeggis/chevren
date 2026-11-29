@@ -57,6 +57,7 @@ assets = [
 ]
 
 [package.metadata.generate-rpm]
+version = "2.0.0~dev"
 assets = [
     { source = "target/release/chevren", dest = "/usr/bin/chevren", mode = "755" },
     { source = "packaging/chevren-url.desktop", dest = "/usr/share/applications/chevren-url.desktop", mode = "644" },
@@ -69,4 +70,4 @@ assets = [
 [package.metadata.generate-rpm.requires]
 mpv = "*"
 yt-dlp = "*"
-ffmpeg-free = "*"
+"(ffmpeg-free or ffmpeg)" = "*"

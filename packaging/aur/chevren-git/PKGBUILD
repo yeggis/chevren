@@ -36,6 +36,13 @@ build() {
   cargo build --release --locked --features vulkan
 }
 
+check() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --release --locked --features vulkan --lib
+}
+
 package() {
   cd "$_pkgname"
   install -Dm755 target/release/chevren "$pkgdir/usr/bin/chevren"

@@ -1,0 +1,105 @@
+name: Distros
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  smoke:
+    name: smoke (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: arch, image: "archlinux:latest" }
+          - { name: ubuntu, image: "ubuntu:24.04" }
+          - { name: fedora, image: "fedora:latest" }
+    steps:
+      - name: Bootstrap git
+        run: |
+          case "${{ matrix.name }}" in
+            arch) pacman -Syu --noconfirm --needed git tar ;;
+            ubuntu) apt-get update && apt-get install -y git tar ca-certificates ;;
+            fedora) dnf install -y git tar ;;
+          esac
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: distro-${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: distro-${{ matrix.name }}-
+      - run: packaging/ci/deps.sh ${{ matrix.name }}
+      - name: Build (CPU, no prebuilt bindings)
+        run: . "$HOME/.cargo/env" && cargo build --release --locked
+      - name: Smoke test
+        run: . "$HOME/.cargo/env" && packaging/ci/smoke.sh "$PWD/target/release/chevren"
+
+  deb:
+    name: package (deb, ubuntu)
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - run: apt-get update && apt-get install -y git tar ca-certificates
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-deb
+            target
+          key: pkg-deb-${{ hashFiles('Cargo.lock') }}
+          restore-keys: pkg-deb-
+      - run: packaging/ci/deps.sh ubuntu
+      - run: |
+          . "$HOME/.cargo/env"
+          command -v cargo-deb || cargo install cargo-deb --locked
+          cargo build --release --locked
+          cargo deb --no-build
+          apt-get install -y ./target/debian/*.deb
+          chevren --version
+          apt-get remove -y chevren
+          ! test -e /usr/bin/chevren
+
+  rpm:
+    name: package (rpm, fedora)
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - run: dnf install -y git tar
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-generate-rpm
+            target
+          key: pkg-rpm-${{ hashFiles('Cargo.lock') }}
+          restore-keys: pkg-rpm-
+      - run: packaging/ci/deps.sh fedora
+      - run: |
+          . "$HOME/.cargo/env"
+          command -v cargo-generate-rpm || cargo install cargo-generate-rpm --locked
+          cargo build --release --locked
+          cargo generate-rpm
+          dnf install -y target/generate-rpm/*.rpm
+          chevren --version
+          dnf remove -y chevren
+          ! test -e /usr/bin/chevren
+
+  aur:
+    # Non-blocking: makepkg inside a container is fiddly (vulkan makedepends, non-root user).
+    name: package (arch, makepkg)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    continue-on-error: true
+    steps:
+      - run: pacman -Syu --noconfirm --needed git tar base-devel sudo
+      - uses: actions/checkout@v4
+      - run: packaging/ci/build-aur.sh
