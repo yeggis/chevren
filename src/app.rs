@@ -1,7 +1,9 @@
 //! End-to-end `run`: metadata, caption selection, progressive translation and playback.
 
+use std::future::Future;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -125,22 +127,30 @@ fn socket_path() -> PathBuf {
 }
 
 /// Plays a finished subtitle file and waits for the player to exit.
-async fn play_static(
-    deps: &Deps,
-    media: &str,
-    srt: &Path,
-    style: &SubtitleStyle,
-) -> Result<(), AppError> {
-    let socket = socket_path();
-    let mut player = (deps.player)(media, &socket, style).await?;
+async fn play_static(launch: PlayerLaunch, socket: &Path, srt: &Path) -> Result<(), AppError> {
+    let mut player = launch.await?;
     let res = player.add_sub(srt).await;
     match res {
         Ok(()) => player.wait().await,
         Err(PlayerError::Closed) => {}
         Err(e) => return Err(e.into()),
     }
-    let _ = std::fs::remove_file(&socket);
+    let _ = std::fs::remove_file(socket);
     Ok(())
+}
+
+/// A player launched in the background while metadata is still loading.
+type PlayerLaunch = Pin<Box<dyn Future<Output = Result<Box<dyn SubPlayer>, AppError>> + Send>>;
+
+fn spawn_player(deps: &Deps, media: &str, socket: &Path, style: &SubtitleStyle) -> PlayerLaunch {
+    let fut = (deps.player)(media, socket, style);
+    let handle = tokio::spawn(fut);
+    Box::pin(async move {
+        match handle.await {
+            Ok(r) => r.map_err(AppError::from),
+            Err(e) => Err(AppError::Io(std::io::Error::other(e.to_string()))),
+        }
+    })
 }
 
 fn parse_track(text: &str, origin: Origin, clean: bool) -> Result<Vec<Cue>, AppError> {
@@ -152,11 +162,26 @@ fn parse_track(text: &str, origin: Origin, clean: bool) -> Result<Vec<Cue>, AppE
     Ok(cues)
 }
 
+/// With `CHEVREN_DEBUG=1`, prints the elapsed time at a startup stage.
+fn stage(started: Instant, name: &str) {
+    if std::env::var_os("CHEVREN_DEBUG").is_some() {
+        eprintln!(
+            "[chevren debug] t={}ms {name}",
+            started.elapsed().as_millis()
+        );
+    }
+}
+
 pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport, AppError> {
     let started = Instant::now();
     let cfg =
         Config::load_or_init(&deps.config_path)?.with_langs(opts.from.clone(), opts.to.clone());
+    // mpv takes seconds to start and load the stream, so it starts now and
+    // overlaps with the yt-dlp lookup and the first translation request.
+    let socket = socket_path();
+    let launch = (!opts.no_play).then(|| spawn_player(deps, input, &socket, &cfg.subtitle));
     let info = (deps.info)(input).await?;
+    stage(started, "info");
     let lang = cfg.target_lang.clone();
     let srt = deps.cache.srt_path(&info.id, &lang);
     let mut report = RunReport {
@@ -169,8 +194,8 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
 
     if deps.cache.is_complete(&info.id, &lang) {
         report.from_cache = true;
-        if !opts.no_play {
-            play_static(deps, input, &srt, &cfg.subtitle).await?;
+        if let Some(l) = launch {
+            play_static(l, &socket, &srt).await?;
         }
         return Ok(report);
     }
@@ -186,8 +211,8 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
             let cues = parse_track(&(deps.fetch)(&url).await?, Origin::Channel, false)?;
             write_srt_atomic(&srt, &cues)?;
             deps.cache.mark_complete(&info.id, &lang)?;
-            if !opts.no_play {
-                play_static(deps, input, &srt, &cfg.subtitle).await?;
+            if let Some(l) = launch {
+                play_static(l, &socket, &srt).await?;
             }
             return Ok(report);
         }
@@ -211,15 +236,15 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         origin,
         matches!(origin, Origin::Auto),
     )?;
+    stage(started, "vtt");
 
-    let socket = socket_path();
     let player: Arc<tokio::sync::Mutex<Option<Box<dyn SubPlayer>>>> =
-        Arc::new(tokio::sync::Mutex::new(if opts.no_play {
-            None
-        } else {
-            Some((deps.player)(input, &socket, &cfg.subtitle).await?)
+        Arc::new(tokio::sync::Mutex::new(match launch {
+            Some(l) => Some(l.await?),
+            None => None,
         }));
 
+    stage(started, "player ready");
     let first_sub: Arc<Mutex<Option<Duration>>> = Arc::new(Mutex::new(None));
     let failure: Arc<Mutex<Option<AppError>>> = Arc::new(Mutex::new(None));
     let out = translate_cues(&source, chain, &cfg, |cues| {
@@ -227,6 +252,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
             *failure.lock().unwrap() = Some(e.into());
             return futures::future::Either::Left(std::future::ready(ControlFlow::Break(())));
         }
+        stage(started, "batch translated");
         let (player, first_sub, failure, srt) = (
             player.clone(),
             first_sub.clone(),
@@ -425,6 +451,26 @@ mod tests {
     fn read(f: &Fx) -> Vec<Cue> {
         let p = f.deps.cache.srt_path("vid1", "tr");
         parse_srt(&std::fs::read_to_string(p).unwrap(), Origin::Channel).unwrap()
+    }
+
+    #[tokio::test]
+    async fn player_launch_starts_before_video_info_is_fetched() {
+        // mpv's start-up and stream load must overlap with yt-dlp (first-subtitle latency).
+        let order: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut f = fx(info(&["en"]), 3, true, false);
+        let (o1, o2) = (order.clone(), order.clone());
+        let video = info(&["en"]);
+        f.deps.info = Box::new(move |_| {
+            o1.lock().unwrap().push("info");
+            let v = video.clone();
+            Box::pin(async move { Ok(v) })
+        });
+        f.deps.player = Box::new(move |_, _, _| {
+            o2.lock().unwrap().push("player");
+            Box::pin(async { Err(PlayerError::MpvMissing) })
+        });
+        let _ = run("u", RunOptions::default(), &f.deps).await;
+        assert_eq!(order.lock().unwrap().first(), Some(&"player"));
     }
 
     #[tokio::test]

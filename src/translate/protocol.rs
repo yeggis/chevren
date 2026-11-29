@@ -164,15 +164,37 @@ pub fn parse_reply(
         if g.ids.len() > max {
             return Err(bad(format!("group of {} lines exceeds {max}", g.ids.len())));
         }
-        if g.text.trim().is_empty() {
-            return Err(bad("empty group text"));
-        }
         next = first + g.ids.len() as u64;
         groups.push(ReplyGroup {
             first: (first - 1) as usize,
             last: (next - 2) as usize,
             text: g.text,
         });
+    }
+    // A group the model left empty (a filler or repeated fragment) is absorbed
+    // by its neighbour: the lines stay covered and their time is kept.
+    let mut merged: Vec<ReplyGroup> = Vec::with_capacity(groups.len());
+    let mut pending_first: Option<usize> = None;
+    for g in groups {
+        if g.text.trim().is_empty() {
+            match merged.last_mut() {
+                Some(prev) => prev.last = g.last,
+                None => pending_first = pending_first.or(Some(g.first)),
+            }
+            continue;
+        }
+        let mut g = g;
+        if let Some(f) = pending_first.take() {
+            g.first = f;
+        }
+        merged.push(g);
+    }
+    if merged.is_empty() {
+        return Err(bad("empty group text"));
+    }
+    let groups = merged;
+    if groups.iter().any(|g| g.last - g.first + 1 > max) {
+        return Err(bad(format!("group exceeds {max} lines")));
     }
     if next != expected as u64 + 1 {
         return Err(bad(format!(
@@ -309,6 +331,25 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn parse_reply_merges_empty_group_into_next() {
+        // Real reply that cost ~3.7 s of retries and splits on the first batch.
+        let raw = r#"{"groups":[{"ids":[1],"text":""},{"ids":[2,3],"text":"Günümüz dijital dünyasında teknoloji hayatımızın her yönünü etkiliyor."},{"ids":[4],"text":"Bağlantı."}],"open_tail":false}"#;
+        let r = parse_reply(raw, 4, 4).unwrap();
+        assert_eq!(r.groups.len(), 2);
+        assert_eq!((r.groups[0].first, r.groups[0].last), (0, 2));
+        assert!(r.groups[0].text.starts_with("Günümüz"));
+        assert_eq!((r.groups[1].first, r.groups[1].last), (3, 3));
+    }
+
+    #[test]
+    fn parse_reply_merges_trailing_empty_group_into_previous() {
+        let raw = r#"{"groups":[{"ids":[1,2],"text":"a"},{"ids":[3],"text":" "}]}"#;
+        let r = parse_reply(raw, 3, 4).unwrap();
+        assert_eq!(r.groups.len(), 1);
+        assert_eq!((r.groups[0].first, r.groups[0].last), (0, 2));
     }
 
     #[test]
