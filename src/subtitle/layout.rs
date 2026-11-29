@@ -433,7 +433,6 @@ pub fn layout_group(text: &str, src: &[Cue], lang: &str, rules: &LayoutRules) ->
 /// Enforces min/max duration and closes short gaps, in place. Cues must be
 /// ordered and non-overlapping.
 pub fn finalize_timing(cues: &mut [Cue], rules: &LayoutRules) {
-    const CHAIN_GAP: u64 = 80;
     let n = cues.len();
     for i in 0..n {
         let next_start = cues.get(i + 1).map(|c| c.start_ms);
@@ -448,7 +447,9 @@ pub fn finalize_timing(cues: &mut [Cue], rules: &LayoutRules) {
         let next_start = cues[i + 1].start_ms;
         let c = &mut cues[i];
         if c.end_ms <= next_start && next_start - c.end_ms < rules.chain_gap_ms {
-            let new_end = next_start.saturating_sub(CHAIN_GAP);
+            // Gap 0 (not Netflix's 2 frames): with a background box any gap
+            // makes the box vanish and reappear.
+            let new_end = next_start;
             let old_dur = c.end_ms - c.start_ms;
             let new_dur = new_end.saturating_sub(c.start_ms);
             let floor = old_dur.min(rules.min_duration_ms);
@@ -667,15 +668,15 @@ mod tests {
     }
 
     #[test]
-    fn finalize_chains_small_gaps_to_80ms() {
+    fn finalize_chains_small_gaps_to_zero() {
         let mut v = vec![
             cue(0, 2000, "a"),
             cue(2300, 4000, "b"),
             cue(4000, 6000, "c"),
         ];
         finalize_timing(&mut v, &rules());
-        assert_eq!(v[0].end_ms, 2220);
-        assert_eq!(v[1].end_ms, 3920);
+        assert_eq!(v[0].end_ms, 2300);
+        assert_eq!(v[1].end_ms, 4000);
         // Gaps of 500 ms or more stay open.
         let mut v = vec![cue(0, 2000, "a"), cue(2500, 4000, "b")];
         finalize_timing(&mut v, &rules());

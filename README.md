@@ -75,7 +75,7 @@ max_chars_per_line = 42
 max_cps = 17
 min_duration_ms = 1000
 max_duration_ms = 7000
-chain_gap_ms = 500      # gaps shorter than this are closed to ~80 ms
+chain_gap_ms = 500      # gaps shorter than this are closed (cues made contiguous)
 ```
 
 ## Usage

@@ -46,7 +46,7 @@ pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 # max_cps = 17            # okuma hızı sınırı (aşılırsa yalnız CHEVREN_DEBUG uyarır)
 # min_duration_ms = 1000
 # max_duration_ms = 7000
-# chain_gap_ms = 500      # bundan kısa boşluklar ~80 ms'ye kapatılır
+# chain_gap_ms = 500      # bundan kısa boşluklar kapatılır (altyazılar bitişik olur)
 
 # Çeviri motorları, sırayla denenir. En az bir motor gerekir.
 # Anahtarlarınızı buraya yazın; asla paylaşmayın.

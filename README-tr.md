@@ -75,7 +75,7 @@ max_chars_per_line = 42
 max_cps = 17
 min_duration_ms = 1000
 max_duration_ms = 7000
-chain_gap_ms = 500      # bundan kısa boşluklar ~80 ms'ye kapatılır
+chain_gap_ms = 500      # bundan kısa boşluklar kapatılır (altyazılar bitişik olur)
 ```
 
 ## Kullanım

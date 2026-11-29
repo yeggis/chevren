@@ -14,7 +14,7 @@
 | Satır uzunluğu | 42 karakter | Netflix TR I.8 (ekrana 42 karakter sığacak font) |
 | Okuma hızı | en çok 17 karakter/sn (yetişkin) | Netflix TR I.17 |
 | Süre | en az 1000 ms, en çok 7000 ms | Netflix General (5/6 sn–7 sn); TR I.22 "1 sn'ye uzatma teşvik edilir" |
-| Boşluk | ardışık altyazı arası < 500 ms ise 2 kareye (~80 ms) kapat | Netflix Timing (chaining) |
+| Boşluk | ardışık altyazı arası < 500 ms ise boşluğu 0'a kapat (bitişik); Netflix'in 2 kare kuralından sapma: arka plan kutusu görünümünde boşluk kutuyu yanıp söndürür | Netflix Timing (chaining, gap 0) |
 | Bölme | uzun cümle ardışık altyazılara bölünür, **üç nokta/tire yok** | Netflix TR I.5 |
 | Satır kırma | noktalamadan sonra; bağlaçtan (ve, ama, fakat, çünkü, ya da, veya, ki…) önce; edat/son çekim edatından (için, gibi, kadar, diye, dek) sonra; isim–sıfat, ad–soyad, fiil–yardımcı fiil ayrılmaz; satırda tek kısa kelime kalmaz; piramit/dikdörtgen şekil tercih | Netflix General + TR I.12 |
 
@@ -30,7 +30,7 @@ Kırma sözcük listeleri dile göre ayrı tutulur (`tr`, `en`); bilinmeyen dild
   2. Değilse metni dil kurallarıyla en iyi kırma noktalarından **olayları** (event) böl: her olay ≤ 2 satıra sığmalı; parça sayısı en az olacak, parçalar dengeli olacak.
   3. Zaman: olay sınırları önce kaynak cue sınırlarına (konuşmanın gerçek zamanı) oturtulur — karakter oranına göre hesaplanan ideal noktaya en yakın kaynak sınırı seçilir; uygun sınır yoksa oransal zaman. Grup aralığının dışına çıkılmaz.
   4. Her olayın içinde satır kırma: dengeli iki satır, kırma kuralları; satır ≤ max_chars_per_line.
-- `pub fn finalize_timing(cues: &mut [Cue], rules)`: min süre (sonraki cue'ya kadar boşluk varsa uzat, çakışma yok), max süre, boşluk zincirleme (< chain_gap_ms → bitişi sonraki başlangıç − 80 ms).
+- `pub fn finalize_timing(cues: &mut [Cue], rules)`: min süre (sonraki cue'ya kadar boşluk varsa uzat, çakışma yok), max süre, boşluk zincirleme (< chain_gap_ms → bitişi = sonraki başlangıç, boşluk 0).
 - Pipeline: her grup cue'su `layout_group`'tan geçer; `on_batch` ve SRT yerleşmiş cue'ları alır. **Satır kayması kuralı** korunur: olaylar grubun kaynak aralığının içinde, sıralı, örtüşmesiz.
 - Prompt: girdi satırlarına `ms` (süre) eklenir; "altyazı dilinde kısa ve öz çevir; okuma hızı ~17 karakter/sn'yi aşmasın; anlam kaybı yok" kuralı. Satırlar için `\n` istenmez (kırmayı motor yapar).
 - Okuma hızı aşılırsa (çeviri çok uzun) olay yine yerleştirilir; `CHEVREN_DEBUG` ile uyarı yazılır (sessiz kısaltma yok).
