@@ -13,6 +13,8 @@ makedepends=('git' 'cargo' 'cmake' 'clang' 'vulkan-headers' 'shaderc')
 optdepends=('wl-clipboard: clipboard watcher (chevren watch)'
             'libnotify: notifications for the clipboard watcher'
             'cuda: build with --features cuda instead of vulkan for NVIDIA GPUs')
+# makepkg's default LTO flags break linking the C deps (quickjs, ggml) built by cargo build scripts.
+options=('!lto')
 provides=('chevren')
 conflicts=('chevren')
 source=("git+$url.git#branch=rewrite")

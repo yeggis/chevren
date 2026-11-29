@@ -30,7 +30,6 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
           key: distro-${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: distro-${{ matrix.name }}-
       - run: packaging/ci/deps.sh ${{ matrix.name }}
@@ -52,7 +51,6 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/.cargo/bin/cargo-deb
-            target
           key: pkg-deb-${{ hashFiles('Cargo.lock') }}
           restore-keys: pkg-deb-
       - run: packaging/ci/deps.sh ubuntu
@@ -79,7 +77,6 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/.cargo/bin/cargo-generate-rpm
-            target
           key: pkg-rpm-${{ hashFiles('Cargo.lock') }}
           restore-keys: pkg-rpm-
       - run: packaging/ci/deps.sh fedora
