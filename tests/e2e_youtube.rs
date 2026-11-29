@@ -79,12 +79,23 @@ async fn real_captioned_video_translates_aligned() {
     println!("target: {}", report.lang);
     println!("cues: source={} output={}", expected.len(), got.len());
     println!("untranslated: {}", report.untranslated);
-    for (s, t) in expected.iter().zip(&got).take(3) {
+    let mut next = 0usize;
+    for g in got.iter().take(4) {
+        let Some(j) = (next..expected.len()).find(|&j| expected[j].end_ms == g.end_ms) else {
+            break;
+        };
+        let src: Vec<String> = expected[next..=j]
+            .iter()
+            .map(|c| c.text.replace('\n', " "))
+            .collect();
         println!(
-            "  {} -> {}",
-            s.text.replace('\n', " / "),
-            t.text.replace('\n', " / ")
+            "  [{}..{}] {} -> {}",
+            next,
+            j,
+            src.join(" | "),
+            g.text.replace('\n', " / ")
         );
+        next = j + 1;
     }
 
     // Sentence grouping: each output cue covers a contiguous range of source

@@ -31,3 +31,4 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
 ## Kurallar
 - `git push` yok; push kararı kullanıcıdadır.
 - Aynı hata ikinci kez olursa buraya tek satırlık kural ekle.
+- Hata ayıklama: `CHEVREN_DEBUG=1` her motor çağrısı için stderr'e model, satır sayısı, süre ve sonuç basar (protokol hatasında yanıtın ilk 700 karakteri dahil; anahtar/istek başlığı asla). Yalnız teşhis için.

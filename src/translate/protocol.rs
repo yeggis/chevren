@@ -57,7 +57,7 @@ pub fn build_prompt(req: &BatchRequest) -> String {
          \n\
          The lines are consecutive fragments of continuous speech, not necessarily whole sentences.\n\
          Rules:\n\
-         - Group consecutive lines so that every group is one complete sentence (or one complete thought). A group has at most {max} lines.\n\
+         - Group consecutive lines so that every group is one complete sentence (or one complete thought). A group has at most {max} lines: if a sentence runs longer, cut it at a natural clause break instead.\n\
          - Every id must appear in exactly one group; groups are in order, ids inside a group are consecutive and ascending. Do not skip, repeat or reorder ids.\n\
          - For each group write ONE natural, spoken {dst} translation of the whole sentence, as a native speaker would say it.\n\
          - If the last group's sentence clearly continues beyond the final line, still group what you have and set \"open_tail\" to true; otherwise false.\n\
@@ -112,13 +112,16 @@ pub struct Reply {
     pub open_tail: bool,
 }
 
+/// Extra lines a group may exceed `max_group_lines` by before it is rejected.
+const GROUP_SLACK: usize = 2;
+
 fn bad(msg: impl Into<String>) -> ProtocolError {
     ProtocolError::BadGroups(msg.into())
 }
 
 /// Parses and validates a grouped reply for a request of `expected` lines:
 /// groups must be ordered, contiguous, cover `1..=expected` exactly once and
-/// span at most `max_group_lines` lines each.
+/// span at most `max_group_lines` (+ a small slack) lines each.
 pub fn parse_reply(
     raw: &str,
     expected: usize,
@@ -127,13 +130,15 @@ pub fn parse_reply(
     let start = raw
         .find('{')
         .ok_or_else(|| ProtocolError::InvalidJson("no JSON object found".into()))?;
-    let end = raw
-        .rfind('}')
-        .filter(|e| *e > start)
-        .ok_or_else(|| ProtocolError::InvalidJson("no JSON object found".into()))?;
-    let reply: RawReply = serde_json::from_str(&raw[start..=end])
+    // Take the first JSON object; ignore anything the model appends after it.
+    let reply: RawReply = serde_json::Deserializer::from_str(&raw[start..])
+        .into_iter::<RawReply>()
+        .next()
+        .ok_or_else(|| ProtocolError::InvalidJson("no JSON object found".into()))?
         .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
-    let max = max_group_lines.max(1);
+    // The prompt asks for `max_group_lines`; models overshoot by a line or two
+    // on run-on speech, which is still a valid partition, so allow a margin.
+    let max = max_group_lines.max(1) + GROUP_SLACK;
     let mut next = 1u64;
     let mut groups = Vec::with_capacity(reply.groups.len());
     for g in reply.groups {
@@ -289,12 +294,20 @@ mod tests {
 
     #[test]
     fn parse_reply_enforces_max_group_lines() {
-        let raw = r#"{"groups":[{"ids":[1,2,3],"text":"a"}]}"#;
-        assert!(parse_reply(raw, 3, 3).is_ok());
+        let raw = r#"{"groups":[{"ids":[1,2,3,4,5],"text":"a"}]}"#;
+        assert!(parse_reply(raw, 5, 5).is_ok());
+        // Small overshoot is tolerated (slack), a large one is not.
+        assert!(parse_reply(raw, 5, 3).is_ok());
         assert!(matches!(
-            parse_reply(raw, 3, 2),
+            parse_reply(raw, 5, 2),
             Err(ProtocolError::BadGroups(_))
         ));
+    }
+
+    #[test]
+    fn parse_reply_ignores_trailing_text_after_object() {
+        let raw = r#"{"groups":[{"ids":[1],"text":"a"}]} {"groups":[]} thanks"#;
+        assert_eq!(parse_reply(raw, 1, 4).unwrap().groups.len(), 1);
     }
 
     #[test]

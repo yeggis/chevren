@@ -178,15 +178,27 @@ impl EngineChain {
                 continue;
             }
             for try_no in 0..=PROTOCOL_RETRIES {
-                match slot.engine.complete(&slot.model, &slot.key, &prompt).await {
-                    Err(EngineError::RateLimited | EngineError::Auth) => {
-                        self.mark_dead(i);
+                let t0 = std::time::Instant::now();
+                let res = slot.engine.complete(&slot.model, &slot.key, &prompt).await;
+                match res {
+                    Err(e) => {
+                        debug_log(&slot.model, expected, t0, &format!("engine error: {e}"));
+                        if matches!(e, EngineError::RateLimited | EngineError::Auth) {
+                            self.mark_dead(i);
+                        }
                         break;
                     }
-                    Err(_) => break,
                     Ok(raw) => match parse_reply(&raw, expected, req.max_group_lines) {
-                        Ok(reply) => return Outcome::Done(reply),
-                        Err(_) => {
+                        Ok(reply) => {
+                            debug_log(&slot.model, expected, t0, "ok");
+                            return Outcome::Done(reply);
+                        }
+                        Err(e) => {
+                            debug_log(&slot.model, expected, t0, &format!("protocol error: {e}"));
+                            if std::env::var_os("CHEVREN_DEBUG").is_some() {
+                                let head: String = raw.chars().take(700).collect();
+                                eprintln!("[chevren debug]   raw reply: {head}");
+                            }
                             if try_no == PROTOCOL_RETRIES {
                                 protocol_failed = true;
                             }
@@ -199,6 +211,17 @@ impl EngineChain {
             }
         }
         Outcome::Exhausted
+    }
+}
+
+/// With `CHEVREN_DEBUG=1`, prints one line per engine call to stderr
+/// (model, lines, elapsed, outcome). Never prints keys or request data.
+fn debug_log(model: &str, lines: usize, t0: std::time::Instant, outcome: &str) {
+    if std::env::var_os("CHEVREN_DEBUG").is_some() {
+        eprintln!(
+            "[chevren debug] {model} lines={lines} {}ms {outcome}",
+            t0.elapsed().as_millis()
+        );
     }
 }
 
