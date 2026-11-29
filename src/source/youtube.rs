@@ -140,7 +140,86 @@ pub(crate) fn info_args(url: &str) -> Vec<String> {
         .collect()
 }
 
+/// Caption tracks as `(url, lang, auto_generated)`, the shape rustypipe reports.
+pub(crate) type RawSub = (String, String, bool);
+
+/// Maps rustypipe player data into the yt-dlp shaped [`VideoInfo`]: manual
+/// tracks go under `subtitles`; auto tracks (original language only) go under
+/// `<lang>-orig` so `select_track` treats them like yt-dlp's.
+pub(crate) fn info_from_parts(id: &str, title: &str, duration: u32, subs: &[RawSub]) -> VideoInfo {
+    let mut info = VideoInfo {
+        id: id.to_string(),
+        title: title.to_string(),
+        duration: (duration > 0).then_some(f64::from(duration)),
+        subtitles: BTreeMap::new(),
+        automatic_captions: BTreeMap::new(),
+    };
+    for (url, lang, auto) in subs {
+        let sep = if url.contains('?') { '&' } else { '?' };
+        let track = Track {
+            ext: "vtt".into(),
+            url: format!("{url}{sep}fmt=vtt"),
+        };
+        if *auto {
+            info.automatic_captions
+                .entry(format!("{lang}-orig"))
+                .or_default()
+                .push(track);
+        } else {
+            info.subtitles.entry(lang.clone()).or_default().push(track);
+        }
+    }
+    info
+}
+
+fn debug_on() -> bool {
+    std::env::var_os("CHEVREN_DEBUG").is_some()
+}
+
+/// Where rustypipe keeps its cache file (never the working directory).
+fn rustypipe_dir() -> std::path::PathBuf {
+    crate::cache::Cache::default_root().join(crate::cache::RUSTYPIPE_DIR)
+}
+
+async fn rustypipe_info(video_id: &str) -> Result<VideoInfo, String> {
+    let rp = rustypipe::client::RustyPipe::builder()
+        .storage_dir(rustypipe_dir())
+        .build()
+        .map_err(|e| e.to_string())?;
+    let p = tokio::time::timeout(Duration::from_secs(15), rp.query().player(video_id))
+        .await
+        .map_err(|_| "timeout".to_string())?
+        .map_err(|e| e.to_string())?;
+    let subs: Vec<RawSub> = p
+        .subtitles
+        .iter()
+        .map(|s| (s.url.clone(), s.lang.clone(), s.auto_generated))
+        .collect();
+    Ok(info_from_parts(
+        &p.details.id,
+        p.details.name.as_deref().unwrap_or(""),
+        p.details.duration,
+        &subs,
+    ))
+}
+
+/// Video info: rustypipe first (about 0.2 s), `yt-dlp -J` (about 3 s) when
+/// that fails or the link carries no recognisable video id.
 pub async fn fetch_info(url: &str) -> Result<VideoInfo, SourceError> {
+    if let Some(id) = video_id_from_url(url) {
+        match rustypipe_info(&id).await {
+            Ok(info) => return Ok(info),
+            Err(e) => {
+                if debug_on() {
+                    eprintln!("[chevren] rustypipe failed, falling back to yt-dlp: {e}");
+                }
+            }
+        }
+    }
+    fetch_info_ytdlp(url).await
+}
+
+pub async fn fetch_info_ytdlp(url: &str) -> Result<VideoInfo, SourceError> {
     let out = tokio::process::Command::new("yt-dlp")
         .args(info_args(url))
         .stdin(std::process::Stdio::null())
@@ -299,5 +378,69 @@ mod tests {
         i.subtitles.clear();
         i.automatic_captions.clear();
         assert_eq!(select_track(&i, "en", "tr"), None);
+    }
+
+    #[test]
+    fn rustypipe_tracks_map_to_ytdlp_shape() {
+        let subs: Vec<RawSub> = vec![
+            ("https://y.test/t?lang=en".into(), "en".into(), false),
+            (
+                "https://y.test/t?lang=en&kind=asr".into(),
+                "en".into(),
+                true,
+            ),
+            ("https://y.test/plain".into(), "de".into(), false),
+        ];
+        let i = info_from_parts("abcdefghijk", "T", 90, &subs);
+        assert_eq!(i.duration, Some(90.0));
+        assert_eq!(i.subtitles["en"][0].url, "https://y.test/t?lang=en&fmt=vtt");
+        assert_eq!(i.subtitles["de"][0].url, "https://y.test/plain?fmt=vtt");
+        assert_eq!(i.automatic_captions["en-orig"][0].ext, "vtt");
+        match select_track(&i, "en", "tr") {
+            Some(TrackChoice::Translate { origin, .. }) => assert_eq!(origin, Origin::Channel),
+            other => panic!("unexpected: {other:?}"),
+        }
+        let only_auto = info_from_parts("abcdefghijk", "T", 0, &subs[1..2]);
+        assert_eq!(only_auto.duration, None);
+        match select_track(&only_auto, "en", "tr") {
+            Some(TrackChoice::Translate { lang, origin, .. }) => {
+                assert_eq!(lang, "en-orig");
+                assert_eq!(origin, Origin::Auto);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    /// Real network: rustypipe's `&fmt=vtt` output parses and cleans.
+    /// `cargo test -- --ignored rustypipe_vtt_parses`
+    #[tokio::test]
+    #[ignore]
+    async fn rustypipe_vtt_parses() {
+        use crate::subtitle::vtt::{clean_auto, parse_vtt};
+        let dir = tempfile::tempdir().unwrap();
+        let rp = rustypipe::client::RustyPipe::builder()
+            .storage_dir(dir.path())
+            .build()
+            .unwrap();
+        // RHUbOjmO7nw: auto captions; dQw4w9WgXcQ: manual captions.
+        for (id, auto) in [("RHUbOjmO7nw", true), ("dQw4w9WgXcQ", false)] {
+            let p = rp.query().player(id).await.unwrap();
+            let s = p
+                .subtitles
+                .iter()
+                .find(|s| s.auto_generated == auto)
+                .unwrap_or_else(|| panic!("{id}: no track with auto={auto}"));
+            let body = fetch_text(&format!("{}&fmt=vtt", s.url)).await.unwrap();
+            assert!(body.starts_with("WEBVTT"), "{id}");
+            let origin = if auto { Origin::Auto } else { Origin::Channel };
+            let mut cues = parse_vtt(&body, origin).unwrap();
+            assert!(!cues.is_empty(), "{id}");
+            if auto {
+                cues = clean_auto(cues);
+            }
+            assert!(cues.len() > 5, "{id}");
+            assert!(cues.iter().all(|c| !c.text.trim().is_empty()), "{id}");
+            eprintln!("{id}: {} cues, first: {:?}", cues.len(), cues[0].text);
+        }
     }
 }

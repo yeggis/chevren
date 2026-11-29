@@ -13,6 +13,10 @@ use crate::messages;
 /// Current `.cues.json` format version.
 pub const CUES_VERSION: u32 = 1;
 
+/// Subfolder of the cache root where rustypipe keeps its own cache file;
+/// it is not a video and the listing, `list` and `clear` leave it alone.
+pub const RUSTYPIPE_DIR: &str = "rustypipe";
+
 /// Merge state of one video/language: the laid-out cues plus Whisper progress.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CuesFile {
@@ -305,7 +309,7 @@ impl Cache {
         let mut out = Vec::new();
         for entry in rd {
             let entry = entry?;
-            if !entry.file_type()?.is_dir() {
+            if !entry.file_type()?.is_dir() || entry.file_name() == RUSTYPIPE_DIR {
                 continue;
             }
             let id = entry.file_name().to_string_lossy().into_owned();
@@ -584,7 +588,7 @@ impl Cache {
         let mut out = Vec::new();
         for entry in rd {
             let entry = entry?;
-            if !entry.file_type()?.is_dir() {
+            if !entry.file_type()?.is_dir() || entry.file_name() == RUSTYPIPE_DIR {
                 continue;
             }
             let video_id = entry.file_name().to_string_lossy().into_owned();
@@ -615,7 +619,7 @@ impl Cache {
         let mut n = 0;
         for entry in rd {
             let entry = entry?;
-            if entry.file_type()?.is_dir() {
+            if entry.file_type()?.is_dir() && entry.file_name() != RUSTYPIPE_DIR {
                 fs::remove_dir_all(entry.path())?;
                 n += 1;
             }
@@ -769,6 +773,22 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::InvalidData);
         assert!(e.to_string().contains("sürüm"), "{e}");
         assert!(e.to_string().contains("99"), "{e}");
+    }
+
+    #[test]
+    fn rustypipe_folder_is_not_a_video() {
+        let (d, c) = cache();
+        fs::create_dir_all(d.path().join(RUSTYPIPE_DIR)).unwrap();
+        fs::write(
+            d.path().join(RUSTYPIPE_DIR).join("rustypipe_cache.json"),
+            "{}",
+        )
+        .unwrap();
+        put(&c, "vid", "tr", "x", true);
+        assert_eq!(c.list().unwrap().len(), 1);
+        assert_eq!(c.listing().unwrap().len(), 1);
+        assert_eq!(c.clear().unwrap(), 1);
+        assert!(d.path().join(RUSTYPIPE_DIR).is_dir());
     }
 
     fn put(c: &Cache, id: &str, lang: &str, text: &str, done: bool) {
