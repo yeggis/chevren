@@ -96,9 +96,20 @@ pub fn select_track(info: &VideoInfo, source_lang: &str, target_lang: &str) -> O
     })
 }
 
+/// `yt-dlp` arguments for the metadata lookup. The `--` keeps a URL that
+/// starts with `-` from being read as an option (`--exec` ...).
+pub(crate) fn info_args(url: &str) -> Vec<String> {
+    ["-J", "--skip-download", "--no-warnings", "--", url]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
 pub async fn fetch_info(url: &str) -> Result<VideoInfo, SourceError> {
     let out = tokio::process::Command::new("yt-dlp")
-        .args(["-J", "--skip-download", "--no-warnings", url])
+        .args(info_args(url))
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|e| {
@@ -149,6 +160,13 @@ mod tests {
             ext: "vtt".into(),
             url: url.into(),
         }]
+    }
+
+    #[test]
+    fn info_args_put_the_url_after_double_dash() {
+        let a = info_args("--exec=touch /tmp/x");
+        assert_eq!(a[a.len() - 2], "--");
+        assert_eq!(a.last().unwrap(), "--exec=touch /tmp/x");
     }
 
     #[test]

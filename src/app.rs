@@ -316,6 +316,13 @@ fn spawn_load(
     (guard, load)
 }
 
+/// Milliseconds from yt-dlp/ffprobe seconds; `None` for missing, negative,
+/// NaN or infinite values.
+fn duration_ms(secs: Option<f64>) -> Option<u64> {
+    secs.filter(|d| d.is_finite() && *d >= 0.0)
+        .map(|d| (d * 1000.0) as u64)
+}
+
 pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport, AppError> {
     let started = Instant::now();
     let cfg =
@@ -454,14 +461,14 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
             Some(p) => AudioInput::File(p),
             None => AudioInput::Url(input.to_string()),
         };
-        let window_ms = cfg.whisper.window_secs.max(1) * 1000;
+        let window_ms = cfg.whisper.window_secs.max(1).saturating_mul(1000);
         let windower = Windower::new(
             audio,
             (deps.spawner)(),
             window_ms,
             DEFAULT_CONTEXT_MS,
             0,
-            info.duration.map(|d| (d * 1000.0) as u64),
+            duration_ms(info.duration),
         )
         .with_first_window(FIRST_WINDOW_MS.min(window_ms));
         let (tx, rx) = tokio::sync::mpsc::channel(4);
@@ -473,7 +480,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
             lost.clone(),
             cancel.clone(),
             AsrParams {
-                lookahead_ms: cfg.whisper.lookahead_secs * 1000,
+                lookahead_ms: cfg.whisper.lookahead_secs.saturating_mul(1000),
                 lang: cfg.source_lang.clone(),
             },
             tx,
@@ -539,6 +546,15 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duration_ms_ignores_non_finite_and_negative() {
+        assert_eq!(duration_ms(Some(1.5)), Some(1500));
+        assert_eq!(duration_ms(Some(f64::INFINITY)), None);
+        assert_eq!(duration_ms(Some(f64::NAN)), None);
+        assert_eq!(duration_ms(Some(-1.0)), None);
+        assert_eq!(duration_ms(None), None);
+    }
     use crate::config::{EngineConfig, EngineKind};
     use crate::source::youtube::Track;
     use crate::subtitle::srt::parse_srt;

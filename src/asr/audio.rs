@@ -23,8 +23,6 @@ pub const DEFAULT_WINDOW_MS: u64 = 30_000;
 pub const DEFAULT_CONTEXT_MS: u64 = 3_000;
 /// Maximum consecutive resume attempts that make no progress.
 pub const MAX_RETRIES: u32 = 3;
-/// A stream that ends this far before the known duration counts as broken.
-const SHORT_STREAM_TOLERANCE_MS: u64 = 2_000;
 const NO_SPEECH_MAX: f32 = 0.6;
 const REPEAT_MAX: usize = 2;
 /// Phrases (lowercase) Whisper tends to invent over silence or music.
@@ -34,8 +32,7 @@ const HALLUCINATION_PHRASES: &[&str] = &[
     "thank you for listening",
     "thanks for listening",
     "please subscribe",
-    "subscribe",
-    "altyazı",
+    "like and subscribe",
     "abone ol",
     "izlediğiniz için teşekkür",
     "subtitles by",
@@ -84,6 +81,37 @@ pub struct RealSpawner;
 struct FfmpegStream {
     child: Child,
     stdout: ChildStdout,
+    /// ffmpeg's stderr, collected only under `CHEVREN_DEBUG`.
+    stderr: Option<tokio::task::JoinHandle<String>>,
+}
+
+fn debug_on() -> bool {
+    std::env::var_os("CHEVREN_DEBUG").is_some()
+}
+
+/// `yt-dlp` arguments that resolve `url` to a direct audio URL. The `--`
+/// keeps a URL that starts with `-` from being read as an option.
+pub(crate) fn yt_dlp_resolve_args(url: &str) -> Vec<String> {
+    ["-f", "bestaudio", "-g", "--", url]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// `ffmpeg` arguments that decode `src` (from `start_ms`) to 16 kHz mono f32.
+pub(crate) fn ffmpeg_args(src: &str, start_ms: u64) -> Vec<String> {
+    let mut a: Vec<String> = ["-nostdin", "-loglevel", "error"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if start_ms > 0 {
+        a.push("-ss".into());
+        a.push(format!("{}.{:03}", start_ms / 1000, start_ms % 1000));
+    }
+    for x in ["-i", src, "-f", "f32le", "-ac", "1", "-ar", "16000", "-"] {
+        a.push(x.to_string());
+    }
+    a
 }
 
 #[async_trait]
@@ -97,6 +125,12 @@ impl PcmStream for FfmpegStream {
             .wait()
             .await
             .map_err(|e| AudioError::Stream(e.to_string()))?;
+        if let Some(h) = self.stderr.take() {
+            let text = h.await.unwrap_or_default();
+            if !text.trim().is_empty() {
+                eprintln!("[chevren debug] ffmpeg ({status}): {}", text.trim());
+            }
+        }
         if status.success() {
             Ok(())
         } else {
@@ -109,12 +143,13 @@ impl PcmStream for FfmpegStream {
 impl Spawner for RealSpawner {
     async fn resolve(&self, input: &AudioInput) -> Result<String, AudioError> {
         match input {
-            AudioInput::File(p) => Ok(p.to_string_lossy().into_owned()),
+            AudioInput::File(p) => Ok(crate::source::local::media_arg(p)),
             AudioInput::Url(url) => {
                 let out = Command::new("yt-dlp")
-                    .args(["-f", "bestaudio", "-g", url])
+                    .args(yt_dlp_resolve_args(url))
                     .stdin(Stdio::null())
                     .stderr(Stdio::piped())
+                    .kill_on_drop(true)
                     .output()
                     .await
                     .map_err(|e| AudioError::Spawn("yt-dlp", e.to_string()))?;
@@ -132,16 +167,12 @@ impl Spawner for RealSpawner {
     }
 
     async fn open(&self, src: &str, start_ms: u64) -> Result<Box<dyn PcmStream>, AudioError> {
+        let debug = debug_on();
         let mut cmd = Command::new("ffmpeg");
-        cmd.args(["-nostdin", "-loglevel", "error"]);
-        if start_ms > 0 {
-            cmd.arg("-ss")
-                .arg(format!("{}.{:03}", start_ms / 1000, start_ms % 1000));
-        }
-        cmd.args(["-i", src, "-f", "f32le", "-ac", "1", "-ar", "16000", "-"])
+        cmd.args(ffmpeg_args(src, start_ms))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(if debug { Stdio::piped() } else { Stdio::null() })
             .kill_on_drop(true);
         let mut child = cmd
             .spawn()
@@ -150,7 +181,21 @@ impl Spawner for RealSpawner {
             .stdout
             .take()
             .ok_or_else(|| AudioError::Stream("no ffmpeg stdout".into()))?;
-        Ok(Box::new(FfmpegStream { child, stdout }))
+        let stderr = child.stderr.take().map(|mut e| {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                // Bounded: a chatty ffmpeg must not grow memory.
+                let _ = (&mut e).take(16 * 1024).read_to_end(&mut buf).await;
+                // Keep draining so ffmpeg never blocks on a full pipe.
+                let _ = tokio::io::copy(&mut e, &mut tokio::io::sink()).await;
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+        });
+        Ok(Box::new(FfmpegStream {
+            child,
+            stdout,
+            stderr,
+        }))
     }
 }
 
@@ -214,7 +259,6 @@ pub struct Windower {
     /// Length of window 0 when it differs from `window_ms` (fast first subtitle).
     first_ms: u64,
     context_ms: u64,
-    duration_ms: Option<u64>,
     next_index: u64,
     /// Absolute sample index of `buf[0]`.
     buf_start: u64,
@@ -230,15 +274,17 @@ pub struct Windower {
 }
 
 impl Windower {
-    /// `start_ms` is aligned down to the window grid. `duration_ms` (if known)
-    /// enables detecting streams that end early.
+    /// `start_ms` is aligned down to the window grid. `_duration_ms` is
+    /// accepted for callers that know it but is not used: a clean decoder exit
+    /// is the end of the audio even when it is shorter than the container
+    /// claims (audio tracks often are); only a failing exit is retried.
     pub fn new(
         input: AudioInput,
         spawner: Box<dyn Spawner>,
         window_ms: u64,
         context_ms: u64,
         start_ms: u64,
-        duration_ms: Option<u64>,
+        _duration_ms: Option<u64>,
     ) -> Self {
         let window_ms = window_ms.max(1);
         let index = start_ms / window_ms;
@@ -249,7 +295,6 @@ impl Windower {
             window_ms,
             first_ms: window_ms,
             context_ms,
-            duration_ms,
             next_index: index,
             buf_start: stream_start * SAMPLES_PER_MS,
             buf: Vec::new(),
@@ -331,10 +376,12 @@ impl Windower {
             .await?;
 
         let avail_end = self.read_pos();
-        if avail_end <= ws * SAMPLES_PER_MS {
+        let end_ms = we.min(avail_end / SAMPLES_PER_MS);
+        // Less than one whole millisecond past `ws` is no window (it would be
+        // empty and reach Whisper as a zero-length call).
+        if end_ms <= ws {
             return Ok(None);
         }
-        let end_ms = we.min(avail_end / SAMPLES_PER_MS);
         let pcm_end = ((we + self.context_ms) * SAMPLES_PER_MS).min(avail_end);
         let from = (pcm_start * SAMPLES_PER_MS - self.buf_start) as usize;
         let to = (pcm_end - self.buf_start) as usize;
@@ -369,10 +416,7 @@ impl Windower {
                 Ok(0) => {
                     let fin = self.stream.as_mut().unwrap().finish().await;
                     self.stream = None;
-                    let short = self.duration_ms.is_some_and(|d| {
-                        self.read_pos() / SAMPLES_PER_MS + SHORT_STREAM_TOLERANCE_MS < d
-                    });
-                    if fin.is_err() || short {
+                    if fin.is_err() {
                         self.schedule_retry()?;
                     } else {
                         self.eof = true;
@@ -450,7 +494,24 @@ fn normalize(text: &str) -> String {
     text.trim().to_lowercase()
 }
 
+/// Words of `norm` without punctuation, lowercase, space-joined.
+fn plain_words(norm: &str) -> Vec<&str> {
+    norm.split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
 fn is_known_phrase(norm: &str) -> bool {
+    // A bare word is only boilerplate when it is (nearly) all the segment
+    // says: "Subscribe!" and "Altyazı M.K." go, "I subscribe to that idea"
+    // and "Altyazı dosyasını indir" stay.
+    let words = plain_words(norm);
+    if words == ["subscribe"] || words == ["altyazı"] {
+        return true;
+    }
+    if words.first() == Some(&"altyazı") && words.len() <= 3 {
+        return true;
+    }
     HALLUCINATION_PHRASES
         .iter()
         .any(|p| norm.contains(p) && norm.chars().count() <= p.chars().count() + PHRASE_EXTRA_CHARS)
@@ -767,9 +828,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clean_but_short_stream_is_resumed_when_duration_known() {
-        let total = 8 * 16_000;
-        let (f, opens, _) = fake(total, Some((3 * 16_000, false)), false);
+    async fn clean_short_stream_is_the_end_not_an_error() {
+        // The audio track is 3 s but the container claimed 8 s.
+        let (f, opens, _) = fake(8 * 16_000, Some((3 * 16_000, false)), false);
         let mut w = Windower::new(
             AudioInput::Url("u".into()),
             Box::new(f),
@@ -779,8 +840,56 @@ mod tests {
             Some(8_000),
         );
         let ws = collect(&mut w).await.unwrap();
-        assert_tiles(&ws, total, 0);
-        assert_eq!(opens.lock().unwrap().len(), 2);
+        assert_eq!(ws.last().unwrap().end_ms, 3_000);
+        assert_eq!(
+            opens.lock().unwrap().len(),
+            1,
+            "no resume after a clean exit"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sub_millisecond_tail_makes_no_window() {
+        // 2000 ms plus 5 samples: the tail is under 1 ms.
+        let (f, _, _) = fake(2_000 * 16 + 5, None, false);
+        let mut w = Windower::new(
+            AudioInput::File("x".into()),
+            Box::new(f),
+            2_000,
+            500,
+            0,
+            None,
+        );
+        let ws = collect(&mut w).await.unwrap();
+        assert_eq!(ws.len(), 1);
+        assert!(ws.iter().all(|x| x.end_ms > x.start_ms));
+    }
+
+    #[test]
+    fn yt_dlp_gets_double_dash_before_the_url() {
+        let a = yt_dlp_resolve_args("--exec=evil");
+        assert_eq!(a[a.len() - 2], "--");
+        assert_eq!(a.last().unwrap(), "--exec=evil");
+    }
+
+    #[test]
+    fn ffmpeg_args_keep_the_input_after_dash_i() {
+        let a = ffmpeg_args("/x/a.wav", 61_005);
+        let i = a.iter().position(|x| x == "-i").unwrap();
+        assert_eq!(a[i + 1], "/x/a.wav");
+        let ss = a.iter().position(|x| x == "-ss").unwrap();
+        assert_eq!(a[ss + 1], "61.005");
+        assert!(ss < i, "-ss before -i seeks the input");
+        assert!(!ffmpeg_args("/x", 0).contains(&"-ss".to_string()));
+    }
+
+    #[tokio::test]
+    async fn real_spawner_file_input_is_protected_from_option_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("-weird.wav");
+        std::fs::write(&p, b"x").unwrap();
+        let r = RealSpawner.resolve(&AudioInput::File(p)).await.unwrap();
+        assert!(std::path::Path::new(&r).is_absolute(), "{r}");
     }
 
     #[tokio::test]
@@ -825,6 +934,10 @@ mod tests {
                 "I will subscribe to the newsletter that arrives every week, honestly",
                 0.0,
             ),
+            seg(12000, 13000, "Subscribe!", 0.0),
+            seg(13000, 14000, "I subscribe to that idea.", 0.0),
+            seg(14000, 15000, "Altyazı dosyasını indirmeyi unutma", 0.0),
+            seg(15000, 16000, "Like and subscribe", 0.0),
         ];
         let kept: Vec<_> = filter_hallucinations(segs)
             .into_iter()
@@ -837,7 +950,9 @@ mod tests {
                 "Okay",
                 "okay",
                 "Fine",
-                "I will subscribe to the newsletter that arrives every week, honestly"
+                "I will subscribe to the newsletter that arrives every week, honestly",
+                "I subscribe to that idea.",
+                "Altyazı dosyasını indirmeyi unutma"
             ]
         );
     }
