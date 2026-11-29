@@ -98,6 +98,15 @@ pub(crate) fn yt_dlp_resolve_args(url: &str) -> Vec<String> {
         .collect()
 }
 
+/// `CHEVREN_DEBUG` line for a stream that was re-resolved and resumed at `start_ms`.
+pub(crate) fn reconnect_note(start_ms: u64) -> String {
+    format!(
+        "[chevren debug] audio stream reconnected: -ss {}.{:03}",
+        start_ms / 1000,
+        start_ms % 1000
+    )
+}
+
 /// `ffmpeg` arguments that decode `src` (from `start_ms`) to 16 kHz mono f32.
 pub(crate) fn ffmpeg_args(src: &str, start_ms: u64) -> Vec<String> {
     let mut a: Vec<String> = ["-nostdin", "-loglevel", "error"]
@@ -271,6 +280,10 @@ pub struct Windower {
     skip: u64,
     eof: bool,
     retries: u32,
+    /// The next open follows a failed stream (the URL was re-resolved).
+    reconnecting: bool,
+    /// Streams re-opened after a failure.
+    reconnects: u32,
 }
 
 impl Windower {
@@ -304,6 +317,8 @@ impl Windower {
             skip: 0,
             eof: false,
             retries: 0,
+            reconnecting: false,
+            reconnects: 0,
         }
     }
 
@@ -340,6 +355,7 @@ impl Windower {
         self.skip = 0;
         self.eof = false;
         self.retries = 0;
+        self.reconnecting = false;
     }
 
     pub fn with_defaults(input: AudioInput, start_ms: u64, duration_ms: Option<u64>) -> Self {
@@ -351,6 +367,11 @@ impl Windower {
             start_ms,
             duration_ms,
         )
+    }
+
+    /// How many times the audio stream was re-opened after a failure.
+    pub fn reconnects(&self) -> u32 {
+        self.reconnects
     }
 
     /// Index of the window `next_window` will return.
@@ -445,6 +466,7 @@ impl Windower {
         self.retries += 1;
         // Expired URLs must be re-resolved on resume.
         self.src = None;
+        self.reconnecting = true;
         Ok(())
     }
 
@@ -462,6 +484,12 @@ impl Windower {
         self.skip = pos - start_ms * SAMPLES_PER_MS;
         self.partial.clear();
         self.stream = Some(self.spawner.open(&src, start_ms).await?);
+        if std::mem::take(&mut self.reconnecting) {
+            self.reconnects += 1;
+            if debug_on() {
+                eprintln!("{}", reconnect_note(start_ms));
+            }
+        }
         Ok(())
     }
 
@@ -937,6 +965,34 @@ mod tests {
         std::fs::write(&p, b"x").unwrap();
         let r = RealSpawner.resolve(&AudioInput::File(p)).await.unwrap();
         assert!(std::path::Path::new(&r).is_absolute(), "{r}");
+    }
+
+    #[test]
+    fn reconnect_note_names_the_resume_position() {
+        assert_eq!(
+            reconnect_note(61_005),
+            "[chevren debug] audio stream reconnected: -ss 61.005"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_stream_is_counted_as_one_reconnect() {
+        // The first open dies with a failing exit after 3 s; the retry
+        // re-resolves the URL and resumes at the read position.
+        let (f, opens, resolves) = fake(8 * 16_000, Some((3 * 16_000, true)), false);
+        let mut w = Windower::new(
+            AudioInput::Url("u".into()),
+            Box::new(f),
+            2_000,
+            500,
+            0,
+            Some(8_000),
+        );
+        assert_eq!(w.reconnects(), 0);
+        collect(&mut w).await.unwrap();
+        assert_eq!(w.reconnects(), 1);
+        assert_eq!(*resolves.lock().unwrap(), 2);
+        assert_eq!(opens.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
