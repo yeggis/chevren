@@ -249,18 +249,24 @@ const GLASS_SHADER: &str = include_str!("../../assets/subglass.glsl");
 const BAND_LINE_HEIGHT: f32 = 1.25;
 
 /// Vertical extent (top, bottom) of the Plan 1c full-width blur band as
-/// fractions of the video height (0 = top edge), for `lines` lines of text:
-/// the text block plus half a line of padding on every side.
-pub fn band_fractions(lines: usize, style: &SubtitleStyle) -> (f32, f32) {
-    let line_h = style.font_size * BAND_LINE_HEIGHT / OSD_HEIGHT;
+/// fractions of the displayed video height (0 = top edge), for `lines`
+/// lines of text: the text block plus half a line of padding on every side.
+/// Sizes and margins scale with the window height (`frame.scale`, as libass
+/// does), so letterboxing does not shift the band off the text.
+pub fn band_fractions(lines: usize, style: &SubtitleStyle, frame: Frame) -> (f32, f32) {
+    let k = frame.scale;
+    let line_h = style.font_size * BAND_LINE_HEIGHT * k;
     let text_h = lines.max(1) as f32 * line_h;
     let pad = line_h / 2.0;
-    let margin = style.margin as f32 / OSD_HEIGHT;
+    let margin = style.margin as f32 * k;
     let (top, bottom) = match style.position {
-        Position::Bottom => (1.0 - margin - text_h - pad, 1.0 - margin + pad),
+        Position::Bottom => (frame.h - margin - text_h - pad, frame.h - margin + pad),
         Position::Top => (margin - pad, margin + text_h + pad),
     };
-    (top.clamp(0.0, 1.0), bottom.clamp(0.0, 1.0))
+    (
+        (top / frame.h).clamp(0.0, 1.0),
+        (bottom / frame.h).clamp(0.0, 1.0),
+    )
 }
 
 /// Box rectangle as fractions of the video frame (0,0 = top left).
@@ -370,7 +376,7 @@ pub fn shader_params(
     } else {
         // Plan 1c look: a full-width square band, blurred only; the mpv box
         // (or the plain video) supplies the colour.
-        let (top, bottom) = band_fractions(text.lines().count(), style);
+        let (top, bottom) = band_fractions(text.lines().count(), style, frame);
         let r = Rect {
             x0: 0.0,
             x1: 1.0,
@@ -1073,13 +1079,71 @@ mod tests {
     fn band_bottom_one_and_two_lines() {
         let s = classic(); // size 30, margin 24
         let line = 30.0 * 1.25 / 720.0;
-        let (t1, b1) = band_fractions(1, &s);
+        let (t1, b1) = band_fractions(1, &s, Frame::filling(1280.0, 720.0));
         assert!((b1 - (1.0 - 24.0 / 720.0 + line / 2.0)).abs() < 1e-5);
         assert!((b1 - t1 - 2.0 * line).abs() < 1e-5);
-        let (t2, b2) = band_fractions(2, &s);
+        let (t2, b2) = band_fractions(2, &s, Frame::filling(1280.0, 720.0));
         assert_eq!(b1, b2);
         assert!((b2 - t2 - 3.0 * line).abs() < 1e-5);
         assert!(t2 < t1);
+    }
+
+    #[test]
+    fn band_follows_the_window_height_when_letterboxed() {
+        // 1920x1080 window, 1920x800 video centred: libass scales text by
+        // the window height (1.5), not the video's (800/720).
+        let frame = Frame::from_osd_dimensions(&serde_json::json!(
+            {"w":1920,"h":1080,"ml":0,"mr":0,"mt":140,"mb":140}
+        ))
+        .unwrap();
+        let s = classic(); // size 30, margin 24
+        let (t, b) = band_fractions(1, &s, frame);
+        let line = 30.0 * 1.25 * 1.5; // window px
+        let bottom_px = 800.0 - 24.0 * 1.5 + line / 2.0;
+        let top_px = 800.0 - 24.0 * 1.5 - line - line / 2.0;
+        assert!((b - bottom_px / 800.0).abs() < 1e-4, "{b}");
+        assert!((t - top_px / 800.0).abs() < 1e-4, "{t}");
+        // The old video-fraction maths put the top at 0.8887.
+        assert!(t < 0.8887 - 0.03, "{t}");
+    }
+
+    #[test]
+    fn band_pillarboxed_keeps_full_video_width_and_height_maths() {
+        // 1600x720 window, 960x720 video centred (side bars): the scale is
+        // the window height / 720 = 1, the video height is the window's.
+        let frame = Frame::from_osd_dimensions(&serde_json::json!(
+            {"w":1600,"h":720,"ml":320,"mr":320,"mt":0,"mb":0}
+        ))
+        .unwrap();
+        let s = classic();
+        assert_eq!(
+            band_fractions(1, &s, frame),
+            band_fractions(1, &s, Frame::filling(960.0, 720.0))
+        );
+        let p = shader_params(
+            "hi",
+            &SubtitleStyle {
+                blur: 8,
+                ..classic()
+            },
+            &est(),
+            frame,
+        );
+        let get = |k: &str| p.iter().find(|(n, _)| *n == k).unwrap().1.clone();
+        // x runs over the video, not the window.
+        assert_eq!(
+            (get("box_x0").as_str(), get("box_x1").as_str()),
+            ("0.00000", "1.00000")
+        );
+        // Bars on a taller window shift y: 1000x1500 window, 1000x562 video.
+        let tall = Frame::from_osd_dimensions(&serde_json::json!(
+            {"w":1000,"h":1500,"ml":0,"mr":0,"mt":469,"mb":469}
+        ))
+        .unwrap();
+        let (_, b) = band_fractions(1, &s, tall);
+        let k = 1500.0 / 720.0;
+        let want = (562.0 - 24.0 * k + 30.0 * 1.25 * k / 2.0) / 562.0;
+        assert!((b - want).abs() < 2e-3, "{b} vs {want}");
     }
 
     #[test]
@@ -1090,10 +1154,10 @@ mod tests {
             ..classic()
         };
         let line = 30.0 * 1.25 / 720.0;
-        let (t, b) = band_fractions(2, &s);
+        let (t, b) = band_fractions(2, &s, Frame::filling(1280.0, 720.0));
         assert_eq!(t, 0.0); // clamped: padding would go above the frame
         assert!((b - (2.0 * line + line / 2.0)).abs() < 1e-5);
-        let (t, b) = band_fractions(1, &classic());
+        let (t, b) = band_fractions(1, &classic(), Frame::filling(1280.0, 720.0));
         assert!(t > 0.0 && b <= 1.0);
     }
 
@@ -1251,7 +1315,7 @@ mod tests {
             (get("tint_a").as_str(), get("radius").as_str()),
             ("0.00000", "0.00000")
         );
-        let (top, bottom) = band_fractions(1, &s);
+        let (top, bottom) = band_fractions(1, &s, fr());
         assert_eq!(get("box_y0"), format!("{top:.5}"));
         assert_eq!(get("box_y1"), format!("{bottom:.5}"));
     }
