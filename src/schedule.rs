@@ -272,6 +272,7 @@ impl<T: Timed> Scheduler<T> {
             }
             // Too far ahead: wait for the playhead to move or for cancel.
             let cancel = self.cancel.clone();
+            let mut clear_manual = false;
             match &mut self.mode {
                 Mode::Playhead(rx) if self.manual.is_none() => {
                     tokio::select! {
@@ -295,10 +296,17 @@ impl<T: Timed> Scheduler<T> {
                             if r.is_err() {
                                 return None;
                             }
+                            // `changed()` marks the value as seen, so the
+                            // `has_changed` check in `playhead()` would never
+                            // fire: drop the override here or it sticks.
+                            clear_manual = true;
                         }
                     }
                 }
                 Mode::Sequential => unreachable!("sequential never waits"),
+            }
+            if clear_manual {
+                self.manual = None;
             }
         }
     }
@@ -381,6 +389,22 @@ mod tests {
         s.reprioritize(61_000);
         assert_eq!(s.next().await.unwrap().0, 2);
         assert!(s.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn manual_override_clears_when_the_real_playhead_moves() {
+        let (mut s, tx, _c) = sched(&[0, 500_000], 0);
+        assert_eq!(s.next().await.unwrap().0, 0);
+        s.reprioritize(10_000); // 500 s is beyond 10 s + look-ahead
+        let h = tokio::spawn(async move { s.next().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!h.is_finished());
+        tx.send(400_000).unwrap(); // real playhead takes over
+        let r = tokio::time::timeout(Duration::from_secs(2), h)
+            .await
+            .expect("override stuck after the playhead moved")
+            .unwrap();
+        assert_eq!(r.unwrap().0, 1);
     }
 
     #[tokio::test]
