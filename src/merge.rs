@@ -127,6 +127,7 @@ mod tests {
             end_ms: e,
             text: t.into(),
             origin: o,
+            untranslated: false,
         }
     }
     fn a(s: u64, e: u64, t: &str) -> Cue {

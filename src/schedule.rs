@@ -123,6 +123,20 @@ impl WindowPlan {
         }
     }
 
+    /// Starts from an earlier run's progress: `done` windows are not redone,
+    /// windows below the last done one that are missing become gaps, and a
+    /// known window count (`total`) lets the plan finish without reading audio.
+    pub fn resume(&mut self, done: &[usize], total: Option<usize>) {
+        self.done = done.iter().map(|&i| i as u64).collect();
+        if let Some(&last) = self.done.last() {
+            self.gaps = (0..last).filter(|i| !self.done.contains(i)).collect();
+            self.cursor = last + 1;
+        }
+        if let Some(t) = total {
+            self.set_eof(t as u64);
+        }
+    }
+
     /// The audio has no window `idx`: `idx` is the window count.
     pub fn set_eof(&mut self, idx: u64) {
         self.total = Some(idx);
@@ -477,6 +491,25 @@ mod tests {
                 Step::Wait | Step::Finished => return order,
             }
         }
+    }
+
+    #[test]
+    fn plan_resumed_skips_done_windows_and_keeps_holes_as_gaps() {
+        let mut p = plan();
+        // Windows 0-3 and 6-7 were done; 4-5 were jumped over by a seek.
+        p.resume(&[0, 1, 2, 3, 6, 7], None);
+        let order = run_plan(&mut p, 0, None);
+        assert_eq!(order, vec![8, 9, 10, 11, 4, 5], "{order:?}");
+    }
+
+    #[test]
+    fn plan_resumed_with_known_total_and_all_done_is_finished() {
+        let mut p = plan();
+        let done: Vec<usize> = (0..12).collect();
+        p.resume(&done, Some(12));
+        assert_eq!(p.next(0, None), Step::Finished);
+        assert_eq!(p.next(0, Some(20_000)), Step::Finished);
+        assert_eq!(p.total(), Some(12));
     }
 
     #[test]

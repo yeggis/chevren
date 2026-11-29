@@ -130,7 +130,13 @@ where
             } else {
                 &cfg.source_lang
             };
-            laid.extend(layout_group(&g.text, slice, lang, &cfg.layout));
+            let mut events = layout_group(&g.text, slice, lang, &cfg.layout);
+            if !g.translated {
+                for e in &mut events {
+                    e.untranslated = true;
+                }
+            }
+            laid.extend(events);
             produced = true;
         }
         if produced {
@@ -254,6 +260,7 @@ mod tests {
                 } else {
                     Origin::Channel
                 },
+                untranslated: false,
             })
             .collect()
     }
@@ -349,6 +356,32 @@ mod tests {
                 (b.start_ms, b.end_ms, b.origin)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn untranslated_groups_flag_exactly_their_own_cues() {
+        // Call 0 (first batch of 5) fails, the second batch translates.
+        let (_f, chain) = setup(|i| {
+            if i == 0 {
+                Err(EngineError::RateLimited)
+            } else {
+                Ok(())
+            }
+        });
+        // A second slot would rescue the first call; this chain has one slot,
+        // which is then dead for good, so everything stays in the source language.
+        let out = translate_cues(&cues(12), &chain, &cfg(8, 30, 5), |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        assert_eq!(out.untranslated, 12);
+        assert!(out.cues.iter().all(|c| c.untranslated), "{:?}", out.cues);
+        let (_f, ok) = setup(|_| Ok(()));
+        let out = translate_cues(&cues(3), &ok, &cfg(8, 30, 5), |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        assert!(out.cues.iter().all(|c| !c.untranslated));
     }
 
     #[tokio::test]
@@ -599,6 +632,7 @@ mod tests {
                 end_ms: 1000 + i * 3000 + 2800,
                 text: format!("l{i}"),
                 origin: Origin::Auto,
+                untranslated: false,
             })
             .collect();
         let c = Config {
@@ -633,6 +667,7 @@ mod tests {
             end_ms: 9000,
             text: long,
             origin: Origin::Auto,
+            untranslated: false,
         }];
         let out = translate_cues(&src, &chain, &Config::default(), |_| {
             std::future::ready(ControlFlow::Continue(()))

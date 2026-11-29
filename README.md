@@ -217,6 +217,8 @@ chevren <URL> --refresh-whisper                   # redo only the Whisper part, 
 
 When every translation key or model has hit its limit (for example the Gemini free tier on a long video), chevren prints one notice on stderr and keeps going: the remaining lines stay in the source language, and the count is reported at the end.
 
+**Resuming.** A run that did not finish (translation quota spent, player closed, interrupted) is continued by running the same `chevren <URL>` again: Whisper windows that were already transcribed are not transcribed again, lines that were translated are kept, and only the lines left in the source language are sent to translation, with their original times. Nothing is resumed if the source language or the Whisper window length changed (it starts over); `--refresh` and `--refresh-whisper` always start over as before.
+
 ## Whisper model
 
 Speech recognition for videos without captions uses a local Whisper model (ggml files from `ggerganov/whisper.cpp`, SHA-256 verified). The default is `large-v3-turbo-q5_0` (~574 MB).
@@ -231,4 +233,4 @@ Models are stored in chevren's data directory under `models/`.
 
 ## Limitations
 
-Whisper timestamps are approximate: a subtitle may start slightly before or after the speech. Seeking forward restarts subtitle generation at the new position (the part you skipped is filled in afterwards). An interrupted Whisper run is not resumed (it starts over). Whisper can invent text in silence or music. The clipboard watcher needs Wayland, and `chevren setup` works on Linux only. See [CHANGELOG.md](CHANGELOG.md) for the full list.
+Whisper timestamps are approximate: a subtitle may start slightly before or after the speech. Seeking forward restarts subtitle generation at the new position (the part you skipped is filled in afterwards). An interrupted run is continued from the cache, but a sentence that was still being held back at the last finished Whisper window may be missing until `--refresh-whisper`. Whisper can invent text in silence or music. The clipboard watcher needs Wayland, and `chevren setup` works on Linux only. See [CHANGELOG.md](CHANGELOG.md) for the full list.

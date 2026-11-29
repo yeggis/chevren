@@ -217,6 +217,8 @@ chevren <URL> --refresh-whisper                   # yalnız Whisper kısmını y
 
 Tüm çeviri anahtarları ve modelleri sınırına dayanınca (örneğin uzun bir videoda Gemini ücretsiz katmanı) chevren stderr'e tek bir uyarı yazar ve devam eder: kalan satırlar kaynak dilde kalır, sayısı sonda bildirilir.
 
+**Devam etme.** Bitmeyen bir çalışma (çeviri kotası dolması, oynatıcının kapanması, kesilme) aynı `chevren <URL>` komutuyla sürdürülür: daha önce çözülmüş Whisper pencereleri yeniden çözülmez, çevrilmiş satırlar korunur, yalnız kaynak dilde kalan satırlar özgün zamanlarıyla çeviriye gönderilir. Kaynak dil ya da Whisper pencere uzunluğu değiştiyse devam edilmez (baştan başlar); `--refresh` ve `--refresh-whisper` eskisi gibi her zaman baştan başlar.
+
 ## Whisper modeli
 
 Altyazısız videolarda konuşma tanıma yerel bir Whisper modeliyle yapılır (`ggerganov/whisper.cpp` ggml dosyaları, SHA-256 ile doğrulanır). Varsayılan `large-v3-turbo-q5_0` (~574 MB).
@@ -231,4 +233,4 @@ Modeller chevren'in veri klasöründe `models/` altında durur.
 
 ## Sınırlamalar
 
-Whisper zaman damgaları yaklaşıktır: altyazı konuşmadan biraz önce ya da sonra başlayabilir. İleri sarınca altyazı üretimi yeni konumda yeniden başlar (atlanan kısım sonradan doldurulur). Yarıda kalan Whisper çalışması devam ettirilmez (baştan başlar). Whisper sessizlikte ya da müzikte metin uydurabilir. Pano izleyici Wayland ister, `chevren setup` yalnız Linux'ta çalışır. Tam liste için [CHANGELOG.md](CHANGELOG.md) (İngilizce).
+Whisper zaman damgaları yaklaşıktır: altyazı konuşmadan biraz önce ya da sonra başlayabilir. İleri sarınca altyazı üretimi yeni konumda yeniden başlar (atlanan kısım sonradan doldurulur). Yarıda kalan çalışma önbellekten sürdürülür; yalnız son biten Whisper penceresinde cümle ortasında bekletilen bir kısım `--refresh-whisper` yapılana dek eksik kalabilir. Whisper sessizlikte ya da müzikte metin uydurabilir. Pano izleyici Wayland ister, `chevren setup` yalnız Linux'ta çalışır. Tam liste için [CHANGELOG.md](CHANGELOG.md) (İngilizce).

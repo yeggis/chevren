@@ -17,4 +17,7 @@ pub struct Cue {
     pub end_ms: u64,
     pub text: String,
     pub origin: Origin,
+    /// The text is still in the source language: no engine could translate it
+    /// (a later run sends it again). Always false for caption/Whisper source cues.
+    pub untranslated: bool,
 }

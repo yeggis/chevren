@@ -172,6 +172,13 @@ pub fn warn_glass_fallback(reason: &str) -> String {
 /// Printed once on stderr when every engine slot is dead (quota spent).
 pub const WARN_QUOTA_EXHAUSTED: &str = "chevren: çeviri kotası doldu; kalan satırlar kaynak dilde, daha sonra `chevren <url>` ile devam edilebilir";
 
+/// Printed on stderr when an unfinished run is continued from its cache.
+pub fn info_resuming(windows_done: usize, lines: usize) -> String {
+    format!(
+        "chevren: önbellekten devam ediliyor ({windows_done} Whisper penceresi hazır, {lines} satır yeniden çevrilecek)"
+    )
+}
+
 /// Printed on stderr when mpv never loaded the newest subtitle batch.
 pub const WARN_LAST_RELOAD_FAILED: &str =
     "chevren: son altyazı parçası oynatıcıya yüklenemedi; önbellek tamamlandı sayılmadı";

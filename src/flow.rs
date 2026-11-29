@@ -13,13 +13,14 @@ use crate::asr::audio::{
     Window, Windower, filter_hallucinations, is_confident_silence, owned_segments,
 };
 use crate::asr::{Segment, Transcriber};
-use crate::cache::{Cache, CuesFile};
+use crate::cache::{Cache, CuesFile, ResumeKey};
 use crate::config::Config;
 use crate::cue::{Cue, Origin};
 use crate::merge::merge_window;
 use crate::messages;
-use crate::pipeline::translate_cues_ctx;
+use crate::pipeline::{PipelineOutput, translate_cues, translate_cues_ctx};
 use crate::player::{PlayerError, SubPlayer};
+use crate::resume::{Restored, pending_whisper_runs};
 use crate::schedule::{CancelToken, SeekSignal, Step, WindowPlan};
 use crate::subtitle::srt::write_srt_atomic;
 use crate::translate::EngineChain;
@@ -53,6 +54,9 @@ struct Merged {
     ranges: Vec<(u64, u64)>,
     windows_done: Vec<usize>,
     total_windows: Option<usize>,
+    /// Translated caption cues of an earlier run, kept as they are.
+    base: Vec<Cue>,
+    key: Option<ResumeKey>,
 }
 
 pub type SharedPlayer = tokio::sync::Mutex<Option<Box<dyn SubPlayer>>>;
@@ -108,6 +112,8 @@ impl Publisher {
                 ranges: Vec::new(),
                 windows_done: Vec::new(),
                 total_windows: None,
+                base: Vec::new(),
+                key: None,
             }),
             write_lock: tokio::sync::Mutex::new(()),
         }
@@ -128,7 +134,13 @@ impl Publisher {
             .filter(|c| inside(&st.ranges, c))
             .cloned()
             .collect();
-        out.extend(new.iter().filter(|c| !inside(&st.ranges, c)).cloned());
+        out.extend(
+            st.base
+                .iter()
+                .chain(new)
+                .filter(|c| !inside(&st.ranges, c))
+                .cloned(),
+        );
         out.sort_by_key(|c| (c.start_ms, c.end_ms));
         // An auto cue may run into the first Whisper cue after it.
         for i in 1..out.len() {
@@ -140,6 +152,55 @@ impl Publisher {
         out.retain(|c| c.start_ms < c.end_ms);
         st.cues = out.clone();
         out
+    }
+
+    /// Names what this run's merge state is made with (saved in `.cues.json`).
+    pub fn set_key(&self, key: ResumeKey) {
+        self.state.lock().unwrap().key = Some(key);
+    }
+
+    /// Starts from an earlier run's state: its cues show at once, its
+    /// Whisper windows count as merged and its translated caption cues stay.
+    pub fn restore(&self, r: &Restored) {
+        let mut st = self.state.lock().unwrap();
+        st.cues = r.cues.clone();
+        st.ranges = r.ranges.clone();
+        st.windows_done = r.windows_done.clone();
+        st.total_windows = r.total_windows;
+        st.base = r.base.clone();
+    }
+
+    /// The running list as it is now.
+    pub fn cues_snapshot(&self) -> Vec<Cue> {
+        self.state.lock().unwrap().cues.clone()
+    }
+
+    /// Cues still in the source language because no engine translated them.
+    pub fn untranslated_cues(&self) -> usize {
+        let st = self.state.lock().unwrap();
+        st.cues.iter().filter(|c| c.untranslated).count()
+    }
+
+    /// Replaces the cues starting in `[start_ms, end_ms)` with `new`
+    /// (a re-translated run: no playhead rules apply to it).
+    pub fn replace_range(&self, start_ms: u64, end_ms: u64, new: &[Cue]) {
+        let mut st = self.state.lock().unwrap();
+        let mut out: Vec<Cue> = st
+            .cues
+            .iter()
+            .filter(|c| c.start_ms < start_ms || c.start_ms >= end_ms)
+            .cloned()
+            .collect();
+        out.extend(new.iter().cloned());
+        out.sort_by_key(|c| (c.start_ms, c.end_ms));
+        for i in 1..out.len() {
+            let next_start = out[i].start_ms;
+            if out[i - 1].end_ms > next_start {
+                out[i - 1].end_ms = next_start;
+            }
+        }
+        out.retain(|c| c.start_ms < c.end_ms);
+        st.cues = out;
     }
 
     /// Merges one translated Whisper window into the running list.
@@ -185,6 +246,7 @@ impl Publisher {
         let st = self.state.lock().unwrap();
         let mut done = st.windows_done.clone();
         done.sort_unstable();
+        done.dedup();
         self.cache.write_cues_atomic(
             &self.video_id,
             &self.lang,
@@ -192,6 +254,7 @@ impl Publisher {
                 cues: st.cues.clone(),
                 windows_done: done,
                 whisper_total_windows: st.total_windows,
+                key: st.key.clone(),
             },
         )
     }
@@ -316,6 +379,10 @@ pub struct AsrOutcome {
 pub struct AsrParams {
     pub lookahead_ms: u64,
     pub lang: String,
+    /// Windows an earlier run already transcribed and merged: not redone.
+    pub done: Vec<usize>,
+    /// The earlier run's window count, when it reached the audio's end.
+    pub known_total: Option<usize>,
 }
 
 /// Drops hallucinated segments of `owned`, letting the repeat filter see the
@@ -334,6 +401,7 @@ fn to_cues(segs: Vec<Segment>) -> Vec<Cue> {
             end_ms: s.end_ms.max(s.start_ms + 1),
             text: s.text,
             origin: Origin::Whisper,
+            untranslated: false,
         })
         .collect()
 }
@@ -359,9 +427,19 @@ where
 {
     let debug = std::env::var_os("CHEVREN_DEBUG").is_some();
     let mut out = AsrOutcome::default();
-    let (loaded, first) = tokio::select! {
-        r = async { tokio::join!(load, windower.next_window()) } => r,
-        _ = cancel.cancelled() => return out,
+    let resuming = !params.done.is_empty() || params.known_total.is_some();
+    // A resumed run does not read ahead: the first window it needs is only
+    // known once the plan has skipped the finished ones.
+    let (loaded, first) = if resuming {
+        tokio::select! {
+            r = load => (r, None),
+            _ = cancel.cancelled() => return out,
+        }
+    } else {
+        tokio::select! {
+            r = async { tokio::join!(load, windower.next_window()) } => (r.0, Some(r.1)),
+            _ = cancel.cancelled() => return out,
+        }
     };
     let transcriber = match loaded {
         Ok(t) => t,
@@ -372,15 +450,29 @@ where
         }
     };
     let mut plan = WindowPlan::new(windower.grid());
+    if resuming {
+        if debug {
+            eprintln!(
+                "[chevren debug] resume: {} window(s) already done, total {:?}",
+                params.done.len(),
+                params.known_total
+            );
+        }
+        plan.resume(&params.done, params.known_total);
+        // A start time still counts: the part before it is filled in later.
+        if windower.next_index() > 0 {
+            plan.seek(windower.next_start_ms());
+        }
+    }
     // The windower may begin past window 0 (start time): treat that as a seek
     // so the skipped windows become gaps and are filled in later.
-    if let Ok(Some(w)) = &first {
+    if let Some(Ok(Some(w))) = &first {
         if w.index > 0 {
             plan.seek(w.start_ms);
         }
     }
     let (mut playhead, mut seek) = (playhead, seek);
-    let mut prefetched = Some(first);
+    let mut prefetched = first;
     let mut tail: Vec<Segment> = Vec::new();
     let mut last_idx: Option<u64> = None;
     let mut seen_seeks = 0u64;
@@ -562,6 +654,74 @@ async fn translate_source(
             .collect();
     }
     (o.held, o.cues)
+}
+
+/// Sends the Whisper cues an earlier run left in the source language back
+/// through translation (same grouping and layout, times kept) and puts the
+/// result in their place. Returns how many lines are still untranslated.
+pub async fn retranslate_pending(
+    publisher: &Publisher,
+    chain: &EngineChain,
+    cfg: &Config,
+) -> usize {
+    let mut out = StageOutcome::default();
+    for run in pending_whisper_runs(&publisher.cues_snapshot()) {
+        let (Some(first), Some(last)) = (run.first(), run.last()) else {
+            continue;
+        };
+        let (start, end) = (first.start_ms, last.end_ms.max(first.start_ms + 1));
+        let before = out.untranslated;
+        let mut prefix = Vec::new();
+        let (_, translated) = tokio::select! {
+            r = translate_source(&run, &mut prefix, false, chain, cfg, &mut out) => r,
+            _ = publisher.cancel.cancelled() => return out.untranslated,
+        };
+        if publisher.cancel.is_cancelled() {
+            break;
+        }
+        // Nothing translated this time: leave the lines as they were.
+        if out.untranslated - before >= run.len() {
+            continue;
+        }
+        publisher.replace_range(start, end, &translated);
+        if publisher.publish().await.is_break() {
+            break;
+        }
+    }
+    out.untranslated
+}
+
+/// Translates the caption lines an earlier run did not get to, one run of
+/// neighbours at a time. The publisher keeps the earlier translated cues.
+pub async fn translate_auto_runs(
+    runs: &[Vec<Cue>],
+    chain: &EngineChain,
+    cfg: &Config,
+    publisher: &Publisher,
+) -> PipelineOutput {
+    let mut total = PipelineOutput {
+        cues: Vec::new(),
+        untranslated: 0,
+        stopped: false,
+        held: 0,
+    };
+    for run in runs {
+        let so_far = total.cues.clone();
+        let o = translate_cues(run, chain, cfg, |cues| {
+            let mut all = so_far.clone();
+            all.extend_from_slice(cues);
+            publisher.apply_auto(&all);
+            async move { publisher.publish().await }
+        })
+        .await;
+        total.cues.extend(o.cues);
+        total.untranslated += o.untranslated;
+        if o.stopped {
+            total.stopped = true;
+            break;
+        }
+    }
+    total
 }
 
 /// Translates and publishes a held sentence that no later window continues.
@@ -788,6 +948,7 @@ mod tests {
             end_ms: e,
             text: t.into(),
             origin: Origin::Whisper,
+            untranslated: false,
         }
     }
 
@@ -998,6 +1159,7 @@ mod tests {
             end_ms: e,
             text: t.into(),
             origin: Origin::Auto,
+            untranslated: false,
         }
     }
 
@@ -1105,6 +1267,8 @@ mod tests {
                 AsrParams {
                     lookahead_ms: 0,
                     lang: "en".into(),
+                    done: Vec::new(),
+                    known_total: None,
                 },
                 tx,
             )
@@ -1223,5 +1387,230 @@ mod tests {
         .unwrap();
         assert_eq!(on_disk.len(), 16);
         assert_eq!(on_disk.len(), texts(&publisher).len());
+    }
+
+    // ---- resuming an earlier run ----
+
+    fn fl(s: u64, e: u64, t: &str) -> Cue {
+        Cue {
+            untranslated: true,
+            ..cue(s, e, t)
+        }
+    }
+
+    fn restored(cues: Vec<Cue>, base: Vec<Cue>, done: Vec<usize>) -> crate::resume::Restored {
+        crate::resume::Restored {
+            cues,
+            ranges: done
+                .iter()
+                .map(|&i| (i as u64 * 10_000, i as u64 * 10_000 + 10_000))
+                .collect(),
+            windows_done: done,
+            total_windows: None,
+            base,
+        }
+    }
+
+    fn five_cues() -> Vec<Cue> {
+        vec![
+            cue(0, 1000, "tr:a"),
+            fl(1000, 2000, "b\nx"),
+            fl(2000, 3000, "c"),
+            cue(3000, 4000, "tr:d"),
+            fl(5000, 6000, "e"),
+        ]
+    }
+
+    #[tokio::test]
+    async fn retranslate_pending_sends_only_the_untranslated_runs() {
+        let (j, chain, publisher, _d) = setup(0);
+        publisher.restore(&restored(five_cues(), vec![], vec![0]));
+        let left = retranslate_pending(&publisher, &chain, &Config::default()).await;
+        assert_eq!(left, 0);
+        let seen = j.seen.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![vec!["b x", "c"], vec!["e"]],
+            "translated cues are not re-sent"
+        );
+        let t: Vec<(u64, u64, String)> = texts(&publisher);
+        assert_eq!(
+            t,
+            vec![
+                (0, 1000, "tr:a".to_string()),
+                (1000, 3000, "tr:b x+c".to_string()),
+                (3000, 4000, "tr:d".to_string()),
+                (5000, 6000, "tr:e".to_string()),
+            ]
+        );
+        assert_eq!(publisher.untranslated_cues(), 0);
+    }
+
+    struct Quota;
+
+    #[async_trait::async_trait]
+    impl Engine for Quota {
+        async fn complete(&self, _m: &str, _k: &str, _p: &str) -> Result<String, EngineError> {
+            Err(EngineError::RateLimited)
+        }
+    }
+
+    #[tokio::test]
+    async fn retranslate_pending_keeps_the_flags_when_no_engine_answers() {
+        let (_j, _chain, publisher, _d) = setup(0);
+        let chain = EngineChain::new(vec![Slot {
+            engine: Arc::new(Quota),
+            model: "m".into(),
+            key: "k".into(),
+        }]);
+        publisher.restore(&restored(five_cues(), vec![], vec![0]));
+        let left = retranslate_pending(&publisher, &chain, &Config::default()).await;
+        assert_eq!(left, 3, "b, c and e stay in the source language");
+        assert_eq!(publisher.untranslated_cues(), 3);
+        assert_eq!(texts(&publisher).len(), 5);
+    }
+
+    #[test]
+    fn apply_auto_keeps_the_restored_translated_captions() {
+        let (_j, _chain, publisher, _d) = setup(0);
+        let base = vec![auto(0, 1000, "base")];
+        publisher.restore(&restored(base.clone(), base, vec![]));
+        publisher.apply_auto(&[auto(2000, 3000, "new")]);
+        let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
+        assert_eq!(t, ["base", "new"]);
+    }
+
+    #[tokio::test]
+    async fn auto_runs_translate_only_the_pending_lines() {
+        let (j, chain, publisher, _d) = setup(0);
+        let base = vec![auto(0, 1000, "t0")];
+        publisher.restore(&restored(base.clone(), base, vec![]));
+        let runs = vec![
+            vec![auto(5000, 6000, "b")],
+            vec![auto(30_000, 31_000, "d"), auto(32_000, 33_000, "e")],
+        ];
+        let out = translate_auto_runs(&runs, &chain, &Config::default(), &publisher).await;
+        assert_eq!((out.untranslated, out.stopped), (0, false));
+        let seen = j.seen.lock().unwrap().clone();
+        assert_eq!(seen, vec![vec!["b"], vec!["d", "e"]]);
+        let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
+        assert_eq!(t, ["t0", "tr:b", "tr:d+e"]);
+    }
+
+    #[tokio::test]
+    async fn publishing_saves_flags_key_and_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let publisher = Publisher::new(
+            dir.path().join("x.srt"),
+            Cache::new(dir.path().join("cache")),
+            "v".into(),
+            "tr".into(),
+            true,
+            None,
+            Instant::now(),
+            CancelToken::new(),
+        );
+        let key = ResumeKey {
+            source_lang: "en".into(),
+            first_ms: 10_000,
+            window_ms: 10_000,
+        };
+        publisher.set_key(key.clone());
+        publisher.restore(&restored(five_cues(), vec![], vec![0, 1]));
+        assert!(publisher.publish().await.is_continue());
+        let f = publisher.cache.read_cues("v", "tr").unwrap().unwrap();
+        assert_eq!(f.key, Some(key));
+        assert_eq!(f.windows_done, vec![0, 1]);
+        let flags: Vec<bool> = f.cues.iter().map(|c| c.untranslated).collect();
+        assert_eq!(flags, [false, true, true, false, true]);
+    }
+
+    // ---- asr resume ----
+
+    /// 120 s of silence; records where each stream was opened.
+    struct Counting(Arc<Mutex<Vec<u64>>>);
+
+    #[async_trait::async_trait]
+    impl crate::asr::audio::Spawner for Counting {
+        async fn resolve(
+            &self,
+            _i: &crate::asr::audio::AudioInput,
+        ) -> Result<String, crate::asr::audio::AudioError> {
+            Ok("s".into())
+        }
+        async fn open(
+            &self,
+            s: &str,
+            start_ms: u64,
+        ) -> Result<Box<dyn crate::asr::audio::PcmStream>, crate::asr::audio::AudioError> {
+            self.0.lock().unwrap().push(start_ms);
+            Silence.open(s, start_ms).await
+        }
+    }
+
+    async fn resumed_asr(
+        done: Vec<usize>,
+        known_total: Option<usize>,
+    ) -> (Vec<usize>, AsrOutcome, Vec<u64>) {
+        let opens = Arc::new(Mutex::new(Vec::new()));
+        let w = Windower::new(
+            crate::asr::audio::AudioInput::File("x".into()),
+            Box::new(Counting(opens.clone())),
+            10_000,
+            1_000,
+            0,
+            None,
+        );
+        let (tx, mut rx) = mpsc::channel(32);
+        let load =
+            async { Ok(std::sync::Arc::new(OneSeg(false)) as std::sync::Arc<dyn Transcriber>) };
+        let out = asr_stage(
+            load,
+            w,
+            None,
+            None,
+            CancelToken::new(),
+            CancelToken::new(),
+            AsrParams {
+                lookahead_ms: 0,
+                lang: "en".into(),
+                done,
+                known_total,
+            },
+            tx,
+        )
+        .await;
+        let mut idx = Vec::new();
+        while let Ok(w) = rx.try_recv() {
+            idx.push(w.index);
+        }
+        let opened = opens.lock().unwrap().clone();
+        (idx, out, opened)
+    }
+
+    #[tokio::test]
+    async fn asr_resume_skips_done_windows_and_reads_from_the_first_open_one() {
+        let (idx, out, opens) = resumed_asr((0..6).collect(), None).await;
+        assert_eq!(idx, (6..12).collect::<Vec<_>>());
+        assert!(out.eof);
+        assert_eq!((out.windows, out.total_windows), (6, 12));
+        // Window 6 starts at 60 s; its 1 s left context is read too.
+        assert_eq!(opens, vec![59_000]);
+    }
+
+    #[tokio::test]
+    async fn asr_resume_with_everything_done_reads_no_audio() {
+        let (idx, out, opens) = resumed_asr((0..12).collect(), Some(12)).await;
+        assert!(idx.is_empty());
+        assert!(out.eof);
+        assert_eq!((out.windows, out.total_windows), (0, 12));
+        assert!(opens.is_empty(), "no stream for a finished transcription");
+    }
+
+    #[tokio::test]
+    async fn asr_resume_fills_holes_after_the_forward_windows() {
+        let (idx, out, _) = resumed_asr(vec![0, 1, 4, 5], None).await;
+        assert_eq!(idx, vec![6, 7, 8, 9, 10, 11, 2, 3]);
+        assert!(out.eof);
     }
 }

@@ -352,6 +352,7 @@ pub fn layout_group(text: &str, src: &[Cue], lang: &str, rules: &LayoutRules) ->
             end_ms: e,
             text,
             origin: first.origin,
+            untranslated: false,
         }]
     };
     if n == 0 {
@@ -433,6 +434,7 @@ pub fn layout_group(text: &str, src: &[Cue], lang: &str, rules: &LayoutRules) ->
             end_ms: ends[idx],
             text: lay.render(&lines),
             origin: first.origin,
+            untranslated: false,
         };
         if debug {
             let chars = lay.width(a, b) as u64;
@@ -503,6 +505,7 @@ mod tests {
             end_ms: e,
             text: t.into(),
             origin: Origin::Auto,
+            untranslated: false,
         }
     }
 

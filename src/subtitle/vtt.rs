@@ -104,6 +104,7 @@ pub fn parse_vtt(s: &str, origin: Origin) -> Result<Vec<Cue>, SubtitleError> {
             end_ms,
             text,
             origin,
+            untranslated: false,
         });
     }
     Ok(cues)
@@ -230,6 +231,7 @@ mod tests {
             end_ms: e,
             text: t.into(),
             origin: Origin::Auto,
+            untranslated: false,
         };
         let out = clean_auto(vec![c(0, 3_000, "one"), c(2_000, 4_000, "two")]);
         assert_eq!(out.len(), 2);
@@ -251,6 +253,7 @@ mod tests {
             end_ms: e,
             text: t.into(),
             origin: Origin::Auto,
+            untranslated: false,
         };
         let out = clean_auto(vec![c(5_000, 9_000, "late"), c(1_000, 3_000, "early")]);
         assert!(out.iter().all(|c| c.end_ms >= c.start_ms), "{out:?}");

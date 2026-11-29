@@ -87,6 +87,7 @@ pub fn parse_srt(s: &str, origin: Origin) -> Result<Vec<Cue>, SubtitleError> {
             end_ms,
             text: text.join("\n"),
             origin,
+            untranslated: false,
         });
     }
     Ok(cues)
@@ -117,6 +118,7 @@ mod tests {
             end_ms,
             text: text.into(),
             origin: Origin::Channel,
+            untranslated: false,
         }
     }
 

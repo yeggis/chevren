@@ -10,12 +10,24 @@ use serde::{Deserialize, Serialize};
 use crate::cue::{Cue, Origin};
 use crate::messages;
 
-/// Current `.cues.json` format version.
-pub const CUES_VERSION: u32 = 1;
+/// Current `.cues.json` format version. 2 added the per-cue `translated`
+/// flag and the resume `key`; version 1 files are still read (every cue
+/// counts as translated, no key, so they are never resumed).
+pub const CUES_VERSION: u32 = 2;
 
 /// Subfolder of the cache root where rustypipe keeps its own cache file;
 /// it is not a video and the listing, `list` and `clear` leave it alone.
 pub const RUSTYPIPE_DIR: &str = "rustypipe";
+
+/// What a saved merge state was made with. A later run resumes from it only
+/// when all of this is the same (window numbers mean nothing on another grid).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeKey {
+    pub source_lang: String,
+    /// Whisper window grid: length of window 0 and of the others (0 = no Whisper).
+    pub first_ms: u64,
+    pub window_ms: u64,
+}
 
 /// Merge state of one video/language: the laid-out cues plus Whisper progress.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,6 +37,12 @@ pub struct CuesFile {
     pub windows_done: Vec<usize>,
     /// Total Whisper windows once the audio length is known.
     pub whisper_total_windows: Option<usize>,
+    /// Absent in version 1 files.
+    pub key: Option<ResumeKey>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]
@@ -33,6 +51,9 @@ struct CueRec {
     end_ms: u64,
     text: String,
     origin: Origin,
+    /// False: the text is still in the source language. Missing (version 1): true.
+    #[serde(default = "yes")]
+    translated: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -40,6 +61,8 @@ struct CuesDisk {
     version: u32,
     windows_done: Vec<usize>,
     whisper_total_windows: Option<usize>,
+    #[serde(default)]
+    key: Option<ResumeKey>,
     cues: Vec<CueRec>,
 }
 
@@ -504,6 +527,7 @@ impl Cache {
             version: CUES_VERSION,
             windows_done: f.windows_done.clone(),
             whisper_total_windows: f.whisper_total_windows,
+            key: f.key.clone(),
             cues: f
                 .cues
                 .iter()
@@ -512,6 +536,7 @@ impl Cache {
                     end_ms: c.end_ms,
                     text: c.text.clone(),
                     origin: c.origin,
+                    translated: !c.untranslated,
                 })
                 .collect(),
         };
@@ -535,7 +560,7 @@ impl Cache {
             ))
         })?;
         let ver = v.get("version").and_then(|x| x.as_u64());
-        if ver != Some(u64::from(CUES_VERSION)) {
+        if !matches!(ver, Some(1 | 2)) {
             return Err(invalid(messages::err_cache_bad_version(
                 &path.display().to_string(),
                 &format!("{ver:?}"),
@@ -557,10 +582,12 @@ impl Cache {
                     end_ms: c.end_ms,
                     text: c.text,
                     origin: c.origin,
+                    untranslated: !c.translated,
                 })
                 .collect(),
             windows_done: d.windows_done,
             whisper_total_windows: d.whisper_total_windows,
+            key: d.key,
         }))
     }
 
@@ -720,16 +747,23 @@ mod tests {
                     end_ms: 1500,
                     text: "Merhaba\ndünya".into(),
                     origin: Origin::Auto,
+                    untranslated: false,
                 },
                 Cue {
                     start_ms: 2000,
                     end_ms: 3000,
                     text: "İkinci".into(),
                     origin: Origin::Whisper,
+                    untranslated: true,
                 },
             ],
             windows_done: vec![0, 2],
             whisper_total_windows: Some(5),
+            key: Some(ResumeKey {
+                source_lang: "en".into(),
+                first_ms: 10_000,
+                window_ms: 30_000,
+            }),
         }
     }
 
@@ -761,13 +795,42 @@ mod tests {
     }
 
     #[test]
+    fn cues_version_1_files_read_as_translated_without_a_key() {
+        let (_d, c) = cache();
+        let p = c.cues_path("v", "tr");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(
+            &p,
+            r#"{"version":1,"windows_done":[0],"whisper_total_windows":2,
+               "cues":[{"start_ms":0,"end_ms":900,"text":"Selam","origin":"Whisper"}]}"#,
+        )
+        .unwrap();
+        let f = c.read_cues("v", "tr").unwrap().unwrap();
+        assert_eq!(f.key, None);
+        assert_eq!(f.windows_done, vec![0]);
+        assert!(!f.cues[0].untranslated);
+    }
+
+    #[test]
+    fn cues_flag_and_key_survive_a_round_trip_as_version_2() {
+        let (_d, c) = cache();
+        c.write_cues_atomic("v", "tr", &sample()).unwrap();
+        let txt = fs::read_to_string(c.cues_path("v", "tr")).unwrap();
+        assert!(txt.contains("\"version\": 2"), "{txt}");
+        assert!(txt.contains("\"translated\": false"), "{txt}");
+        let f = c.read_cues("v", "tr").unwrap().unwrap();
+        assert!(!f.cues[0].untranslated && f.cues[1].untranslated);
+        assert_eq!(f.key, sample().key);
+    }
+
+    #[test]
     fn cues_version_mismatch_is_clear_error() {
         let (_d, c) = cache();
         c.write_cues_atomic("v", "tr", &sample()).unwrap();
         let p = c.cues_path("v", "tr");
         let txt = fs::read_to_string(&p)
             .unwrap()
-            .replace("\"version\": 1", "\"version\": 99");
+            .replace("\"version\": 2", "\"version\": 99");
         fs::write(&p, txt).unwrap();
         let e = c.read_cues("v", "tr").unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidData);

@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Unfinished runs resume from `<lang>.cues.json` (format version 2: per-cue `translated` flag and a resume key). Finished Whisper windows are not transcribed again, translated lines are kept, and lines left in the source language are translated on the next run.
+- One stderr notice when every translation key and model is spent; Whisper keeps going so its cues are cached for the resume.
+- `CHEVREN_DEBUG=1` notes when the audio stream is reconnected (`-ss` position).
+
 ## [2.0.0] - 2026-11-30
 
 chevren v2 is a ground-up rewrite. v1 (Python plus a browser extension) stays available at the `v1-python` tag.

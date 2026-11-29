@@ -14,16 +14,17 @@ use crate::asr::audio::{
 use crate::asr::model::{ModelError, ensure_model};
 use crate::asr::whisper::WhisperTranscriber;
 use crate::asr::{AsrError, Transcriber};
-use crate::cache::Cache;
+use crate::cache::{Cache, ResumeKey};
 use crate::config::{Config, ConfigError, SubtitleStyle, WhisperConfig};
 use crate::cue::{Cue, Origin};
 use crate::flow::{
-    AbortOnDrop, AsrParams, FIRST_WINDOW_MS, Mode, Publisher, asr_stage, translate_stage,
+    AbortOnDrop, AsrParams, FIRST_WINDOW_MS, Mode, Publisher, asr_stage, retranslate_pending,
+    translate_auto_runs, translate_stage,
 };
 use crate::merge::{SourcePlan, plan_sources};
 use crate::messages;
-use crate::pipeline::translate_cues;
 use crate::player::{Mpv, PlayerError, SubPlayer};
+use crate::resume::{pending_source_runs, pending_whisper_runs, restore};
 use crate::schedule::CancelToken;
 use crate::source::SourceError;
 use crate::source::local::{as_local_file, local_info};
@@ -467,6 +468,23 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     deps.cache
         .write_meta(&info.id, &info.title, &source_name, &lang, Some(kind))?;
 
+    let window_ms = cfg.whisper.window_secs.max(1).saturating_mul(1000);
+    let key = ResumeKey {
+        source_lang: cfg.source_lang.clone(),
+        first_ms: if mode.is_some() {
+            FIRST_WINDOW_MS.min(window_ms)
+        } else {
+            0
+        },
+        window_ms: if mode.is_some() { window_ms } else { 0 },
+    };
+    let resumed = deps
+        .cache
+        .read_cues(&info.id, &lang)
+        .ok()
+        .flatten()
+        .and_then(|f| restore(&f, &key, mode.is_some()));
+
     let cancel = CancelToken::new();
     let lost = CancelToken::new();
     // Model download/load overlaps with mpv's start-up.
@@ -493,22 +511,45 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         deps.cache.clone(),
         info.id.clone(),
         lang.clone(),
-        mode.is_some(),
+        true,
         player,
         started,
         cancel.clone(),
     );
     let publisher = &publisher;
+    publisher.set_key(key);
+    // Continue where an earlier, unfinished run stopped: its subtitles show
+    // at once, only what is missing is transcribed and translated.
+    let pending_runs = resumed
+        .as_ref()
+        .zip(source.as_ref())
+        .map(|(r, src)| pending_source_runs(src, r));
+    if let Some(r) = &resumed {
+        publisher.restore(r);
+        // Nothing left to translate: a saved source-language caption line
+        // that no source line explains any more must not linger.
+        if pending_runs.as_ref().is_some_and(Vec::is_empty) {
+            publisher.apply_auto(&[]);
+        }
+        let lines = pending_runs.iter().flatten().map(Vec::len).sum::<usize>()
+            + pending_whisper_runs(&r.cues)
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>();
+        eprintln!("{}", messages::info_resuming(r.windows_done.len(), lines));
+        if publisher.publish().await.is_break() {
+            publisher.cancel.cancel();
+        }
+    }
 
     let auto_fut = async {
         match &source {
-            Some(src) => Some(
-                translate_cues(src, chain, &cfg, |cues| {
-                    publisher.apply_auto(cues);
-                    async move { publisher.publish().await }
-                })
-                .await,
-            ),
+            Some(src) => Some(match &pending_runs {
+                Some(runs) => translate_auto_runs(runs, chain, &cfg, publisher).await,
+                None => {
+                    translate_auto_runs(std::slice::from_ref(src), chain, &cfg, publisher).await
+                }
+            }),
             None => None,
         }
     };
@@ -519,7 +560,6 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
             Some(p) => AudioInput::File(p),
             None => AudioInput::Url(input.to_string()),
         };
-        let window_ms = cfg.whisper.window_secs.max(1).saturating_mul(1000);
         let windower = Windower::new(
             audio,
             (deps.spawner)(),
@@ -540,11 +580,24 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
             AsrParams {
                 lookahead_ms: cfg.whisper.lookahead_secs.saturating_mul(1000),
                 lang: cfg.source_lang.clone(),
+                done: resumed
+                    .as_ref()
+                    .map_or_else(Vec::new, |r| r.windows_done.clone()),
+                known_total: resumed.as_ref().and_then(|r| r.total_windows),
             },
             tx,
         );
         let tr = translate_stage(rx, chain, &cfg, wmode, publisher, ph_rx.clone());
-        Some(tokio::join!(asr, tr))
+        // Lines an earlier run left untranslated go out again meanwhile.
+        let again = async {
+            match &resumed {
+                Some(_) => retranslate_pending(publisher, chain, &cfg).await,
+                None => 0,
+            }
+        };
+        let (asr, mut tr, left) = tokio::join!(asr, tr, again);
+        tr.untranslated += left;
+        Some((asr, tr))
     };
     let (auto_out, wh) = tokio::join!(auto_fut, whisper_fut);
 
@@ -594,7 +647,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         loaded = publisher.retry_stale().await;
     }
     stopped = stopped || !whisper_complete;
-    if !stopped && untranslated == 0 && loaded {
+    if !stopped && untranslated == 0 && loaded && publisher.untranslated_cues() == 0 {
         deps.cache.mark_complete(&info.id, &lang)?;
     }
     report.untranslated = untranslated;
@@ -1754,5 +1807,223 @@ mod tests {
             matches!(err, AppError::Config(ConfigError::NoEngine)),
             "{err:?}"
         );
+    }
+
+    // ---- resuming an unfinished run ----
+
+    /// Makes a finished run look unfinished: no `.done`, the saved state edited by `edit`.
+    fn unfinish(f: &Fx, edit: impl FnOnce(&mut crate::cache::CuesFile)) {
+        let mut cf = cues_file(f);
+        edit(&mut cf);
+        f.deps.cache.write_cues_atomic("vid1", "tr", &cf).unwrap();
+        let done = f
+            .deps
+            .cache
+            .cues_path("vid1", "tr")
+            .with_file_name("tr.done");
+        std::fs::remove_file(done).unwrap();
+        assert!(!f.deps.cache.is_complete("vid1", "tr"));
+    }
+
+    fn cue_texts(f: &Fx) -> Vec<String> {
+        cues_file(f).cues.iter().map(|c| c.text.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn unfinished_whisper_run_resumes_without_redoing_finished_windows() {
+        let mut f = fx(info(&[]), 3, true, false);
+        let calls = with_whisper(&mut f, 70_000, 0);
+        run("u", no_play(), &f.deps).await.unwrap();
+        // As if the run died after window 1: window 2 and the end marker are gone.
+        unfinish(&f, |cf| {
+            cf.cues.retain(|c| c.start_ms < 40_000);
+            cf.windows_done = vec![0, 1];
+            cf.whisper_total_windows = None;
+        });
+        calls.lock().unwrap().clear();
+        let before = f.engine_calls.load(Ordering::SeqCst);
+        let r = run("u", no_play(), &f.deps).await.unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![(37_000, 33_000)],
+            "only window 2"
+        );
+        assert_eq!(
+            f.engine_calls.load(Ordering::SeqCst) - before,
+            1,
+            "translated lines are not sent again"
+        );
+        assert_eq!(r.untranslated, 0);
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        assert_eq!(cues_file(&f).windows_done, vec![0, 1, 2]);
+        assert_eq!(cue_texts(&f), ["tr:w0", "tr:w7000", "tr:w37000"]);
+        assert_eq!(read(&f).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn resume_after_a_spent_quota_translates_the_saved_source_lines_without_asr() {
+        let mut f = fx(info(&[]), 3, true, false);
+        let calls = with_whisper(&mut f, 70_000, 0);
+        f.deps.chain = Some(EngineChain::new(vec![Slot {
+            engine: Arc::new(Limited),
+            model: "m".into(),
+            key: "k".into(),
+        }]));
+        let r = run("u", no_play(), &f.deps).await.unwrap();
+        assert_eq!(r.untranslated, 3);
+        assert!(!f.deps.cache.is_complete("vid1", "tr"));
+        // Whisper went on: everything is transcribed and saved, in the source language.
+        let cf = cues_file(&f);
+        assert_eq!(cf.windows_done, vec![0, 1, 2]);
+        assert_eq!(cf.whisper_total_windows, Some(3));
+        assert_eq!(cue_texts(&f), ["w0", "w7000", "w37000"]);
+        assert!(cf.cues.iter().all(|c| c.untranslated));
+        // A later run with a working engine only translates.
+        calls.lock().unwrap().clear();
+        f.deps.chain = Some(chain(&f.engine_calls));
+        let before = f.engine_calls.load(Ordering::SeqCst);
+        let r = run("u", no_play(), &f.deps).await.unwrap();
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "no ASR for finished windows"
+        );
+        assert!(f.engine_calls.load(Ordering::SeqCst) > before);
+        assert_eq!(r.untranslated, 0);
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        assert_eq!(cue_texts(&f), ["tr:w0", "tr:w7000", "tr:w37000"]);
+        assert!(cues_file(&f).cues.iter().all(|c| !c.untranslated));
+    }
+
+    #[tokio::test]
+    async fn resume_sends_only_the_untranslated_whisper_cue_again() {
+        let mut f = fx(info(&[]), 3, true, false);
+        let calls = with_whisper(&mut f, 70_000, 0);
+        run("u", no_play(), &f.deps).await.unwrap();
+        unfinish(&f, |cf| {
+            let c = &mut cf.cues[1];
+            c.text = "w7000".into();
+            c.untranslated = true;
+        });
+        calls.lock().unwrap().clear();
+        let before = f.engine_calls.load(Ordering::SeqCst);
+        run("u", no_play(), &f.deps).await.unwrap();
+        assert!(calls.lock().unwrap().is_empty());
+        assert_eq!(f.engine_calls.load(Ordering::SeqCst) - before, 1);
+        assert_eq!(cue_texts(&f), ["tr:w0", "tr:w7000", "tr:w37000"]);
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+    }
+
+    #[tokio::test]
+    async fn caption_run_resumes_only_its_untranslated_lines() {
+        let f = fx(info(&["en"]), 10, true, false);
+        run("u", no_play(), &f.deps).await.unwrap();
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        unfinish(&f, |cf| {
+            for c in &mut cf.cues[3..5] {
+                c.text = c.text.trim_start_matches("tr:").to_string();
+                c.untranslated = true;
+            }
+        });
+        let before = f.engine_calls.load(Ordering::SeqCst);
+        let r = run("u", no_play(), &f.deps).await.unwrap();
+        assert_eq!(
+            f.engine_calls.load(Ordering::SeqCst) - before,
+            1,
+            "one request for the two missing lines"
+        );
+        assert_eq!(r.untranslated, 0);
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        let want: Vec<String> = (0..10).map(|i| format!("tr:line {i}")).collect();
+        assert_eq!(cue_texts(&f), want);
+        let srt: Vec<String> = read(&f).into_iter().map(|c| c.text).collect();
+        assert_eq!(srt, want);
+    }
+
+    #[tokio::test]
+    async fn caption_run_cut_short_by_a_spent_quota_resumes_later() {
+        let mut f = fx(info(&["en"]), 10, true, false);
+        f.deps.chain = Some(EngineChain::new(vec![Slot {
+            engine: Arc::new(Limited),
+            model: "m".into(),
+            key: "k".into(),
+        }]));
+        let r = run("u", no_play(), &f.deps).await.unwrap();
+        assert_eq!(r.untranslated, 10);
+        f.deps.chain = Some(chain(&f.engine_calls));
+        let r = run("u", no_play(), &f.deps).await.unwrap();
+        assert_eq!(r.untranslated, 0);
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        let want: Vec<String> = (0..10).map(|i| format!("tr:line {i}")).collect();
+        assert_eq!(cue_texts(&f), want);
+    }
+
+    #[tokio::test]
+    async fn a_changed_window_length_does_not_resume_but_starts_over() {
+        let mut f = fx(info(&[]), 3, true, false);
+        let calls = with_whisper(&mut f, 70_000, 0);
+        run("u", no_play(), &f.deps).await.unwrap();
+        unfinish(&f, |cf| {
+            cf.windows_done = vec![0, 1];
+            cf.whisper_total_windows = None;
+        });
+        whisper_cfg(&f, 20, 20);
+        calls.lock().unwrap().clear();
+        run("u", no_play(), &f.deps).await.unwrap();
+        // 10 s first window, then 20 s windows: 4 windows over 70 s, all redone.
+        assert_eq!(calls.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn refresh_ignores_the_saved_progress() {
+        let mut f = fx(info(&[]), 3, true, false);
+        let calls = with_whisper(&mut f, 70_000, 0);
+        run("u", no_play(), &f.deps).await.unwrap();
+        unfinish(&f, |cf| {
+            cf.windows_done = vec![0, 1];
+            cf.whisper_total_windows = None;
+        });
+        calls.lock().unwrap().clear();
+        let opts = RunOptions {
+            refresh: true,
+            ..no_play()
+        };
+        run("u", opts, &f.deps).await.unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn refresh_whisper_redoes_the_windows_but_keeps_caption_lines() {
+        let mut f = fx(info(&[]), 3, true, false);
+        let calls = with_whisper(&mut f, 70_000, 0);
+        run("u", no_play(), &f.deps).await.unwrap();
+        unfinish(&f, |cf| {
+            cf.windows_done = vec![0, 1];
+            cf.whisper_total_windows = None;
+        });
+        calls.lock().unwrap().clear();
+        let opts = RunOptions {
+            refresh_whisper: true,
+            ..no_play()
+        };
+        run("u", opts, &f.deps).await.unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 3);
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+    }
+
+    #[tokio::test]
+    async fn a_stale_untranslated_caption_line_does_not_block_completion() {
+        let f = fx(info(&["en"]), 10, true, false);
+        run("u", no_play(), &f.deps).await.unwrap();
+        unfinish(&f, |cf| {
+            let c = cf.cues.last_mut().unwrap();
+            c.start_ms = 500_000;
+            c.end_ms = 501_000;
+            c.untranslated = true;
+        });
+        run("u", no_play(), &f.deps).await.unwrap();
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        // The line that lost its cue is translated again.
+        let want: Vec<String> = (0..10).map(|i| format!("tr:line {i}")).collect();
+        assert_eq!(cue_texts(&f), want);
     }
 }
