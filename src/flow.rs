@@ -349,13 +349,17 @@ where
     let mut prefetched = Some(first);
     let mut tail: Vec<Segment> = Vec::new();
     let mut last_idx: Option<u64> = None;
+    let mut seen_seeks = 0u64;
     loop {
         if cancel.is_cancelled() {
             break;
         }
-        if let Some(rx) = seek.as_mut() {
-            if rx.has_changed().unwrap_or(false) {
-                let s = *rx.borrow_and_update();
+        // Compare the seek counter, not the watch's "changed" flag: waiting
+        // for a change marks it seen, which would lose a seek that woke us.
+        if let Some(rx) = seek.as_ref() {
+            let s = *rx.borrow();
+            if s.n != seen_seeks {
+                seen_seeks = s.n;
                 if debug {
                     eprintln!("[chevren debug] seek to {} ms", s.to_ms);
                 }
