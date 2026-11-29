@@ -15,6 +15,8 @@ pub const DEFAULT_CONFIG: &str = r#"# chevren ayar dosyası
 # batch_lines = 30
 # first_batch_lines = 8
 # context_lines = 5
+# Bir cümle olarak birlikte çevrilen en çok altyazı satırı.
+# max_group_lines = 4
 
 # Çevrilmeden bırakılacak özel adlar.
 # protected_names = []

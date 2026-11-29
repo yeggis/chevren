@@ -47,7 +47,7 @@ chevren cache clear                 # önbelleği tamamen sil
 chevren config path                 # ayar dosyasının yolunu yazdır
 ```
 
-İlk çevrilmiş satırlar birkaç saniyede mpv'de görünür; kalanı sen izlerken arkada gelir. Biten çeviriler önbelleğe alınır ve bir sonraki seferde anında açılır.
+İlk çevrilmiş satırlar birkaç saniyede mpv'de görünür; kalanı sen izlerken arkada gelir. Biten çeviriler önbelleğe alınır ve bir sonraki seferde anında açılır. Altyazı satırları tam cümle olarak gruplanıp birlikte çevrilir; cümleler askıda kalmaz (ayarda `max_group_lines`, varsayılan 4).
 
 ## Sınırlamalar
 

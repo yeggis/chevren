@@ -11,16 +11,16 @@ pub struct BatchRequest {
     pub context: Vec<String>,
     pub lines: Vec<String>,
     pub protected_names: Vec<String>,
+    /// Most source lines one output group may span.
+    pub max_group_lines: usize,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ProtocolError {
     #[error("invalid JSON in reply: {0}")]
     InvalidJson(String),
-    #[error("line count mismatch: expected {expected}, got {got}")]
-    CountMismatch { expected: usize, got: usize },
-    #[error("reply ids are not exactly 1..=N")]
-    BadIds,
+    #[error("invalid grouping in reply: {0}")]
+    BadGroups(String),
 }
 
 /// Human-readable language name for a code; unknown codes are returned as-is.
@@ -51,14 +51,18 @@ pub fn language_name(code: &str) -> String {
 pub fn build_prompt(req: &BatchRequest) -> String {
     let src = language_name(&req.source_lang);
     let dst = language_name(&req.target_lang);
+    let max = req.max_group_lines.max(1);
     let mut p = format!(
         "You are a professional subtitle translator. Translate the subtitle lines from {src} to {dst}.\n\
          \n\
+         The lines are consecutive fragments of continuous speech, not necessarily whole sentences.\n\
          Rules:\n\
-         - Output one translation for every id: exactly one line per id, no merging, no splitting, no omissions.\n\
-         - Use natural, spoken {dst}, as a native speaker would say it.\n\
+         - Group consecutive lines so that every group is one complete sentence (or one complete thought). A group has at most {max} lines.\n\
+         - Every id must appear in exactly one group; groups are in order, ids inside a group are consecutive and ascending. Do not skip, repeat or reorder ids.\n\
+         - For each group write ONE natural, spoken {dst} translation of the whole sentence, as a native speaker would say it.\n\
+         - If the last group's sentence clearly continues beyond the final line, still group what you have and set \"open_tail\" to true; otherwise false.\n\
          - \"context\" is only for understanding the meaning. Do NOT translate it and do NOT output it.\n\
-         - Reply with ONLY this JSON, nothing else: {{\"lines\":[{{\"id\":1,\"text\":\"...\"}}]}}\n"
+         - Reply with ONLY this JSON, nothing else: {{\"groups\":[{{\"ids\":[1,2],\"text\":\"...\"}}],\"open_tail\":false}}\n"
     );
     if !req.protected_names.is_empty() {
         p.push_str("\nProtected names (keep exactly as written, do not translate):\n");
@@ -81,17 +85,45 @@ pub fn build_prompt(req: &BatchRequest) -> String {
 }
 
 #[derive(Deserialize)]
-struct Reply {
-    lines: Vec<ReplyLine>,
+struct RawReply {
+    groups: Vec<RawGroup>,
+    #[serde(default)]
+    open_tail: bool,
 }
 
 #[derive(Deserialize)]
-struct ReplyLine {
-    id: u64,
+struct RawGroup {
+    ids: Vec<u64>,
     text: String,
 }
 
-pub fn parse_reply(raw: &str, expected: usize) -> Result<Vec<String>, ProtocolError> {
+/// One translated group: 0-based inclusive line range within the request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyGroup {
+    pub first: usize,
+    pub last: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub groups: Vec<ReplyGroup>,
+    /// The last group's sentence continues past this request.
+    pub open_tail: bool,
+}
+
+fn bad(msg: impl Into<String>) -> ProtocolError {
+    ProtocolError::BadGroups(msg.into())
+}
+
+/// Parses and validates a grouped reply for a request of `expected` lines:
+/// groups must be ordered, contiguous, cover `1..=expected` exactly once and
+/// span at most `max_group_lines` lines each.
+pub fn parse_reply(
+    raw: &str,
+    expected: usize,
+    max_group_lines: usize,
+) -> Result<Reply, ProtocolError> {
     let start = raw
         .find('{')
         .ok_or_else(|| ProtocolError::InvalidJson("no JSON object found".into()))?;
@@ -99,27 +131,48 @@ pub fn parse_reply(raw: &str, expected: usize) -> Result<Vec<String>, ProtocolEr
         .rfind('}')
         .filter(|e| *e > start)
         .ok_or_else(|| ProtocolError::InvalidJson("no JSON object found".into()))?;
-    let reply: Reply = serde_json::from_str(&raw[start..=end])
+    let reply: RawReply = serde_json::from_str(&raw[start..=end])
         .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
-    if reply.lines.len() != expected {
-        return Err(ProtocolError::CountMismatch {
-            expected,
-            got: reply.lines.len(),
+    let max = max_group_lines.max(1);
+    let mut next = 1u64;
+    let mut groups = Vec::with_capacity(reply.groups.len());
+    for g in reply.groups {
+        let Some(&first) = g.ids.first() else {
+            return Err(bad("group with no ids"));
+        };
+        if first != next {
+            return Err(bad(format!(
+                "expected group starting at id {next}, got {first}"
+            )));
+        }
+        for (k, id) in g.ids.iter().enumerate() {
+            if *id != first + k as u64 {
+                return Err(bad("group ids are not consecutive ascending"));
+            }
+        }
+        if g.ids.len() > max {
+            return Err(bad(format!("group of {} lines exceeds {max}", g.ids.len())));
+        }
+        if g.text.trim().is_empty() {
+            return Err(bad("empty group text"));
+        }
+        next = first + g.ids.len() as u64;
+        groups.push(ReplyGroup {
+            first: (first - 1) as usize,
+            last: (next - 2) as usize,
+            text: g.text,
         });
     }
-    let mut slots: Vec<Option<String>> = vec![None; expected];
-    for l in reply.lines {
-        let idx = usize::try_from(l.id)
-            .ok()
-            .and_then(|i| i.checked_sub(1))
-            .filter(|i| *i < expected)
-            .ok_or(ProtocolError::BadIds)?;
-        if slots[idx].is_some() {
-            return Err(ProtocolError::BadIds);
-        }
-        slots[idx] = Some(l.text);
+    if next != expected as u64 + 1 {
+        return Err(bad(format!(
+            "groups cover {} lines, expected {expected}",
+            next - 1
+        )));
     }
-    Ok(slots.into_iter().flatten().collect())
+    Ok(Reply {
+        groups,
+        open_tail: reply.open_tail,
+    })
 }
 
 #[cfg(test)]
@@ -133,6 +186,7 @@ mod tests {
             context: vec!["before".into()],
             lines: vec!["Hello \"world\"".into(), "line\ntwo".into()],
             protected_names: names.iter().map(|s| s.to_string()).collect(),
+            max_group_lines: 4,
         }
     }
 
@@ -149,6 +203,14 @@ mod tests {
     }
 
     #[test]
+    fn prompt_describes_grouping_format_and_limit() {
+        let p = build_prompt(&req("en", "tr", &[]));
+        assert!(p.contains("at most 4 lines"));
+        assert!(p.contains("\"groups\"") && p.contains("\"ids\"") && p.contains("open_tail"));
+        assert!(p.contains("complete sentence"));
+    }
+
+    #[test]
     fn prompt_never_hardcodes_direction() {
         let p = build_prompt(&req("tr", "en", &[]));
         assert!(p.contains("from Turkish to English"));
@@ -157,48 +219,96 @@ mod tests {
     }
 
     #[test]
-    fn parse_reply_accepts_fenced_json() {
-        let raw = "Sure!\n```json\n{\"lines\":[{\"id\":1,\"text\":\"a\"},{\"id\":2,\"text\":\"b\"}]}\n```\n";
-        assert_eq!(parse_reply(raw, 2).unwrap(), vec!["a", "b"]);
-    }
-
-    #[test]
-    fn parse_reply_orders_by_id() {
-        let raw = r#"{"lines":[{"id":2,"text":"b"},{"id":1,"text":"a"}]}"#;
-        assert_eq!(parse_reply(raw, 2).unwrap(), vec!["a", "b"]);
-    }
-
-    #[test]
-    fn parse_reply_detects_count_mismatch() {
-        let raw = r#"{"lines":[{"id":1,"text":"a"},{"id":2,"text":"b"}]}"#;
+    fn parse_reply_accepts_fenced_groups_and_open_tail() {
+        let raw = "Sure!\n```json\n{\"groups\":[{\"ids\":[1,2],\"text\":\"a\"},{\"ids\":[3],\"text\":\"b\"}],\"open_tail\":true}\n```\n";
+        let r = parse_reply(raw, 3, 4).unwrap();
+        assert!(r.open_tail);
         assert_eq!(
-            parse_reply(raw, 3),
-            Err(ProtocolError::CountMismatch {
-                expected: 3,
-                got: 2
-            })
+            r.groups,
+            vec![
+                ReplyGroup {
+                    first: 0,
+                    last: 1,
+                    text: "a".into()
+                },
+                ReplyGroup {
+                    first: 2,
+                    last: 2,
+                    text: "b".into()
+                },
+            ]
         );
     }
 
     #[test]
-    fn parse_reply_detects_bad_ids() {
-        for raw in [
-            r#"{"lines":[{"id":1,"text":"a"},{"id":1,"text":"b"}]}"#,
-            r#"{"lines":[{"id":1,"text":"a"},{"id":3,"text":"b"}]}"#,
-            r#"{"lines":[{"id":0,"text":"a"},{"id":1,"text":"b"}]}"#,
-        ] {
-            assert_eq!(parse_reply(raw, 2), Err(ProtocolError::BadIds));
+    fn parse_reply_open_tail_defaults_false() {
+        let r = parse_reply(r#"{"groups":[{"ids":[1],"text":"a"}]}"#, 1, 4).unwrap();
+        assert!(!r.open_tail);
+    }
+
+    #[test]
+    fn parse_reply_rejects_bad_grouping() {
+        let cases = [
+            // missing id
+            (r#"{"groups":[{"ids":[1],"text":"a"}]}"#, 2),
+            // extra id
+            (r#"{"groups":[{"ids":[1,2],"text":"a"}]}"#, 1),
+            // overlap
+            (
+                r#"{"groups":[{"ids":[1,2],"text":"a"},{"ids":[2],"text":"b"}]}"#,
+                2,
+            ),
+            // gap between groups
+            (
+                r#"{"groups":[{"ids":[1],"text":"a"},{"ids":[3],"text":"b"}]}"#,
+                3,
+            ),
+            // not contiguous inside a group
+            (
+                r#"{"groups":[{"ids":[1,3],"text":"a"},{"ids":[2],"text":"b"}]}"#,
+                3,
+            ),
+            // out of order groups
+            (
+                r#"{"groups":[{"ids":[2],"text":"b"},{"ids":[1],"text":"a"}]}"#,
+                2,
+            ),
+            // zero id / empty ids / empty text / no groups
+            (r#"{"groups":[{"ids":[0,1],"text":"a"}]}"#, 1),
+            (r#"{"groups":[{"ids":[],"text":"a"}]}"#, 1),
+            (r#"{"groups":[{"ids":[1],"text":"  "}]}"#, 1),
+            (r#"{"groups":[]}"#, 2),
+        ];
+        for (raw, n) in cases {
+            assert!(
+                matches!(parse_reply(raw, n, 4), Err(ProtocolError::BadGroups(_))),
+                "{raw}"
+            );
         }
     }
 
     #[test]
-    fn parse_reply_rejects_garbage_and_missing_text() {
+    fn parse_reply_enforces_max_group_lines() {
+        let raw = r#"{"groups":[{"ids":[1,2,3],"text":"a"}]}"#;
+        assert!(parse_reply(raw, 3, 3).is_ok());
         assert!(matches!(
-            parse_reply("nope", 1),
+            parse_reply(raw, 3, 2),
+            Err(ProtocolError::BadGroups(_))
+        ));
+    }
+
+    #[test]
+    fn parse_reply_rejects_garbage_and_missing_fields() {
+        assert!(matches!(
+            parse_reply("nope", 1, 4),
             Err(ProtocolError::InvalidJson(_))
         ));
         assert!(matches!(
-            parse_reply(r#"{"lines":[{"id":1}]}"#, 1),
+            parse_reply(r#"{"groups":[{"ids":[1]}]}"#, 1, 4),
+            Err(ProtocolError::InvalidJson(_))
+        ));
+        assert!(matches!(
+            parse_reply(r#"{"lines":[]}"#, 1, 4),
             Err(ProtocolError::InvalidJson(_))
         ));
     }

@@ -47,7 +47,7 @@ chevren cache clear                 # delete all cached subtitles
 chevren config path                 # print the config file location
 ```
 
-The first translated lines appear in mpv within seconds; the rest arrive in the background as you watch. Finished translations are cached and reused instantly.
+The first translated lines appear in mpv within seconds; the rest arrive in the background as you watch. Caption lines are grouped into whole sentences and translated together, so sentences are not left hanging (`max_group_lines` in the config, default 4). Finished translations are cached and reused instantly.
 
 ## Limitations
 

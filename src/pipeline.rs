@@ -17,9 +17,13 @@ pub struct PipelineOutput {
     pub stopped: bool,
 }
 
-/// Translates `source` batch by batch. `on_batch` receives all output so far
-/// after each batch; returning `Break` stops immediately. A `Break` after the
-/// final batch does not count as stopped: the run is complete.
+/// Translates `source` batch by batch, grouping caption lines into sentences.
+/// Output has one cue per group, spanning the group's source cues. A sentence
+/// the engine reports as continuing past a batch (`open_tail`) is carried to
+/// the front of the next batch instead of being output. `on_batch` receives
+/// all output so far after each batch that produced cues; returning `Break`
+/// stops immediately. A `Break` after the final batch does not count as
+/// stopped: the run is complete.
 pub async fn translate_cues<F, Fut>(
     source: &[Cue],
     chain: &EngineChain,
@@ -34,36 +38,61 @@ where
     let regular = cfg.batch_lines.max(1);
     let mut cues: Vec<Cue> = Vec::with_capacity(source.len());
     let mut untranslated = 0;
+    // `start`: first line not yet sent in any request. `carried`: lines just
+    // before `start` that were sent before but not yet output.
     let mut start = 0;
+    let mut carried = 0;
     let mut stopped = false;
 
     while start < source.len() {
         let size = if start == 0 { first } else { regular };
         let end = (start + size).min(source.len());
-        let ctx_start = start.saturating_sub(cfg.context_lines);
+        let req_start = start - carried;
+        let ctx_start = req_start.saturating_sub(cfg.context_lines);
         let req = BatchRequest {
             source_lang: cfg.source_lang.clone(),
             target_lang: cfg.target_lang.clone(),
-            context: source[ctx_start..start]
+            context: source[ctx_start..req_start]
                 .iter()
                 .map(|c| c.text.clone())
                 .collect(),
-            lines: source[start..end].iter().map(|c| c.text.clone()).collect(),
+            lines: source[req_start..end]
+                .iter()
+                .map(|c| c.text.clone())
+                .collect(),
             protected_names: cfg.protected_names.clone(),
+            max_group_lines: cfg.max_group_lines.max(1),
         };
-        let translated = chain.translate(&req).await;
-        for (src, t) in source[start..end].iter().zip(translated) {
-            if !t.translated {
-                untranslated += 1;
+        let translation = chain.translate(&req).await;
+        let mut groups = translation.groups;
+        carried = 0;
+        if translation.open_tail && end < source.len() {
+            if let Some(tail) = groups.last() {
+                let tail_len = tail.last - tail.first + 1;
+                // Keep the next request within 2x the regular batch size.
+                if tail_len <= regular {
+                    carried = tail_len;
+                    groups.pop();
+                }
+            }
+        }
+        for g in groups {
+            let (a, b) = (&source[req_start + g.first], &source[req_start + g.last]);
+            if !g.translated {
+                untranslated += g.last - g.first + 1;
             }
             cues.push(Cue {
-                start_ms: src.start_ms,
-                end_ms: src.end_ms,
-                text: t.text,
-                origin: src.origin,
+                start_ms: a.start_ms,
+                end_ms: b.end_ms,
+                text: g.text,
+                origin: a.origin,
             });
         }
         start = end;
+        if cues.is_empty() {
+            // Nothing displayable yet (everything is carried); keep going.
+            continue;
+        }
         if on_batch(&cues).await.is_break() {
             stopped = start < source.len();
             break;
@@ -85,11 +114,15 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     type Handler = dyn Fn(usize) -> Result<(), EngineError> + Send + Sync;
+    /// `(call index, line count) -> (group sizes, open_tail)`.
+    type Plan = dyn Fn(usize, usize) -> (Vec<usize>, bool) + Send + Sync;
 
-    /// Records (line count, context) per call; `handler(call_index)` may fail it.
+    /// Records (lines, context) per call; `handler(call_index)` may fail it and
+    /// `plan` decides the grouping of the reply (default: one group per line).
     struct Fake {
-        calls: Mutex<Vec<(usize, Vec<String>)>>,
+        calls: Mutex<Vec<(Vec<String>, Vec<String>)>>,
         handler: Box<Handler>,
+        plan: Box<Plan>,
     }
 
     #[async_trait::async_trait]
@@ -109,27 +142,47 @@ mod tests {
                 .iter()
                 .map(|l| l.as_str().unwrap().to_string())
                 .collect();
+            let n = lines.len();
             let idx = {
                 let mut c = self.calls.lock().unwrap();
-                c.push((lines.len(), ctx));
+                c.push((lines.clone(), ctx));
                 c.len() - 1
             };
             (self.handler)(idx)?;
-            let out: Vec<_> = lines
+            let (sizes, open_tail) = (self.plan)(idx, n);
+            assert_eq!(sizes.iter().sum::<usize>(), n, "bad test plan");
+            let mut at = 0;
+            let groups: Vec<_> = sizes
                 .iter()
-                .enumerate()
-                .map(|(i, t)| serde_json::json!({"id": i + 1, "text": format!("tr:{t}")}))
+                .map(|k| {
+                    let ids: Vec<usize> = (at + 1..=at + k).collect();
+                    let text = format!("tr:{}", lines[at..at + k].join("+"));
+                    at += k;
+                    serde_json::json!({"ids": ids, "text": text})
+                })
                 .collect();
-            Ok(serde_json::json!({ "lines": out }).to_string())
+            Ok(serde_json::json!({ "groups": groups, "open_tail": open_tail }).to_string())
         }
+    }
+
+    fn singles(_: usize, n: usize) -> (Vec<usize>, bool) {
+        (vec![1; n], false)
     }
 
     fn setup(
         h: impl Fn(usize) -> Result<(), EngineError> + Send + Sync + 'static,
     ) -> (Arc<Fake>, EngineChain) {
+        setup_plan(h, singles)
+    }
+
+    fn setup_plan(
+        h: impl Fn(usize) -> Result<(), EngineError> + Send + Sync + 'static,
+        plan: impl Fn(usize, usize) -> (Vec<usize>, bool) + Send + Sync + 'static,
+    ) -> (Arc<Fake>, EngineChain) {
         let f = Arc::new(Fake {
             calls: Mutex::new(Vec::new()),
             handler: Box::new(h),
+            plan: Box::new(plan),
         });
         let chain = EngineChain::new(vec![Slot {
             engine: f.clone(),
@@ -164,7 +217,7 @@ mod tests {
     }
 
     fn sizes(f: &Arc<Fake>) -> Vec<usize> {
-        f.calls.lock().unwrap().iter().map(|c| c.0).collect()
+        f.calls.lock().unwrap().iter().map(|c| c.0.len()).collect()
     }
 
     #[tokio::test]
@@ -197,7 +250,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn timings_and_count_preserved() {
+    async fn singleton_groups_keep_source_timings_and_origin() {
         let (_f, chain) = setup(|_| Ok(()));
         let src = cues(50);
         let out = translate_cues(&src, &chain, &cfg(8, 30, 5), |_| {
@@ -211,6 +264,165 @@ mod tests {
                 (b.start_ms, b.end_ms, b.origin)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn multi_line_groups_span_source_times() {
+        // Every call: groups of 2 (+1 single when odd), no open tail.
+        let (_f, chain) = setup_plan(
+            |_| Ok(()),
+            |_, n| {
+                let mut v = vec![2; n / 2];
+                if n % 2 == 1 {
+                    v.push(1);
+                }
+                (v, false)
+            },
+        );
+        let src = cues(9);
+        let out = translate_cues(&src, &chain, &cfg(8, 30, 5), |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        let spans: Vec<(u64, u64, &str)> = out
+            .cues
+            .iter()
+            .map(|c| (c.start_ms, c.end_ms, c.text.as_str()))
+            .collect();
+        assert_eq!(spans.len(), 5);
+        assert_eq!(spans[0], (0, 1900, "tr:line0+line1"));
+        assert_eq!(spans[3], (6000, 7900, "tr:line6+line7"));
+        assert_eq!(spans[4], (8000, 8900, "tr:line8"));
+        assert_eq!(out.cues[1].origin, Origin::Auto); // origin of first source cue (line2)
+        assert_eq!(out.cues[2].origin, Origin::Auto);
+        assert_eq!(out.untranslated, 0);
+    }
+
+    #[tokio::test]
+    async fn open_tail_is_carried_to_front_of_next_batch() {
+        // Call 0 (8 lines): six singles + a 2-line tail that stays open.
+        let (f, chain) = setup_plan(
+            |_| Ok(()),
+            |i, n| {
+                if i == 0 {
+                    (vec![1, 1, 1, 1, 1, 1, 2], true)
+                } else {
+                    (vec![1; n], false)
+                }
+            },
+        );
+        let src = cues(50);
+        let mut seen = Vec::new();
+        let out = translate_cues(&src, &chain, &cfg(8, 30, 5), |o| {
+            seen.push(o.len());
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        let calls = f.calls.lock().unwrap().clone();
+        // Carried 2 lines + 30 new lines, then the remaining 12.
+        assert_eq!(
+            calls.iter().map(|c| c.0.len()).collect::<Vec<_>>(),
+            vec![8, 32, 12]
+        );
+        assert_eq!(calls[1].0[0], "line6");
+        assert_eq!(calls[1].0[1], "line7");
+        // Context = 5 source lines before the request's first line.
+        let ctx: Vec<String> = (1..6).map(|i| format!("line{i}")).collect();
+        assert_eq!(calls[1].1, ctx);
+        assert_eq!(seen, vec![6, 38, 50]);
+        // Exactly-once, in order, times equal source spans.
+        assert_eq!(out.cues.len(), 50);
+        for (i, c) in out.cues.iter().enumerate() {
+            assert_eq!((c.start_ms, c.end_ms), (src[i].start_ms, src[i].end_ms));
+        }
+    }
+
+    #[tokio::test]
+    async fn carried_group_text_covers_carried_lines() {
+        // Call 0 leaves a 2-line tail open; call 1 groups the carried pair.
+        let (_f, chain) = setup_plan(
+            |_| Ok(()),
+            |i, n| match i {
+                0 => (vec![1, 1, 1, 1, 1, 1, 2], true),
+                1 => {
+                    let mut v = vec![2];
+                    v.extend(vec![1; n - 2]);
+                    (v, false)
+                }
+                _ => (vec![1; n], false),
+            },
+        );
+        let out = translate_cues(&cues(20), &chain, &cfg(8, 30, 5), |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        assert_eq!(out.cues.len(), 19);
+        assert_eq!(out.cues[6].text, "tr:line6+line7");
+        assert_eq!((out.cues[6].start_ms, out.cues[6].end_ms), (6000, 7900));
+        assert_eq!(out.cues[7].text, "tr:line8");
+    }
+
+    #[tokio::test]
+    async fn final_batch_ignores_open_tail() {
+        let (f, chain) = setup_plan(|_| Ok(()), |_, n| (vec![n], true));
+        let out = translate_cues(&cues(3), &chain, &cfg(8, 30, 5), |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        assert_eq!(f.calls.lock().unwrap().len(), 1);
+        assert_eq!(out.cues.len(), 1);
+        assert_eq!((out.cues[0].start_ms, out.cues[0].end_ms), (0, 2900));
+    }
+
+    #[tokio::test]
+    async fn oversized_carry_is_ignored() {
+        // first = 3, batch = 2: a 3-line open tail exceeds the batch size, so
+        // it is output instead of carried; later 2-line tails are carried.
+        let (f, chain) = setup_plan(|_| Ok(()), |_, n| (vec![n], true));
+        let mut c = cfg(3, 2, 0);
+        c.max_group_lines = 4;
+        let src = cues(9);
+        let out = translate_cues(&src, &chain, &c, |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        let calls = f.calls.lock().unwrap().clone();
+        assert_eq!(calls[0].0.len(), 3);
+        assert_eq!(calls[1].0.len(), 2, "3-line tail must not be carried");
+        assert!(calls.iter().all(|c| c.0.len() <= 4));
+        assert_eq!(out.cues[0].text, "tr:line0+line1+line2");
+        let last = out.cues.last().unwrap();
+        assert_eq!(last.end_ms, src[8].end_ms);
+        let mut next = 0;
+        for c in &out.cues {
+            assert_eq!(c.start_ms, src[next].start_ms);
+            next = src.iter().position(|s| s.end_ms == c.end_ms).unwrap() + 1;
+        }
+        assert_eq!(next, 9);
+    }
+
+    #[tokio::test]
+    async fn all_lines_carried_in_first_batch_skips_callback_then_recovers() {
+        // First batch is a single line reported as open: nothing to show yet.
+        let (_f, chain) = setup_plan(
+            |_| Ok(()),
+            |i, n| {
+                if i == 0 {
+                    (vec![n], true)
+                } else {
+                    (vec![1; n], false)
+                }
+            },
+        );
+        let mut seen = Vec::new();
+        let out = translate_cues(&cues(5), &chain, &cfg(1, 30, 0), |o| {
+            seen.push(o.len());
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        assert_eq!(seen, vec![5]);
+        assert_eq!(out.cues.len(), 5);
+        assert_eq!((out.cues[0].start_ms, out.cues[0].end_ms), (0, 900));
     }
 
     #[tokio::test]
@@ -229,6 +441,7 @@ mod tests {
         .await;
         assert_eq!(out.untranslated, 30);
         assert_eq!(out.cues.len(), 38);
+        assert!(out.cues[8..].iter().all(|c| c.text.starts_with("line")));
         assert_eq!(out.cues[10].text, "line10");
         assert_eq!(out.cues[0].text, "tr:line0");
     }

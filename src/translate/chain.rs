@@ -1,5 +1,6 @@
 //! Engine chain: key/model fallback, protocol retry, batch splitting and
-//! source-text fallback. Guarantees one output per input line, in order.
+//! source-text fallback. Guarantees every input line lands in exactly one
+//! output group, groups ordered and contiguous.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -10,7 +11,7 @@ use crate::config::{ConfigError, EngineConfig, EngineKind};
 use super::engine::{Engine, EngineError};
 use super::gemini::GeminiEngine;
 use super::openai::OpenAiCompatEngine;
-use super::protocol::{BatchRequest, build_prompt, parse_reply};
+use super::protocol::{BatchRequest, Reply, build_prompt, parse_reply};
 
 /// Extra attempts on the same slot after a protocol error.
 const PROTOCOL_RETRIES: usize = 2;
@@ -23,9 +24,19 @@ pub struct Slot {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Translated {
+pub struct TranslatedGroup {
+    /// 0-based, inclusive line range within the request.
+    pub first: usize,
+    pub last: usize,
     pub text: String,
     pub translated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Translation {
+    pub groups: Vec<TranslatedGroup>,
+    /// The last group's sentence continues past this request.
+    pub open_tail: bool,
 }
 
 pub struct EngineChain {
@@ -34,7 +45,7 @@ pub struct EngineChain {
 }
 
 enum Outcome {
-    Done(Vec<String>),
+    Done(Reply),
     /// Walk ended with no usable slot left.
     Exhausted,
     /// A slot kept returning protocol errors; try splitting.
@@ -85,28 +96,37 @@ impl EngineChain {
         self.slots.is_empty()
     }
 
-    /// Always returns exactly `req.lines.len()` items, in input order.
-    pub async fn translate(&self, req: &BatchRequest) -> Vec<Translated> {
+    /// Groups always cover every input line exactly once, in order.
+    pub async fn translate(&self, req: &BatchRequest) -> Translation {
         self.translate_boxed(req).await
     }
 
     fn translate_boxed<'a>(
         &'a self,
         req: &'a BatchRequest,
-    ) -> Pin<Box<dyn Future<Output = Vec<Translated>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Translation> + Send + 'a>> {
         Box::pin(async move {
             let n = req.lines.len();
             if n == 0 {
-                return Vec::new();
+                return Translation {
+                    groups: Vec::new(),
+                    open_tail: false,
+                };
             }
             match self.attempt(req).await {
-                Outcome::Done(texts) => texts
-                    .into_iter()
-                    .map(|text| Translated {
-                        text,
-                        translated: true,
-                    })
-                    .collect(),
+                Outcome::Done(reply) => Translation {
+                    groups: reply
+                        .groups
+                        .into_iter()
+                        .map(|g| TranslatedGroup {
+                            first: g.first,
+                            last: g.last,
+                            text: g.text,
+                            translated: true,
+                        })
+                        .collect(),
+                    open_tail: reply.open_tail,
+                },
                 Outcome::Exhausted => source_fallback(&req.lines),
                 Outcome::Split if n < 2 => source_fallback(&req.lines),
                 Outcome::Split => {
@@ -125,7 +145,16 @@ impl EngineChain {
                         ..req.clone()
                     };
                     let mut out = self.translate_boxed(&first).await;
-                    out.extend(self.translate_boxed(&second).await);
+                    let tail = self.translate_boxed(&second).await;
+                    out.groups
+                        .extend(tail.groups.into_iter().map(|g| TranslatedGroup {
+                            first: g.first + mid,
+                            last: g.last + mid,
+                            ..g
+                        }));
+                    // Only the second half's flag counts; the first half's
+                    // sentence continues into the second half anyway.
+                    out.open_tail = tail.open_tail;
                     out
                 }
             }
@@ -155,8 +184,8 @@ impl EngineChain {
                         break;
                     }
                     Err(_) => break,
-                    Ok(raw) => match parse_reply(&raw, expected) {
-                        Ok(texts) => return Outcome::Done(texts),
+                    Ok(raw) => match parse_reply(&raw, expected, req.max_group_lines) {
+                        Ok(reply) => return Outcome::Done(reply),
                         Err(_) => {
                             if try_no == PROTOCOL_RETRIES {
                                 protocol_failed = true;
@@ -173,14 +202,20 @@ impl EngineChain {
     }
 }
 
-fn source_fallback(lines: &[String]) -> Vec<Translated> {
-    lines
-        .iter()
-        .map(|l| Translated {
-            text: l.clone(),
-            translated: false,
-        })
-        .collect()
+fn source_fallback(lines: &[String]) -> Translation {
+    Translation {
+        groups: lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| TranslatedGroup {
+                first: i,
+                last: i,
+                text: l.clone(),
+                translated: false,
+            })
+            .collect(),
+        open_tail: false,
+    }
 }
 
 #[cfg(test)]
@@ -219,12 +254,32 @@ mod tests {
     }
 
     fn reply(texts: &[String]) -> String {
-        let lines: Vec<_> = texts
+        let sizes = vec![1; texts.len()];
+        reply_groups(texts, &sizes, false)
+    }
+
+    /// Groups `texts` by `sizes`; group text is `tr:` + the joined source lines.
+    fn reply_groups(texts: &[String], sizes: &[usize], open_tail: bool) -> String {
+        let mut at = 0;
+        let groups: Vec<_> = sizes
             .iter()
-            .enumerate()
-            .map(|(i, t)| serde_json::json!({"id": i + 1, "text": format!("tr:{t}")}))
+            .map(|n| {
+                let ids: Vec<usize> = (at + 1..=at + n).collect();
+                let text = format!("tr:{}", texts[at..at + n].join(" "));
+                at += n;
+                serde_json::json!({"ids": ids, "text": text})
+            })
             .collect();
-        serde_json::json!({ "lines": lines }).to_string()
+        serde_json::json!({ "groups": groups, "open_tail": open_tail }).to_string()
+    }
+
+    fn g(first: usize, last: usize, text: &str, translated: bool) -> TranslatedGroup {
+        TranslatedGroup {
+            first,
+            last,
+            text: text.into(),
+            translated,
+        }
     }
 
     fn fake(
@@ -251,6 +306,7 @@ mod tests {
             context: vec![],
             lines: lines.iter().map(|s| s.to_string()).collect(),
             protected_names: vec![],
+            max_group_lines: 4,
         }
     }
 
@@ -283,13 +339,7 @@ mod tests {
                 ("m2".into(), "k1".into())
             ]
         );
-        assert_eq!(
-            out,
-            vec![Translated {
-                text: "tr:a".into(),
-                translated: true
-            }]
-        );
+        assert_eq!(out.groups, vec![g(0, 0, "tr:a", true)]);
     }
 
     #[tokio::test]
@@ -335,9 +385,15 @@ mod tests {
         });
         let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
         let out = chain.translate(&req(&["a", "b", "c", "d"])).await;
-        let texts: Vec<&str> = out.iter().map(|t| t.text.as_str()).collect();
-        assert_eq!(texts, vec!["tr:a", "tr:b", "tr:c", "tr:d"]);
-        assert!(out.iter().all(|t| t.translated));
+        assert_eq!(
+            out.groups,
+            vec![
+                g(0, 0, "tr:a", true),
+                g(1, 1, "tr:b", true),
+                g(2, 2, "tr:c", true),
+                g(3, 3, "tr:d", true)
+            ]
+        );
         let sizes: Vec<usize> = calls(&f).into_iter().map(|c| c.2).collect();
         assert_eq!(sizes, vec![4, 4, 4, 2, 2]);
     }
@@ -388,13 +444,8 @@ mod tests {
         let f = fake(|_, _, _| Ok("not json".into()));
         let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
         let out = chain.translate(&req(&["hello"])).await;
-        assert_eq!(
-            out,
-            vec![Translated {
-                text: "hello".into(),
-                translated: false
-            }]
-        );
+        assert_eq!(out.groups, vec![g(0, 0, "hello", false)]);
+        assert!(!out.open_tail);
         assert_eq!(calls(&f).len(), 3);
     }
 
@@ -403,19 +454,73 @@ mod tests {
         let f = fake(|_, _, _| Err(EngineError::RateLimited));
         let chain = EngineChain::new(vec![slot(&f, "m1", "k"), slot(&f, "m2", "k")]);
         let out = chain.translate(&req(&["a", "b", "c"])).await;
-        assert_eq!(out.len(), 3);
-        assert!(out.iter().all(|t| !t.translated));
-        assert_eq!(out[1].text, "b");
+        assert_eq!(
+            out.groups,
+            vec![
+                g(0, 0, "a", false),
+                g(1, 1, "b", false),
+                g(2, 2, "c", false)
+            ]
+        );
+        assert!(!out.open_tail);
         // Subsequent batch makes no calls at all.
         chain.translate(&req(&["z"])).await;
         assert_eq!(calls(&f).len(), 2);
     }
 
     #[tokio::test]
+    async fn multi_line_groups_and_open_tail_pass_through() {
+        let f = fake(|_, _, lines| Ok(reply_groups(lines, &[2, 1], true)));
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
+        let out = chain.translate(&req(&["a", "b", "c"])).await;
+        assert_eq!(
+            out.groups,
+            vec![g(0, 1, "tr:a b", true), g(2, 2, "tr:c", true)]
+        );
+        assert!(out.open_tail);
+    }
+
+    #[tokio::test]
+    async fn bad_grouping_retries_then_splits_and_rebases_indices() {
+        // Full batch: overlapping ids. Halves: one two-line group each.
+        let f = fake(|_, _, lines| {
+            if lines.len() == 4 {
+                Ok(r#"{"groups":[{"ids":[1,2],"text":"x"},{"ids":[2,3,4],"text":"y"}]}"#.into())
+            } else {
+                Ok(reply_groups(lines, &[2], lines[0] == "c"))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
+        let out = chain.translate(&req(&["a", "b", "c", "d"])).await;
+        assert_eq!(
+            out.groups,
+            vec![g(0, 1, "tr:a b", true), g(2, 3, "tr:c d", true)]
+        );
+        // First half's open_tail (false) ignored; second half's (true) counts.
+        assert!(out.open_tail);
+        let sizes: Vec<usize> = calls(&f).into_iter().map(|c| c.2).collect();
+        assert_eq!(sizes, vec![4, 4, 4, 2, 2]);
+    }
+
+    #[tokio::test]
+    async fn split_ignores_first_half_open_tail() {
+        let f = fake(|_, _, lines| {
+            if lines.len() == 4 {
+                Ok("garbage".into())
+            } else {
+                Ok(reply_groups(lines, &[2], lines[0] == "a"))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
+        let out = chain.translate(&req(&["a", "b", "c", "d"])).await;
+        assert!(!out.open_tail);
+    }
+
+    #[tokio::test]
     async fn empty_request_makes_no_calls() {
         let f = fake(|_, _, l| Ok(reply(l)));
         let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
-        assert!(chain.translate(&req(&[])).await.is_empty());
+        assert!(chain.translate(&req(&[])).await.groups.is_empty());
         assert!(calls(&f).is_empty());
     }
 

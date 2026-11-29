@@ -87,12 +87,19 @@ async fn real_captioned_video_translates_aligned() {
         );
     }
 
-    assert_eq!(got.len(), expected.len(), "cue count drifted");
-    for (i, (g, s)) in got.iter().zip(&expected).enumerate() {
+    // Sentence grouping: each output cue covers a contiguous range of source
+    // cues; the ranges are ordered and together cover every source cue once.
+    assert!(!got.is_empty() && got.len() <= expected.len());
+    let mut next = 0usize;
+    for (k, g) in got.iter().enumerate() {
         assert_eq!(
-            (g.start_ms, g.end_ms),
-            (s.start_ms, s.end_ms),
-            "timing mismatch at cue {i}"
+            g.start_ms, expected[next].start_ms,
+            "output cue {k} does not start at source cue {next}"
         );
+        let j = (next..expected.len())
+            .find(|&j| expected[j].end_ms == g.end_ms)
+            .unwrap_or_else(|| panic!("output cue {k} end matches no source cue end"));
+        next = j + 1;
     }
+    assert_eq!(next, expected.len(), "source cues left uncovered");
 }

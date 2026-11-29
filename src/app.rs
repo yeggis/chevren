@@ -295,9 +295,9 @@ mod tests {
                 .unwrap()
                 .iter()
                 .enumerate()
-                .map(|(i, l)| serde_json::json!({"id": i + 1, "text": format!("tr:{}", l["text"].as_str().unwrap())}))
+                .map(|(i, l)| serde_json::json!({"ids": [i + 1], "text": format!("tr:{}", l["text"].as_str().unwrap())}))
                 .collect();
-            Ok(serde_json::json!({ "lines": out }).to_string())
+            Ok(serde_json::json!({ "groups": out, "open_tail": false }).to_string())
         }
     }
 

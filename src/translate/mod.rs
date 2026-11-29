@@ -6,7 +6,7 @@ pub mod gemini;
 pub mod openai;
 pub mod protocol;
 
-pub use chain::{EngineChain, Slot, Translated};
+pub use chain::{EngineChain, Slot, TranslatedGroup, Translation};
 pub use engine::{Engine, EngineError};
 pub use gemini::GeminiEngine;
 pub use openai::OpenAiCompatEngine;

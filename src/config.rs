@@ -57,6 +57,8 @@ pub struct Config {
     pub batch_lines: usize,
     pub first_batch_lines: usize,
     pub context_lines: usize,
+    /// Most caption lines grouped into one translated sentence.
+    pub max_group_lines: usize,
     pub protected_names: Vec<String>,
     pub engines: Vec<EngineConfig>,
 }
@@ -69,6 +71,7 @@ impl Default for Config {
             batch_lines: 30,
             first_batch_lines: 8,
             context_lines: 5,
+            max_group_lines: 4,
             protected_names: Vec::new(),
             engines: Vec::new(),
         }
@@ -153,6 +156,7 @@ mod tests {
         assert_eq!(cfg.target_lang, "en");
         assert_eq!(cfg.source_lang, "en");
         assert_eq!(cfg.batch_lines, 30);
+        assert_eq!(cfg.max_group_lines, 4);
     }
 
     #[test]
