@@ -8,6 +8,7 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
 - Plan 1: `docs/superpowers/plans/2026-11-29-plan-1-altyazili-dilim.md`
 - Plan 1b/1c/1d (cümle gruplama, altyazı standardı, cam kutu): `docs/superpowers/plans/2026-11-29-plan-1{b,c,d}-*.md` — Plan 1b satır kayması kuralını grup tanımıyla değiştirir.
 - Plan 2 (Whisper): `docs/superpowers/plans/2026-11-29-plan-2-whisper.md` (onaylı).
+- Plan 3 (tek tıkla açma, önbellek yönetimi, paketleme): `docs/superpowers/plans/2026-11-29-plan-3-kullanim-paketleme.md` (onaylı).
 
 ## Çalışma düzeni (ajanlar) — tasarım §6.6
 - Tasarım + plan: Opus (bu oturum). Uygulama: **yeni, temiz bağlamlı yönetici Opus oturumu** yalnız bu belge + planla başlar; her görevi Sonnet (`medium`) alt ajana verir; alt ajan kısa rapor döner (değişen dosyalar + test çıktısı, ≤40 satır); Opus yalnız diff'e bakar. Büyük paket sonunda agy bağımsız doğrular. `xhigh`/`max` yok; kota sağlayıcı başına haftada ≤%40.
