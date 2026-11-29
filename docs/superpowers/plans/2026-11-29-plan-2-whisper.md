@@ -1,6 +1,6 @@
 # chevren v2 — Plan 2: Whisper ve İleriyi İşleme (TASLAK)
 
-> **Durum:** Taslak — kullanıcı onayı bekliyor. Onaydan önce kod yazılmaz.
+> **Durum:** Onaylandı (2026-11-29). Kullanıcı açık soruların kararını yöneticiye bıraktı; kararlar en altta.
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development. Plan 1, 1b, 1c, 1d kuralları geçerli.
 
 **Goal:** Altyazısı olmayan videoda Türkçe altyazı ≤30 sn'de başlar ve müdahalesiz izlemede hiç beklenmez; otomatik altyazılı videoda Whisper yetiştikçe otomatik altyazının yerini cümle sınırında, ekranda zıplama olmadan alır.
@@ -78,3 +78,11 @@
 3. **GPU paylaşımı:** cam kutu gölgelendiricisi + mpv gpu-next + Whisper aynı GPU'da; 8 GB'ta sorun beklenmiyor ama Task 7'de VRAM ölçülecek.
 4. **YouTube ses akışı:** yt-dlp `-g` URL'leri birkaç saatte süresi dolar; uzun videoda akış kopabilir → yeniden URL alıp kaldığı yerden devam (Task 3'e ek iş).
 5. **Halüsinasyon:** Whisper sessiz/müzikli bölümlerde uydurabilir ("Thanks for watching"); VAD + bilinen kalıp filtresi Task 3/6'da.
+
+## Kararlar (2026-11-29, yönetici; kullanıcı yetkisiyle)
+
+1. **Sistem paketleri:** Makinede `cmake`, `shaderc`, `glslang`, `vulkan-icd-loader` ve **CUDA 13.4** kurulu; `clang` ve `vulkan-headers` yok. Kurulum parola ister (pkexec), otonom yapılamaz. Karar: Cargo varsayılan özelliği **CPU** (her yerde `cargo test` derlensin); bu makinede çalışan derleme `--features cuda`; `vulkan` özelliği kodda ve CI derleme işinde durur, yerelde `vulkan-headers` kurulunca denenir. whisper-rs bağlamaları için libclang gerekiyorsa önce hazır (pregenerated) bağlamalar denenir. Spec §6.5'teki "vulkan varsayılan" dağıtım paketleri için geçerli kalır (Plan 3).
+2. **Model:** Varsayılan `large-v3-turbo` q5_0 (çeviri kalitesi öncelikli, spec §2.3; 8 GB VRAM'e sığar). İlk denemede ölçülür; ilk satır 30 sn'yi geçerse varsayılan `small`'a iner ve README'de yazılır.
+3. **GPU paylaşımı:** Task 7'de `nvidia-smi` ile tepe VRAM ölçülür; 7 GB'ı geçerse gölgelendirici blur yarıçapı ve model boyutu için uyarı.
+4. **YouTube ses URL süresi:** ffmpeg akışı koparsa `yt-dlp -g` yeniden çağrılır ve `-ss <son_ms>` ile kaldığı yerden devam edilir (Task 3).
+5. **Halüsinasyon:** whisper.cpp VAD (varsa) + bilinen kalıp filtresi ("thanks for watching", "altyazı …", tekrar eden aynı satır) + `no_speech` eşiği (Task 3/6).
