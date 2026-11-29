@@ -130,8 +130,15 @@ async fn output_matches_the_golden_srt() {
     if std::env::var_os("CHEVREN_BLESS").is_some() {
         std::fs::write(GOLDEN, &srt).unwrap();
     }
-    let golden = std::fs::read_to_string(GOLDEN).expect("golden file");
-    assert_eq!(srt, golden, "output differs from {GOLDEN}");
+    // A Windows checkout may turn the golden file's LF into CRLF.
+    let golden = std::fs::read_to_string(GOLDEN)
+        .expect("golden file")
+        .replace("\r\n", "\n");
+    assert_eq!(
+        srt.replace("\r\n", "\n"),
+        golden,
+        "output differs from {GOLDEN}"
+    );
 }
 
 #[tokio::test]
