@@ -117,7 +117,7 @@ type TranscriberFn = Box<
         + Sync,
 >;
 type SpawnerFn = Box<dyn Fn() -> Box<dyn Spawner> + Send + Sync>;
-type PlayheadFn = Box<dyn Fn(&Path, CancelToken, CancelToken) -> Playhead + Send + Sync>;
+type PlayheadFn = Box<dyn Fn(&Path, u64, CancelToken, CancelToken) -> Playhead + Send + Sync>;
 
 /// The playback position feed. `cancel` is triggered when the player goes
 /// away; `lost` when no position can be read (the run stops throttling).
@@ -194,8 +194,8 @@ impl Deps {
 
 /// Follows mpv's `time-pos` over a second IPC connection.
 #[cfg(unix)]
-fn real_playhead(socket: &Path, closed: CancelToken, lost: CancelToken) -> Playhead {
-    let (tx, rx) = tokio::sync::watch::channel(0u64);
+fn real_playhead(socket: &Path, start_ms: u64, closed: CancelToken, lost: CancelToken) -> Playhead {
+    let (tx, rx) = tokio::sync::watch::channel(start_ms);
     let (seek_tx, seek) = tokio::sync::watch::channel(crate::schedule::SeekSignal::default());
     let socket = socket.to_path_buf();
     let h = tokio::spawn(async move {
@@ -213,7 +213,12 @@ fn real_playhead(socket: &Path, closed: CancelToken, lost: CancelToken) -> Playh
 }
 
 #[cfg(not(unix))]
-fn real_playhead(_socket: &Path, _closed: CancelToken, lost: CancelToken) -> Playhead {
+fn real_playhead(
+    _socket: &Path,
+    _start_ms: u64,
+    _closed: CancelToken,
+    lost: CancelToken,
+) -> Playhead {
     lost.cancel();
     Playhead {
         rx: tokio::sync::watch::channel(0u64).1,
@@ -472,8 +477,14 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         None => None,
     };
     stage(started, "player ready");
-    let playhead = (mode.is_some() && has_player)
-        .then(|| (deps.playhead)(&socket, cancel.clone(), lost.clone()));
+    let playhead = (mode.is_some() && has_player).then(|| {
+        (deps.playhead)(
+            &socket,
+            opts.start_secs.saturating_mul(1000),
+            cancel.clone(),
+            lost.clone(),
+        )
+    });
     let ph_rx = playhead.as_ref().map(|p| p.rx.clone());
     let seek_rx = playhead.as_ref().and_then(|p| p.seek.clone());
 
@@ -791,7 +802,7 @@ mod tests {
                 Box::pin(async { Err(AppError::Model(ModelError::Missing("m".into()))) })
             }),
             spawner: Box::new(|| Box::new(FakeSpawner { total_ms: 0 })),
-            playhead: Box::new(|_, _, _| fixed_playhead(0)),
+            playhead: Box::new(|_, _, _, _| fixed_playhead(0)),
         };
         Fx {
             _dir: dir,
@@ -980,6 +991,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn playhead_starts_at_the_requested_time_so_whisper_picks_that_window_first() {
+        let mut f = fx(info(&[]), 3, true, false);
+        let calls = with_whisper(&mut f, 70_000, 0);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (sn, log) = (seen.clone(), Arc::new(Mutex::new(Vec::new())));
+        let srt = f.deps.cache.srt_path("vid1", "tr");
+        f.deps.player = Box::new(move |_, _, _, _| {
+            let p = SnapPlayer {
+                path: srt.clone(),
+                srt: Arc::new(Mutex::new(Vec::new())),
+                close_on: usize::MAX,
+                log: log.clone(),
+            };
+            Box::pin(async move { Ok(Box::new(p) as Box<dyn SubPlayer>) })
+        });
+        // Like mpv's feed: the initial value is what the run passes in.
+        f.deps.playhead = Box::new(move |_, start_ms, _, _| {
+            sn.lock().unwrap().push(start_ms);
+            fixed_playhead(start_ms)
+        });
+        let opts = RunOptions {
+            start_secs: 40,
+            ..Default::default()
+        };
+        run("u", opts, &f.deps).await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec![40_000]);
+        assert_eq!(calls.lock().unwrap()[0], (27_000, 36_000));
+    }
+
+    #[tokio::test]
     async fn player_is_launched_at_the_start_time() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mut f = fx(info(&["en"]), 3, true, false);
@@ -1095,7 +1136,7 @@ mod tests {
             Box::pin(async move { Ok(Box::new(p) as Box<dyn SubPlayer>) })
         });
         // The playhead sits at 5 s: the auto cue shown there must survive.
-        f.deps.playhead = Box::new(|_, _, _| fixed_playhead(5_000));
+        f.deps.playhead = Box::new(|_, _, _, _| fixed_playhead(5_000));
         let r = run("u", RunOptions::default(), &f.deps).await.unwrap();
         assert!(r.first_sub_after.is_some());
         assert!(f.deps.cache.is_complete("vid1", "tr"));
@@ -1136,7 +1177,7 @@ mod tests {
         let log = with_player(&mut f, 2);
         let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let d = dropped.clone();
-        f.deps.playhead = Box::new(move |_, _, _| {
+        f.deps.playhead = Box::new(move |_, _, _, _| {
             let (tx, rx) = tokio::sync::watch::channel(0u64);
             let flag = DropFlag(d.clone());
             let h = tokio::spawn(async move {
@@ -1174,7 +1215,7 @@ mod tests {
         with_whisper(&mut f, 70_000, 0);
         whisper_cfg(&f, 30, 20);
         with_player(&mut f, usize::MAX);
-        f.deps.playhead = Box::new(|_, closed, _| {
+        f.deps.playhead = Box::new(|_, _, closed, _| {
             let (tx, rx) = tokio::sync::watch::channel(0u64);
             let h = tokio::spawn(async move {
                 let _tx = tx;
@@ -1207,7 +1248,7 @@ mod tests {
     fn driven_playhead(f: &mut Fx) -> Senders {
         let (ph_tx, ph_rx) = tokio::sync::watch::channel(0u64);
         let (sk_tx, sk_rx) = tokio::sync::watch::channel(crate::schedule::SeekSignal::default());
-        f.deps.playhead = Box::new(move |_, _, _| Playhead {
+        f.deps.playhead = Box::new(move |_, _, _, _| Playhead {
             rx: ph_rx.clone(),
             seek: Some(sk_rx.clone()),
             _guard: None,
