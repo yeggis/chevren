@@ -1,5 +1,7 @@
 //! OpenAI-compatible `chat/completions` adapter (OpenAI, Groq, Ollama, ...).
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 use super::engine::{Engine, EngineError, build_client, network_error, status_error};
@@ -10,10 +12,10 @@ pub struct OpenAiCompatEngine {
 }
 
 impl OpenAiCompatEngine {
-    pub fn new(base_url: String) -> Self {
+    pub fn new(base_url: String, timeout: Duration) -> Self {
         Self {
             base: base_url.trim_end_matches('/').to_string(),
-            client: build_client(),
+            client: build_client(timeout),
         }
     }
 }
@@ -53,6 +55,8 @@ mod tests {
     use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 
+    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
     struct NoAuthHeader;
     impl Match for NoAuthHeader {
         fn matches(&self, req: &Request) -> bool {
@@ -71,7 +75,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(status).set_body_json(body))
             .mount(&server)
             .await;
-        let engine = OpenAiCompatEngine::new(format!("{}/", server.uri()));
+        let engine = OpenAiCompatEngine::new(format!("{}/", server.uri()), TEST_TIMEOUT);
         (server, engine)
     }
 
@@ -89,7 +93,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
             .mount(&server)
             .await;
-        let engine = OpenAiCompatEngine::new(server.uri());
+        let engine = OpenAiCompatEngine::new(server.uri(), TEST_TIMEOUT);
         let out = engine.complete("m1", "test-key", "hi").await.unwrap();
         assert_eq!(out, "{\"lines\":[]}");
     }
@@ -103,9 +107,25 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
             .mount(&server)
             .await;
-        let engine = OpenAiCompatEngine::new(server.uri());
+        let engine = OpenAiCompatEngine::new(server.uri(), TEST_TIMEOUT);
         let out = engine.complete("m1", "", "hi").await.unwrap();
         assert_eq!(out, "{\"lines\":[]}");
+    }
+
+    #[tokio::test]
+    async fn slow_response_times_out_as_network() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(ok_body())
+                    .set_delay(Duration::from_millis(1500)),
+            )
+            .mount(&server)
+            .await;
+        let engine = OpenAiCompatEngine::new(server.uri(), Duration::from_millis(200));
+        let err = engine.complete("m1", "", "p").await.unwrap_err();
+        assert!(matches!(err, EngineError::Network(_)), "{err:?}");
     }
 
     #[tokio::test]

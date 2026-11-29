@@ -370,6 +370,8 @@ mod tests {
                     base_url: None,
                     models: vec!["m".into()],
                     api_keys: vec!["K".into()],
+                    thinking: None,
+                    timeout_secs: None,
                 }],
                 ..Config::default()
             };
@@ -547,6 +549,8 @@ mod tests {
                 base_url: None,
                 models: vec!["m".into()],
                 api_keys: vec![],
+                thinking: None,
+                timeout_secs: None,
             }],
             ..Config::default()
         };

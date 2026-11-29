@@ -35,14 +35,20 @@ pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 #
 # [[engines]]
 # kind = "gemini"
-# models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+# İlk model hızlı, sonrakiler yedektir.
+# models = ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
 # api_keys = ["YOUR_GEMINI_KEY"]
+# Gemini düşünme seviyesi (boşsa gönderilmez; bazı modeller "minimal" kabul etmez).
+# thinking = "low"
+# İstek başına zaman aşımı (sn); dolunca sıradaki modele geçilir. Varsayılan 20.
+# timeout_secs = 20
 #
 # [[engines]]
 # kind = "openai_compat"
 # base_url = "http://localhost:11434/v1"
 # models = ["YOUR_MODEL_NAME"]
 # api_keys = []
+# timeout_secs = 60
 "##;
 
 pub const ERR_NO_CAPTIONS: &str =

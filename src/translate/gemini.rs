@@ -1,5 +1,7 @@
 //! Google Gemini `generateContent` adapter.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 use super::engine::{Engine, EngineError, build_client, network_error, status_error};
@@ -9,15 +11,23 @@ const DEFAULT_BASE: &str = "https://generativelanguage.googleapis.com";
 pub struct GeminiEngine {
     base: String,
     client: reqwest::Client,
+    thinking: Option<String>,
 }
 
 impl GeminiEngine {
-    pub fn new(base_url: Option<String>) -> Self {
+    pub fn new(base_url: Option<String>, timeout: Duration) -> Self {
         let base = base_url.unwrap_or_else(|| DEFAULT_BASE.to_string());
         Self {
             base: base.trim_end_matches('/').to_string(),
-            client: build_client(),
+            client: build_client(timeout),
+            thinking: None,
         }
+    }
+
+    /// Sets `generationConfig.thinkingConfig.thinkingLevel`; `None` omits it.
+    pub fn with_thinking(mut self, thinking: Option<String>) -> Self {
+        self.thinking = thinking;
+        self
     }
 }
 
@@ -25,10 +35,13 @@ impl GeminiEngine {
 impl Engine for GeminiEngine {
     async fn complete(&self, model: &str, key: &str, prompt: &str) -> Result<String, EngineError> {
         let url = format!("{}/v1beta/models/{}:generateContent", self.base, model);
-        let body = json!({
+        let mut body = json!({
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3}
         });
+        if let Some(level) = &self.thinking {
+            body["generationConfig"]["thinkingConfig"] = json!({ "thinkingLevel": level });
+        }
         let resp = self
             .client
             .post(url)
@@ -59,6 +72,58 @@ mod tests {
     use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn ok_text() -> Value {
+        json!({"candidates": [{"content": {"parts": [{"text": "x"}]}}]})
+    }
+
+    #[tokio::test]
+    async fn thinking_level_is_sent_when_set() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({
+                "generationConfig": {"thinkingConfig": {"thinkingLevel": "low"}}
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(ok_text()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let engine =
+            GeminiEngine::new(Some(server.uri()), TEST_TIMEOUT).with_thinking(Some("low".into()));
+        assert_eq!(engine.complete("m1", "k", "p").await.unwrap(), "x");
+    }
+
+    #[tokio::test]
+    async fn thinking_config_is_absent_when_unset() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(ok_text()))
+            .mount(&server)
+            .await;
+        let engine = GeminiEngine::new(Some(server.uri()), TEST_TIMEOUT);
+        engine.complete("m1", "k", "p").await.unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        assert!(body["generationConfig"].get("thinkingConfig").is_none());
+    }
+
+    #[tokio::test]
+    async fn slow_response_times_out_as_network() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(ok_text())
+                    .set_delay(Duration::from_millis(1500)),
+            )
+            .mount(&server)
+            .await;
+        let engine = GeminiEngine::new(Some(server.uri()), Duration::from_millis(200));
+        let err = engine.complete("m1", "k", "p").await.unwrap_err();
+        assert!(matches!(err, EngineError::Network(_)), "{err:?}");
+    }
+
     async fn engine_with(status: u16, body: Value) -> (MockServer, GeminiEngine) {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -66,7 +131,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(status).set_body_json(body))
             .mount(&server)
             .await;
-        let engine = GeminiEngine::new(Some(format!("{}/", server.uri())));
+        let engine = GeminiEngine::new(Some(format!("{}/", server.uri())), TEST_TIMEOUT);
         (server, engine)
     }
 
@@ -85,7 +150,7 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        let engine = GeminiEngine::new(Some(server.uri()));
+        let engine = GeminiEngine::new(Some(server.uri()), TEST_TIMEOUT);
         let out = engine.complete("m1", "test-key", "hi").await.unwrap();
         assert_eq!(out, "{\"lines\":[]}");
     }
@@ -140,7 +205,7 @@ mod tests {
 
     #[tokio::test]
     async fn connection_refused_is_network() {
-        let e = GeminiEngine::new(Some("http://127.0.0.1:1".into()));
+        let e = GeminiEngine::new(Some("http://127.0.0.1:1".into()), TEST_TIMEOUT);
         let err = e.complete("m1", "test-key", "p").await.unwrap_err();
         assert!(matches!(err, EngineError::Network(_)));
         assert!(!err.to_string().contains("test-key"));

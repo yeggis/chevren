@@ -33,6 +33,12 @@ pub struct EngineConfig {
     pub models: Vec<String>,
     #[serde(default)]
     pub api_keys: Vec<String>,
+    /// Gemini `thinkingLevel` (e.g. "low"); omitted from requests when unset.
+    #[serde(default)]
+    pub thinking: Option<String>,
+    /// Per-request timeout in seconds (default 20).
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
 }
 
 impl std::fmt::Debug for EngineConfig {
@@ -41,6 +47,8 @@ impl std::fmt::Debug for EngineConfig {
             .field("kind", &self.kind)
             .field("base_url", &self.base_url)
             .field("models", &self.models)
+            .field("thinking", &self.thinking)
+            .field("timeout_secs", &self.timeout_secs)
             .field(
                 "api_keys",
                 &format_args!("[REDACTED; {}]", self.api_keys.len()),
@@ -244,6 +252,32 @@ models = ["llama"]
     }
 
     #[test]
+    fn engine_thinking_and_timeout_parse_and_default_to_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+[[engines]]
+kind = "gemini"
+models = ["m1"]
+thinking = "low"
+timeout_secs = 12
+
+[[engines]]
+kind = "gemini"
+models = ["m2"]
+"#,
+        )
+        .unwrap();
+        let cfg = Config::load_or_init(&path).unwrap();
+        assert_eq!(cfg.engines[0].thinking.as_deref(), Some("low"));
+        assert_eq!(cfg.engines[0].timeout_secs, Some(12));
+        assert_eq!(cfg.engines[1].thinking, None);
+        assert_eq!(cfg.engines[1].timeout_secs, None);
+    }
+
+    #[test]
     fn with_langs_overrides_only_given() {
         let c = Config::default().with_langs(Some("tr".into()), Some("en".into()));
         assert_eq!(
@@ -283,10 +317,13 @@ models = ["llama"]
             base_url: None,
             models: vec!["m".into()],
             api_keys: vec!["SECRET_KEY_ONE".into(), "SECRET_KEY_TWO".into()],
+            thinking: Some("low".into()),
+            timeout_secs: Some(7),
         };
         let out = format!("{e:?}");
         assert!(!out.contains("SECRET_KEY"));
         assert!(out.contains("REDACTED; 2"));
+        assert!(out.contains("thinking") && out.contains("timeout_secs"));
         let cfg = Config {
             engines: vec![e],
             ..Config::default()

@@ -2,8 +2,13 @@
 
 use std::time::Duration;
 
-/// Request timeout applied to every engine call.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Request timeout used when an engine does not set `timeout_secs`.
+pub const DEFAULT_TIMEOUT_SECS: u64 = 20;
+
+/// Per-engine request timeout from the optional config value.
+pub fn request_timeout(secs: Option<u64>) -> Duration {
+    Duration::from_secs(secs.unwrap_or(DEFAULT_TIMEOUT_SECS))
+}
 
 /// Failure modes of a single engine call. Never contains the API key.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -41,9 +46,9 @@ pub(crate) fn network_error(err: reqwest::Error) -> EngineError {
     EngineError::Network(err.without_url().to_string())
 }
 
-pub(crate) fn build_client() -> reqwest::Client {
+pub(crate) fn build_client(timeout: Duration) -> reqwest::Client {
     reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
+        .timeout(timeout)
         .build()
         .expect("reqwest client builds with static config")
 }

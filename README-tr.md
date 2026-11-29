@@ -22,9 +22,14 @@ target_lang = "tr"
 
 [[engines]]
 kind = "gemini"
-models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+# Önce hızlı model, diğerleri yedek. Ücretsiz katmanda yavaş modeller istek başına bir dakikadan fazla sürebilir.
+models = ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
 # Yedek anahtarlar yalnızca farklı bir Google Cloud projesinden geliyorsa kota ekler (limitler proje başınadır).
 api_keys = ["YOUR_GEMINI_KEY"]
+# Gemini düşünme seviyesi; boşsa istekte gönderilmez. Bazı modeller "minimal" kabul etmez.
+thinking = "low"
+# İstek başına zaman aşımı (sn, varsayılan 20); dolunca sıradaki modele geçilir.
+timeout_secs = 20
 
 # OpenAI uyumlu yerel sunucu (ör. Ollama)
 [[engines]]

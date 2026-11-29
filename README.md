@@ -22,9 +22,14 @@ target_lang = "tr"
 
 [[engines]]
 kind = "gemini"
-models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+# Fast model first, the rest are fallbacks. Slower models can take a minute or more per request on the free tier.
+models = ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
 # Backup keys only add quota if they come from a different Google Cloud project (limits are per project).
 api_keys = ["YOUR_GEMINI_KEY"]
+# Gemini thinking level; omitted from the request when unset. Some models reject "minimal".
+thinking = "low"
+# Per-request timeout in seconds (default 20); on timeout the next model is tried.
+timeout_secs = 20
 
 # Local model through an OpenAI-compatible server (e.g. Ollama)
 [[engines]]

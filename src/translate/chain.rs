@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::config::{ConfigError, EngineConfig, EngineKind};
 
-use super::engine::{Engine, EngineError};
+use super::engine::{Engine, EngineError, request_timeout};
 use super::gemini::GeminiEngine;
 use super::openai::OpenAiCompatEngine;
 use super::protocol::{BatchRequest, Reply, build_prompt, parse_reply};
@@ -62,13 +62,17 @@ impl EngineChain {
     pub fn from_config(engines: &[EngineConfig]) -> Result<Self, ConfigError> {
         let mut slots = Vec::new();
         for cfg in engines {
+            let timeout = request_timeout(cfg.timeout_secs);
             let engine: Arc<dyn Engine> = match cfg.kind {
-                EngineKind::Gemini => Arc::new(GeminiEngine::new(cfg.base_url.clone())),
+                EngineKind::Gemini => Arc::new(
+                    GeminiEngine::new(cfg.base_url.clone(), timeout)
+                        .with_thinking(cfg.thinking.clone()),
+                ),
                 EngineKind::OpenaiCompat => {
                     let url = cfg.base_url.clone().ok_or_else(|| {
                         ConfigError::Parse("openai_compat engine requires base_url".into())
                     })?;
-                    Arc::new(OpenAiCompatEngine::new(url))
+                    Arc::new(OpenAiCompatEngine::new(url, timeout))
                 }
             };
             let keys: Vec<String> = if cfg.api_keys.is_empty() {
@@ -555,12 +559,16 @@ mod tests {
                 base_url: None,
                 models: vec!["g1".into(), "g2".into()],
                 api_keys: vec!["k1".into(), "k2".into()],
+                thinking: None,
+                timeout_secs: None,
             },
             EngineConfig {
                 kind: EngineKind::OpenaiCompat,
                 base_url: Some("http://localhost:11434/v1".into()),
                 models: vec!["llama".into()],
                 api_keys: vec![],
+                thinking: None,
+                timeout_secs: None,
             },
         ];
         let chain = EngineChain::from_config(&engines).unwrap();
@@ -588,6 +596,8 @@ mod tests {
             base_url: None,
             models: vec!["m".into()],
             api_keys: vec![],
+            thinking: None,
+            timeout_secs: None,
         }];
         assert!(matches!(
             EngineChain::from_config(&engines),
