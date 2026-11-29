@@ -90,6 +90,8 @@ api_keys = []
 "gemini-3.6-flash" = 0
 ```
 
+To spend fewer requests, translation goes out in big batches (`batch_lines`, default 120; the first request stays small, `first_batch_lines = 8`, so the first subtitle is quick), and Whisper windows more than about a minute ahead of the playhead are held back and translated together; the window being watched is never held.
+
 `CHEVREN_DEBUG=1` prints a request summary (per model, 429s, waits) at the end of a run.
 
 **Privacy warning:** on the Gemini free tier, Google may use your submitted text (the subtitles) to improve its products and train models. Use a paid key or a local engine if that matters to you. Never share your config file; it holds your API keys.

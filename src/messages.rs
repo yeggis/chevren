@@ -12,7 +12,7 @@ pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 # target_lang = "tr"
 
 # Çeviri toplu iş boyutları.
-# batch_lines = 30
+# batch_lines = 120
 # first_batch_lines = 8
 # context_lines = 5
 # Bir cümle olarak birlikte çevrilen en çok altyazı satırı.

@@ -40,7 +40,7 @@ where
     F: FnMut(&[Cue]) -> Fut,
     Fut: Future<Output = ControlFlow<()>>,
 {
-    translate_cues_ctx(source, &[], false, chain, cfg, on_batch).await
+    translate_cues_ctx(source, &[], false, true, chain, cfg, on_batch).await
 }
 
 /// Like [`translate_cues`], but the first request also sees `prefix` (source
@@ -48,10 +48,14 @@ where
 /// With `hold_tail`, an `open_tail` reply on the last batch withholds that
 /// last group too (see [`PipelineOutput::held`]) so a sentence cut at the
 /// end of `source` is translated whole together with what follows.
+/// `small_first` sends only `first_batch_lines` in the first request (for a
+/// fast first subtitle); without it every request is a regular batch, which
+/// saves requests when output is not waited for line by line.
 pub async fn translate_cues_ctx<F, Fut>(
     source: &[Cue],
     prefix: &[String],
     hold_tail: bool,
+    small_first: bool,
     chain: &EngineChain,
     cfg: &Config,
     mut on_batch: F,
@@ -60,8 +64,12 @@ where
     F: FnMut(&[Cue]) -> Fut,
     Fut: Future<Output = ControlFlow<()>>,
 {
-    let first = cfg.first_batch_lines.max(1);
     let regular = cfg.batch_lines.max(1);
+    let first = if small_first {
+        cfg.first_batch_lines.max(1)
+    } else {
+        regular
+    };
     let mut cues: Vec<Cue> = Vec::with_capacity(source.len());
     // Laid-out events before duration/gap finalization (which needs the next cue).
     let mut laid: Vec<Cue> = Vec::with_capacity(source.len());
@@ -285,6 +293,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_thousand_lines_need_at_most_fifteen_requests_with_defaults() {
+        let (f, chain) = setup(|_| Ok(()));
+        let out = translate_cues(&cues(1000), &chain, &Config::default(), |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        assert_eq!(out.untranslated, 0);
+        let n = sizes(&f).len();
+        assert!(n <= 15, "{n} requests: {:?}", sizes(&f));
+        assert_eq!(sizes(&f)[0], Config::default().first_batch_lines);
+    }
+
+    #[tokio::test]
+    async fn open_tails_at_every_batch_edge_stay_within_fifteen_requests() {
+        // Every non-final reply says its last sentence continues (3-line groups).
+        let (f, chain) = setup_plan(
+            |_| Ok(()),
+            |_, n| {
+                let mut v = vec![3; n / 3];
+                if n % 3 > 0 {
+                    v.push(n % 3);
+                }
+                (v, true)
+            },
+        );
+        translate_cues(&cues(1000), &chain, &Config::default(), |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        let n = sizes(&f).len();
+        assert!(n <= 15, "{n} requests: {:?}", sizes(&f));
+    }
+
+    #[tokio::test]
     async fn batches_are_first_small_then_regular() {
         let (f, chain) = setup(|_| Ok(()));
         let mut seen = Vec::new();
@@ -320,7 +362,7 @@ mod tests {
         // (hold_tail, expected held lines, expected output events)
         for (hold, held, events) in [(true, 3, 1), (false, 0, 2)] {
             let (_f, chain) = setup_plan(|_| Ok(()), plan);
-            let out = translate_cues_ctx(&cues(5), &[], hold, &chain, &cfg(8, 30, 5), |_| {
+            let out = translate_cues_ctx(&cues(5), &[], hold, true, &chain, &cfg(8, 30, 5), |_| {
                 std::future::ready(ControlFlow::Continue(()))
             })
             .await;
@@ -334,9 +376,15 @@ mod tests {
     async fn prefix_lines_fill_the_first_requests_context() {
         let (f, chain) = setup(|_| Ok(()));
         let prefix: Vec<String> = ["p0", "p1", "p2", "p3"].map(String::from).to_vec();
-        translate_cues_ctx(&cues(3), &prefix, false, &chain, &cfg(8, 30, 5), |_| {
-            std::future::ready(ControlFlow::Continue(()))
-        })
+        translate_cues_ctx(
+            &cues(3),
+            &prefix,
+            false,
+            true,
+            &chain,
+            &cfg(8, 30, 5),
+            |_| std::future::ready(ControlFlow::Continue(())),
+        )
         .await;
         assert_eq!(f.calls.lock().unwrap()[0].1, prefix);
     }

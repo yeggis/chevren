@@ -1700,7 +1700,7 @@ mod tests {
 
     #[tokio::test]
     async fn playing_run_adds_reloads_then_waits() {
-        let mut f = fx(info(&["en"]), 50, true, false);
+        let mut f = fx(info(&["en"]), 200, true, false);
         let log = with_player(&mut f, usize::MAX);
         let r = run("u", RunOptions::default(), &f.deps).await.unwrap();
         assert!(r.first_sub_after.is_some());
@@ -1715,7 +1715,7 @@ mod tests {
     async fn failing_reload_does_not_kill_the_run() {
         // Real run: mpv answered `sub-reload` with "error running command"
         // while still loading the media. The first subtitle already worked.
-        let mut f = fx(info(&["en"]), 50, true, false);
+        let mut f = fx(info(&["en"]), 200, true, false);
         let log = with_player_io(&mut f, usize::MAX, usize::MAX);
         let r = run("u", RunOptions::default(), &f.deps).await.unwrap();
         assert!(r.first_sub_after.is_some());
@@ -1729,7 +1729,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_last_reload_is_retried_and_then_completes() {
-        let mut f = fx(info(&["en"]), 50, true, false);
+        let mut f = fx(info(&["en"]), 200, true, false);
         let log = with_player_io(&mut f, usize::MAX, 2);
         run("u", RunOptions::default(), &f.deps).await.unwrap();
         assert!(f.deps.cache.is_complete("vid1", "tr"));

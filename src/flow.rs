@@ -31,6 +31,9 @@ pub const FIRST_WINDOW_MS: u64 = 10_000;
 const IDLE_POLL: Duration = Duration::from_millis(250);
 /// Trailing raw segments of the previous window shown to the repeat filter.
 const REPEAT_TAIL: usize = 2;
+/// Windows starting more than this far past the playhead are not urgent:
+/// they wait for company so several go out in one translation request.
+const LOOKAHEAD_BUDGET_MS: u64 = 60_000;
 
 /// Aborts the task when dropped (no task outlives the run).
 pub struct AbortOnDrop(pub tokio::task::JoinHandle<()>);
@@ -227,6 +230,15 @@ impl Publisher {
             st.windows_done.push(i);
         }
         st.cues.clone()
+    }
+
+    /// Counts windows translated together with another one as done.
+    pub fn mark_windows_done(&self, windows: &[usize]) {
+        self.state
+            .lock()
+            .unwrap()
+            .windows_done
+            .extend_from_slice(windows);
     }
 
     /// Records the window count once the audio ended and saves the state.
@@ -623,6 +635,9 @@ async fn wait_for_change(
 pub struct StageOutcome {
     pub untranslated: usize,
     pub merged: usize,
+    /// A translation request was already made (only the very first one is
+    /// kept small for a fast first subtitle).
+    pub first_sent: bool,
 }
 
 /// A silence longer than this between a held tail and the next window's
@@ -640,7 +655,9 @@ async fn translate_source(
     cfg: &Config,
     out: &mut StageOutcome,
 ) -> (usize, Vec<Cue>) {
-    let o = translate_cues_ctx(source, prefix, hold_tail, chain, cfg, |_| {
+    let small_first = !out.first_sent;
+    out.first_sent = true;
+    let o = translate_cues_ctx(source, prefix, hold_tail, small_first, chain, cfg, |_| {
         std::future::ready(ControlFlow::Continue(()))
     })
     .await;
@@ -664,7 +681,11 @@ pub async fn retranslate_pending(
     chain: &EngineChain,
     cfg: &Config,
 ) -> usize {
-    let mut out = StageOutcome::default();
+    // A resumed run has no first subtitle to hurry: regular batches only.
+    let mut out = StageOutcome {
+        first_sent: true,
+        ..StageOutcome::default()
+    };
     for run in pending_whisper_runs(&publisher.cues_snapshot()) {
         let (Some(first), Some(last)) = (run.first(), run.last()) else {
             continue;
@@ -753,6 +774,18 @@ async fn flush_held(
     ControlFlow::Continue(())
 }
 
+/// Queue positions of the window at `at` and the windows that directly
+/// follow it by index (as far as they are queued), in order.
+fn consecutive_from(queue: &[WindowOut], at: usize) -> Vec<usize> {
+    let mut run = vec![at];
+    let mut next = queue[at].index + 1;
+    while let Some(p) = queue.iter().position(|q| q.index == next) {
+        run.push(p);
+        next += 1;
+    }
+    run
+}
+
 /// Translates each window as it arrives (previous window's last lines as
 /// context), merges it into the running list and publishes. A sentence the
 /// engine reports as cut at the window's end (`open_tail`) is held back and
@@ -766,6 +799,8 @@ pub async fn translate_stage(
     playhead: Option<watch::Receiver<u64>>,
 ) -> StageOutcome {
     let mut out = StageOutcome::default();
+    let batch = cfg.batch_lines.max(1);
+    let mut ph_wait = playhead.clone();
     let mut prefix: Vec<String> = Vec::new();
     // Source cues of a sentence cut at the end of the previous window.
     let mut held: Vec<Cue> = Vec::new();
@@ -804,9 +839,67 @@ pub async fn translate_stage(
         let at = (0..queue.len())
             .min_by_key(|&i| (queue[i].end_ms <= ph, queue[i].start_ms))
             .unwrap_or(0);
-        let w = queue.swap_remove(at);
+        let run = consecutive_from(&queue, at);
+        let run_lines: usize = run.iter().map(|&i| queue[i].cues.len()).sum();
+        // Far ahead of the playhead nobody waits for it: hold the window
+        // until more arrive (one request instead of several), the playhead
+        // closes in, or the audio ends.
+        if !closed
+            && queue[at].start_ms > ph.saturating_add(LOOKAHEAD_BUDGET_MS)
+            && run_lines < batch
+        {
+            tokio::select! {
+                w = rx.recv() => match w {
+                    Some(w) => queue.push(w),
+                    None => closed = true,
+                },
+                _ = async {
+                    match &mut ph_wait {
+                        Some(r) => {
+                            if r.changed().await.is_err() {
+                                tokio::time::sleep(IDLE_POLL).await;
+                            }
+                        }
+                        None => std::future::pending().await,
+                    }
+                } => {}
+                _ = publisher.cancel.cancelled() => {}
+            }
+            continue;
+        }
+        // The window at the playhead goes alone and at once; one ahead of it
+        // takes the following queued windows along (up to one batch).
+        let mut take = vec![at];
+        if queue[at].start_ms > ph {
+            let mut lines = queue[at].cues.len();
+            for &i in run.iter().skip(1) {
+                if lines + queue[i].cues.len() > batch {
+                    break;
+                }
+                lines += queue[i].cues.len();
+                take.push(i);
+            }
+        }
+        let mut parts: Vec<WindowOut> = Vec::with_capacity(take.len());
+        let mut order = take.clone();
+        order.sort_unstable_by(|a, b| b.cmp(a));
+        for i in order {
+            parts.push(queue.swap_remove(i));
+        }
+        parts.sort_by_key(|p| p.index);
+        let extra: Vec<usize> = parts.iter().skip(1).map(|p| p.index).collect();
+        let tail_idx = parts.last().map_or(0, |p| p.index);
+        let mut parts = parts.into_iter();
+        let mut w = parts
+            .next()
+            .unwrap_or_else(|| unreachable!("one window taken"));
+        for p in parts {
+            w.end_ms = p.end_ms;
+            w.silent &= p.silent;
+            w.cues.extend(p.cues);
+        }
         let contiguous = last_idx.is_some_and(|l| w.index == l + 1);
-        last_idx = Some(w.index);
+        last_idx = Some(tail_idx);
         let joins = contiguous
             && match (held.last(), w.cues.first()) {
                 (Some(t), Some(f)) => f.start_ms.saturating_sub(t.end_ms) <= TAIL_JOIN_MAX_GAP_MS,
@@ -860,6 +953,7 @@ pub async fn translate_stage(
         // auto captions of its range (only when auto captions exist).
         let clear = w.silent && source.is_empty() && n_held == 0 && mode == Mode::AutoThenWhisper;
         publisher.merge_range(start, end, &translated, now_of(), Some(w.index), clear);
+        publisher.mark_windows_done(&extra);
         out.merged += 1;
         if (!translated.is_empty() || clear) && publisher.publish().await.is_break() {
             return out;
@@ -1080,6 +1174,128 @@ mod tests {
         let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
         assert_eq!(t, ["tr:a0", "tr:a1", "tr:a2", "tr:a3"]);
         assert_eq!(publisher.windows_done(), 4);
+    }
+
+    fn lines_win(index: usize, per_window: usize) -> WindowOut {
+        let start = index as u64 * 30_000;
+        let cues = (0..per_window)
+            .map(|k| {
+                cue(
+                    start + k as u64 * 1000,
+                    start + k as u64 * 1000 + 900,
+                    &format!("w{index}l{k}"),
+                )
+            })
+            .collect();
+        win(index, start, start + 30_000, cues)
+    }
+
+    fn seen_sizes(j: &Arc<Joiner>) -> Vec<usize> {
+        j.seen.lock().unwrap().iter().map(Vec::len).collect()
+    }
+
+    #[tokio::test]
+    async fn queued_windows_ahead_of_the_playhead_go_out_in_one_request() {
+        let (j, chain, publisher, _d) = setup(0);
+        let wins: Vec<WindowOut> = (0..5).map(|i| lines_win(i, 3)).collect();
+        let (tx, rx) = mpsc::channel(8);
+        for w in wins {
+            tx.send(w).await.unwrap();
+        }
+        drop(tx);
+        let (_ph_tx, ph_rx) = watch::channel(0u64);
+        let cfg = Config {
+            max_group_lines: 20,
+            ..Config::default()
+        };
+        let out =
+            translate_stage(rx, &chain, &cfg, Mode::WhisperOnly, &publisher, Some(ph_rx)).await;
+        // Window 0 holds the playhead (alone); 1..=4 share one request.
+        assert_eq!(seen_sizes(&j), vec![3, 12]);
+        assert_eq!(publisher.windows_done(), 5);
+        assert_eq!((out.merged, out.untranslated), (2, 0));
+        let first = j.seen.lock().unwrap()[1][0].clone();
+        assert_eq!(first, "w1l0");
+        assert_eq!(texts(&publisher).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn far_windows_wait_for_company_and_go_when_the_playhead_closes_in() {
+        let (j, chain, publisher, _d) = setup(0);
+        let (tx, rx) = mpsc::channel(8);
+        let (ph_tx, ph_rx) = watch::channel(0u64);
+        let publisher = Arc::new(publisher);
+        let chain = Arc::new(chain);
+        let (p2, c2) = (publisher.clone(), chain.clone());
+        let task = tokio::spawn(async move {
+            let cfg = Config {
+                max_group_lines: 20,
+                ..Config::default()
+            };
+            translate_stage(rx, &c2, &cfg, Mode::WhisperOnly, &p2, Some(ph_rx)).await
+        });
+        // Both windows start well over 60 s ahead of the playhead.
+        tx.send(lines_win(10, 3)).await.unwrap();
+        tx.send(lines_win(11, 3)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(seen_sizes(&j).is_empty(), "far windows must wait");
+        // The playhead gets within the look-ahead budget of window 10.
+        ph_tx.send(260_000).unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(seen_sizes(&j), vec![6], "one request for both");
+        drop(tx);
+        let out = task.await.unwrap();
+        assert_eq!(out.merged, 1);
+        assert_eq!(publisher.windows_done(), 2);
+    }
+
+    #[tokio::test]
+    async fn far_windows_go_out_once_a_batch_of_lines_is_waiting() {
+        let (j, chain, publisher, _d) = setup(0);
+        let (tx, rx) = mpsc::channel(8);
+        let (_ph_tx, ph_rx) = watch::channel(0u64);
+        let publisher = Arc::new(publisher);
+        let chain = Arc::new(chain);
+        let (p2, c2) = (publisher.clone(), chain.clone());
+        let cfg = Config {
+            batch_lines: 6,
+            max_group_lines: 20,
+            ..Config::default()
+        };
+        let task = tokio::spawn(async move {
+            translate_stage(rx, &c2, &cfg, Mode::WhisperOnly, &p2, Some(ph_rx)).await
+        });
+        tx.send(lines_win(10, 3)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(seen_sizes(&j).is_empty());
+        tx.send(lines_win(11, 3)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(seen_sizes(&j), vec![6]);
+        drop(tx);
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_window_at_the_playhead_is_not_held_for_far_ones() {
+        let (j, chain, publisher, _d) = setup(0);
+        let (tx, rx) = mpsc::channel(8);
+        let (_ph_tx, ph_rx) = watch::channel(100_000u64);
+        let publisher = Arc::new(publisher);
+        let chain = Arc::new(chain);
+        let (p2, c2) = (publisher.clone(), chain.clone());
+        let task = tokio::spawn(async move {
+            let cfg = Config {
+                max_group_lines: 20,
+                ..Config::default()
+            };
+            translate_stage(rx, &c2, &cfg, Mode::WhisperOnly, &p2, Some(ph_rx)).await
+        });
+        // Window 3 spans 90-120 s: the playhead is inside it.
+        tx.send(lines_win(3, 3)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(seen_sizes(&j), vec![3], "translated at once, alone");
+        drop(tx);
+        task.await.unwrap();
     }
 
     #[tokio::test]

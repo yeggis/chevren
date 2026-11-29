@@ -532,7 +532,7 @@ impl Default for Config {
         Config {
             source_lang: "en".into(),
             target_lang: "tr".into(),
-            batch_lines: 30,
+            batch_lines: 120,
             first_batch_lines: 8,
             context_lines: 5,
             max_group_lines: 4,
@@ -622,7 +622,7 @@ mod tests {
         let cfg = Config::load_or_init(&path).unwrap();
         assert_eq!(cfg.target_lang, "en");
         assert_eq!(cfg.source_lang, "en");
-        assert_eq!(cfg.batch_lines, 30);
+        assert_eq!(cfg.batch_lines, 120);
         assert_eq!(cfg.max_group_lines, 4);
     }
 

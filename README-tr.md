@@ -90,6 +90,8 @@ api_keys = []
 "gemini-3.6-flash" = 0
 ```
 
+Daha az istek harcamak için çeviri büyük gruplar halinde gider (`batch_lines`, varsayılan 120; ilk altyazı çabuk gelsin diye ilk istek küçük kalır, `first_batch_lines = 8`) ve izleme noktasının bir dakikadan fazla ilerisindeki Whisper pencereleri bekletilip birlikte çevrilir; izlenen pencere asla bekletilmez.
+
 `CHEVREN_DEBUG=1` çalışma sonunda bir istek özeti basar (model başına istek, 429, bekleme).
 
 **Gizlilik uyarısı:** Gemini ücretsiz katmanında gönderdiğin metinler (altyazılar) Google tarafından ürünlerini geliştirmek ve modelleri eğitmek için kullanılabilir. Bu seni ilgilendiriyorsa ücretli anahtar ya da yerel motor kullan. Ayar dosyasını kimseyle paylaşma; API anahtarların içinde.
