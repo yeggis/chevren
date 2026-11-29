@@ -2,7 +2,58 @@
 
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::cue::{Cue, Origin};
+
+/// Current `.cues.json` format version.
+pub const CUES_VERSION: u32 = 1;
+
+/// Merge state of one video/language: the laid-out cues plus Whisper progress.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CuesFile {
+    pub cues: Vec<Cue>,
+    /// Indices of Whisper windows already merged into `cues`.
+    pub windows_done: Vec<usize>,
+    /// Total Whisper windows once the audio length is known.
+    pub whisper_total_windows: Option<usize>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CueRec {
+    start_ms: u64,
+    end_ms: u64,
+    text: String,
+    origin: Origin,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CuesDisk {
+    version: u32,
+    windows_done: Vec<usize>,
+    whisper_total_windows: Option<usize>,
+    cues: Vec<CueRec>,
+}
+
+fn invalid(msg: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+/// Writes `data` to `path` via a temp file and rename (no partial file is ever visible).
+fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    fs::write(&tmp, data)?;
+    fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
 
 /// One cached video and the languages whose translation finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +108,74 @@ impl Cache {
             .join(format!("{}.done", sanitize(lang)))
     }
 
+    pub fn cues_path(&self, video_id: &str, lang: &str) -> PathBuf {
+        self.video_dir(video_id)
+            .join(format!("{}.cues.json", sanitize(lang)))
+    }
+
+    /// Atomically writes the merge state (`<lang>.cues.json`).
+    pub fn write_cues_atomic(&self, video_id: &str, lang: &str, f: &CuesFile) -> io::Result<()> {
+        let disk = CuesDisk {
+            version: CUES_VERSION,
+            windows_done: f.windows_done.clone(),
+            whisper_total_windows: f.whisper_total_windows,
+            cues: f
+                .cues
+                .iter()
+                .map(|c| CueRec {
+                    start_ms: c.start_ms,
+                    end_ms: c.end_ms,
+                    text: c.text.clone(),
+                    origin: c.origin,
+                })
+                .collect(),
+        };
+        let json = serde_json::to_vec_pretty(&disk).map_err(io::Error::other)?;
+        write_atomic(&self.cues_path(video_id, lang), &json)
+    }
+
+    /// Reads the merge state; `Ok(None)` when absent. A different `version`
+    /// or malformed JSON is an `InvalidData` error with a readable message.
+    pub fn read_cues(&self, video_id: &str, lang: &str) -> io::Result<Option<CuesFile>> {
+        let path = self.cues_path(video_id, lang);
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let v: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| invalid(format!("{}: bozuk JSON: {e}", path.display())))?;
+        let ver = v.get("version").and_then(|x| x.as_u64());
+        if ver != Some(u64::from(CUES_VERSION)) {
+            return Err(invalid(format!(
+                "{}: desteklenmeyen önbellek sürümü {:?} (beklenen {CUES_VERSION})",
+                path.display(),
+                ver
+            )));
+        }
+        let d: CuesDisk = serde_json::from_value(v)
+            .map_err(|e| invalid(format!("{}: bozuk içerik: {e}", path.display())))?;
+        Ok(Some(CuesFile {
+            cues: d
+                .cues
+                .into_iter()
+                .map(|c| Cue {
+                    start_ms: c.start_ms,
+                    end_ms: c.end_ms,
+                    text: c.text,
+                    origin: c.origin,
+                })
+                .collect(),
+            windows_done: d.windows_done,
+            whisper_total_windows: d.whisper_total_windows,
+        }))
+    }
+
+    /// Note (Plan 2): for Whisper runs, "complete" must mean the `.done` marker is
+    /// written only after every window in `whisper_total_windows` is in
+    /// `windows_done` and merged; an auto-caption-only run completes as before.
+    /// `.cues.json` alone never implies completeness. (Semantics only; the app
+    /// does not use this yet.)
     pub fn is_complete(&self, video_id: &str, lang: &str) -> bool {
         self.done_path(video_id, lang).is_file()
     }
@@ -198,5 +317,68 @@ mod tests {
             c.srt_path("a", "../b"),
             dir.path().join("a").join("___b.srt")
         );
+    }
+
+    fn sample() -> CuesFile {
+        CuesFile {
+            cues: vec![
+                Cue {
+                    start_ms: 0,
+                    end_ms: 1500,
+                    text: "Merhaba\ndünya".into(),
+                    origin: Origin::Auto,
+                },
+                Cue {
+                    start_ms: 2000,
+                    end_ms: 3000,
+                    text: "İkinci".into(),
+                    origin: Origin::Whisper,
+                },
+            ],
+            windows_done: vec![0, 2],
+            whisper_total_windows: Some(5),
+        }
+    }
+
+    #[test]
+    fn cues_path_name() {
+        let (dir, c) = cache();
+        assert_eq!(
+            c.cues_path("abc", "tr"),
+            dir.path().join("abc").join("tr.cues.json")
+        );
+    }
+
+    #[test]
+    fn cues_roundtrip_and_no_temp_left() {
+        let (_d, c) = cache();
+        assert_eq!(c.read_cues("v", "tr").unwrap(), None);
+        c.write_cues_atomic("v", "tr", &sample()).unwrap();
+        assert_eq!(c.read_cues("v", "tr").unwrap(), Some(sample()));
+        let mut s2 = sample();
+        s2.whisper_total_windows = None;
+        c.write_cues_atomic("v", "tr", &s2).unwrap();
+        assert_eq!(c.read_cues("v", "tr").unwrap(), Some(s2));
+        let names: Vec<_> = fs::read_dir(c.cues_path("v", "tr").parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["tr.cues.json".to_string()]);
+        assert!(!c.is_complete("v", "tr"));
+    }
+
+    #[test]
+    fn cues_version_mismatch_is_clear_error() {
+        let (_d, c) = cache();
+        c.write_cues_atomic("v", "tr", &sample()).unwrap();
+        let p = c.cues_path("v", "tr");
+        let txt = fs::read_to_string(&p)
+            .unwrap()
+            .replace("\"version\": 1", "\"version\": 99");
+        fs::write(&p, txt).unwrap();
+        let e = c.read_cues("v", "tr").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        assert!(e.to_string().contains("sürüm"), "{e}");
+        assert!(e.to_string().contains("99"), "{e}");
     }
 }

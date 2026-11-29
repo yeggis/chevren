@@ -5,6 +5,7 @@ pub mod asr;
 pub mod cache;
 pub mod config;
 pub mod cue;
+pub mod merge;
 pub mod messages;
 pub mod pipeline;
 pub mod player;
