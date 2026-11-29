@@ -14,140 +14,163 @@ fn version_prints_name_and_version() {
         .stdout(predicates::str::starts_with("chevren 2.0.0"));
 }
 
-#[test]
-fn cache_list_on_empty_cache_succeeds() {
-    let dir = tempfile::tempdir().unwrap();
-    chevren()
-        .env("XDG_CACHE_HOME", dir.path())
-        .args(["cache", "list"])
-        .assert()
-        .success();
-}
+// `directories` honours XDG_* only on Linux; elsewhere these tests would hit
+// the real user cache/config, so they run on Linux only.
+#[cfg(target_os = "linux")]
+mod xdg_redirected {
+    use super::*;
 
-#[test]
-fn config_path_prints_a_path() {
-    let dir = tempfile::tempdir().unwrap();
-    chevren()
-        .env("XDG_CONFIG_HOME", dir.path())
-        .args(["config", "path"])
-        .assert()
-        .success()
-        .stdout(predicates::str::contains("config.toml"));
-}
+    #[test]
+    fn cache_list_on_empty_cache_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        chevren()
+            .env("XDG_CACHE_HOME", dir.path())
+            .args(["cache", "list"])
+            .assert()
+            .success();
+    }
 
-#[test]
-fn invalid_input_fails_with_turkish_error() {
-    let cfg = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    chevren()
-        .env("XDG_CONFIG_HOME", cfg.path())
-        .env("XDG_CACHE_HOME", cache.path())
-        .args(["--no-play", "nonexistent://x"])
-        .assert()
-        .code(1)
-        .stderr(predicates::str::starts_with("chevren:"))
-        .stderr(predicates::str::contains("panicked").not());
-}
+    #[test]
+    fn config_path_prints_a_path() {
+        let dir = tempfile::tempdir().unwrap();
+        chevren()
+            .env("XDG_CONFIG_HOME", dir.path())
+            .args(["config", "path"])
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("config.toml"));
+    }
 
-fn seed(root: &std::path::Path) {
-    let d = root.join("chevren").join("dQw4w9WgXcQ");
-    std::fs::create_dir_all(&d).unwrap();
-    std::fs::write(
-        d.join("tr.srt"),
-        "1\n00:00:00,000 --> 00:00:01,000\nMerhaba\n",
-    )
-    .unwrap();
-    std::fs::write(d.join("tr.done"), "").unwrap();
-    std::fs::write(
-        d.join("meta.json"),
-        r#"{"title":"Deneme videosu","source":"u","created":1,"updated":1796000000,"kinds":{"tr":"auto"}}"#,
-    )
-    .unwrap();
-}
+    #[test]
+    fn invalid_input_fails_with_turkish_error() {
+        let cfg = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        chevren()
+            .env("XDG_CONFIG_HOME", cfg.path())
+            .env("XDG_CACHE_HOME", cache.path())
+            .args(["--no-play", "nonexistent://x"])
+            .assert()
+            .code(1)
+            .stderr(predicates::str::starts_with("chevren:"))
+            .stderr(predicates::str::contains("panicked").not());
+    }
 
-fn cached(root: &std::path::Path) -> Command {
-    let mut c = chevren();
-    c.env("XDG_CACHE_HOME", root);
-    c
-}
+    fn seed(root: &std::path::Path) {
+        let d = root.join("chevren").join("dQw4w9WgXcQ");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("tr.srt"),
+            "1\n00:00:00,000 --> 00:00:01,000\nMerhaba\n",
+        )
+        .unwrap();
+        std::fs::write(d.join("tr.done"), "").unwrap();
+        std::fs::write(
+            d.join("meta.json"),
+            r#"{"title":"Deneme videosu","source":"u","created":1,"updated":1796000000,"kinds":{"tr":"auto"}}"#,
+        )
+        .unwrap();
+    }
 
-#[test]
-fn cache_list_shows_title_langs_and_kind() {
-    let dir = tempfile::tempdir().unwrap();
-    seed(dir.path());
-    cached(dir.path())
-        .args(["cache", "list"])
-        .assert()
-        .success()
-        .stdout(predicates::str::contains("Deneme videosu"))
-        .stdout(predicates::str::contains("tr✓"))
-        .stdout(predicates::str::contains("otomatik"));
-}
+    fn cached(root: &std::path::Path) -> Command {
+        let mut c = chevren();
+        c.env("XDG_CACHE_HOME", root);
+        c
+    }
 
-#[test]
-fn cache_path_export_and_rm_resolve_a_url_without_network() {
-    let dir = tempfile::tempdir().unwrap();
-    seed(dir.path());
-    let url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
-    cached(dir.path())
-        .args(["cache", "path", url])
-        .assert()
-        .success()
-        .stdout(predicates::str::contains("dQw4w9WgXcQ"));
-    let out = dir.path().join("out.srt");
-    cached(dir.path())
-        .args(["cache", "export", url, "--lang", "tr"])
-        .arg(&out)
-        .assert()
-        .success();
-    assert!(std::fs::read_to_string(&out).unwrap().contains("Merhaba"));
-    cached(dir.path())
-        .args(["cache", "rm", url, "--lang", "tr"])
-        .assert()
-        .success()
-        .stdout(predicates::str::contains("tr.srt"));
-    cached(dir.path())
-        .args(["cache", "rm", url])
-        .assert()
-        .success()
-        .stdout(predicates::str::contains("tüm video"));
-    cached(dir.path())
-        .args(["cache", "rm", url])
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("önbellekte"));
-}
+    #[test]
+    fn cache_list_shows_title_langs_and_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path());
+        cached(dir.path())
+            .args(["cache", "list"])
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("Deneme videosu"))
+            .stdout(predicates::str::contains("tr✓"))
+            .stdout(predicates::str::contains("otomatik"));
+    }
 
-#[test]
-fn cache_restore_without_prev_fails_and_clear_yes_empties() {
-    let dir = tempfile::tempdir().unwrap();
-    seed(dir.path());
-    cached(dir.path())
-        .args(["cache", "restore", "dQw4w9WgXcQ", "--lang", "tr"])
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("önceki sürümü yok"));
-    cached(dir.path())
-        .args(["cache", "clear", "--yes"])
-        .assert()
-        .success();
-    cached(dir.path())
-        .args(["cache", "list"])
-        .assert()
-        .success()
-        .stderr(predicates::str::contains("önbellek boş"));
-}
+    #[test]
+    fn cache_path_export_and_rm_resolve_a_url_without_network() {
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path());
+        let url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        cached(dir.path())
+            .args(["cache", "path", url])
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("dQw4w9WgXcQ"));
+        let out = dir.path().join("out.srt");
+        cached(dir.path())
+            .args(["cache", "export", url, "--lang", "tr"])
+            .arg(&out)
+            .assert()
+            .success();
+        assert!(std::fs::read_to_string(&out).unwrap().contains("Merhaba"));
+        cached(dir.path())
+            .args(["cache", "rm", url, "--lang", "tr"])
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("tr.srt"));
+        cached(dir.path())
+            .args(["cache", "rm", url])
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("tüm video"));
+        cached(dir.path())
+            .args(["cache", "rm", url])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("önbellekte"));
+    }
 
-#[test]
-fn bad_chevren_link_is_rejected_before_anything_runs() {
-    let cfg = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    chevren()
-        .env("XDG_CONFIG_HOME", cfg.path())
-        .env("XDG_CACHE_HOME", cache.path())
-        .args(["chevren://open?v=--exec"])
-        .assert()
-        .code(1)
-        .stderr(predicates::str::contains("chevren://"));
-    assert!(std::fs::read_dir(cache.path()).unwrap().next().is_none());
+    #[test]
+    fn cache_clear_without_a_tty_and_without_yes_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path());
+        cached(dir.path())
+            .args(["cache", "clear"])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("--yes"));
+        cached(dir.path())
+            .args(["cache", "list"])
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("Deneme videosu"));
+    }
+
+    #[test]
+    fn cache_restore_without_prev_fails_and_clear_yes_empties() {
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path());
+        cached(dir.path())
+            .args(["cache", "restore", "dQw4w9WgXcQ", "--lang", "tr"])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("önceki sürümü yok"));
+        cached(dir.path())
+            .args(["cache", "clear", "--yes"])
+            .assert()
+            .success();
+        cached(dir.path())
+            .args(["cache", "list"])
+            .assert()
+            .success()
+            .stderr(predicates::str::contains("önbellek boş"));
+    }
+
+    #[test]
+    fn bad_chevren_link_is_rejected_before_anything_runs() {
+        let cfg = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        chevren()
+            .env("XDG_CONFIG_HOME", cfg.path())
+            .env("XDG_CACHE_HOME", cache.path())
+            .args(["chevren://open?v=--exec"])
+            .assert()
+            .code(1)
+            .stderr(predicates::str::contains("chevren://"));
+        assert!(std::fs::read_dir(cache.path()).unwrap().next().is_none());
+    }
 }

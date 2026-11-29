@@ -1,3 +1,6 @@
+// `directories` ignores XDG_* outside Linux; elsewhere this would touch real data.
+#![cfg(target_os = "linux")]
+
 use assert_cmd::Command;
 use predicates::prelude::*;
 

@@ -18,6 +18,9 @@ use crate::messages;
 
 /// Same video is asked about at most once in this time.
 pub const OFFER_TTL: Duration = Duration::from_secs(600);
+/// A pending notification that nobody answers is given up after this long.
+#[cfg(target_os = "linux")]
+const NOTIFY_WAIT_LIMIT: Duration = Duration::from_secs(300);
 /// The hook reads at most this many bytes of the clipboard.
 const HOOK_READ_LIMIT: u64 = 4096;
 
@@ -51,14 +54,37 @@ pub fn offer_for_line(line: &str, debounce: &mut Debounce, now: Instant) -> Opti
     debounce.should_offer(&id, now).then_some(id)
 }
 
+/// Escapes Pango markup characters; notification servers may render the
+/// title/body as markup, and the text can come from a video title.
+pub fn escape_markup(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\'' => out.push_str("&#39;"),
+            '"' => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `notify-send` arguments for a plain message. `--` comes before the
+/// positional arguments so text starting with `-` is never an option.
+pub fn notify_text_args(body: &str) -> Vec<String> {
+    vec!["--".into(), escape_markup("chevren"), escape_markup(body)]
+}
+
 pub fn notify_args(question: &str) -> Vec<String> {
-    vec![
+    let mut a = vec![
         format!("--action=open={}", messages::WATCH_ACTION_LABEL),
         "--wait".into(),
         "--expire-time=15000".into(),
-        "chevren".into(),
-        question.to_string(),
-    ]
+    ];
+    a.extend(notify_text_args(question));
+    a
 }
 
 /// True when `notify-send --wait` reported the "open" action.
@@ -120,30 +146,48 @@ pub async fn run_watch(
     ))
 }
 
+/// Runs `cmd` and returns its stdout, or `None` when it fails to start, exits
+/// without success or is still running after `limit`. On timeout (or when the
+/// future is dropped, e.g. at shutdown) the child is killed, never leaked.
+#[cfg(target_os = "linux")]
+async fn stdout_within(mut cmd: tokio::process::Command, limit: Duration) -> Option<String> {
+    use std::process::Stdio;
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let out = tokio::time::timeout(limit, child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 #[cfg(target_os = "linux")]
 async fn offer(exe: std::path::PathBuf, id: String, name: String) {
     use std::process::Stdio;
-    let out = tokio::process::Command::new("notify-send")
-        .args(notify_args(&messages::watch_question(&name)))
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await;
-    let Ok(out) = out else { return };
-    if !action_is_open(&String::from_utf8_lossy(&out.stdout)) {
+    let mut notify = tokio::process::Command::new("notify-send");
+    notify.args(notify_args(&messages::watch_question(&name)));
+    let Some(out) = stdout_within(notify, NOTIFY_WAIT_LIMIT).await else {
+        return;
+    };
+    if !action_is_open(&out) {
         return;
     }
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = tokio::process::Command::new(exe);
     cmd.arg(watch_url(&id))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
+    cmd.process_group(0);
+    // Not kill_on_drop: the run outlives this watcher. Waiting here reaps it.
+    if let Ok(mut child) = cmd.spawn() {
+        let _ = child.wait().await;
     }
-    let _ = cmd.spawn();
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -203,6 +247,41 @@ mod tests {
         assert!(a.contains(&"--wait".to_string()));
         assert_eq!(a[a.len() - 1], "x çevrilsin mi?");
         assert_eq!(a[a.len() - 2], "chevren");
+        assert_eq!(a[a.len() - 3], "--");
+    }
+
+    #[test]
+    fn notify_text_cannot_become_an_option_or_markup() {
+        let a = notify_text_args("-h <b>x</b> & 'y' \"z\"");
+        let dash = a.iter().position(|x| x == "--").unwrap();
+        // Everything after `--` is positional.
+        assert_eq!(dash, 0);
+        assert_eq!(
+            a[2],
+            "-h &lt;b&gt;x&lt;/b&gt; &amp; &#39;y&#39; &quot;z&quot;"
+        );
+        let q = notify_args(&messages::watch_question("-evil <i>"));
+        let dash = q.iter().position(|x| x == "--").unwrap();
+        assert!(q[..dash].iter().all(|x| x.starts_with("--")));
+        assert_eq!(q.len() - dash, 3);
+        assert!(q.last().unwrap().starts_with("-evil &lt;i&gt;"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn stdout_within_returns_output_and_kills_on_timeout() {
+        let mut ok = tokio::process::Command::new("sh");
+        ok.args(["-c", "echo open"]);
+        let got = stdout_within(ok, Duration::from_secs(5)).await;
+        assert_eq!(got.as_deref(), Some("open\n"));
+        let mut slow = tokio::process::Command::new("sh");
+        slow.args(["-c", "sleep 30"]);
+        let t = Instant::now();
+        assert_eq!(stdout_within(slow, Duration::from_millis(100)).await, None);
+        assert!(t.elapsed() < Duration::from_secs(5));
+        let mut missing = tokio::process::Command::new("/nonexistent/cmd");
+        missing.arg("x");
+        assert_eq!(stdout_within(missing, Duration::from_secs(1)).await, None);
     }
 
     #[test]

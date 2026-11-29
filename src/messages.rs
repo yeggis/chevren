@@ -292,3 +292,13 @@ pub const UNINSTALL_PACKAGE_HINT: &str =
 pub fn uninstall_done(n: usize) -> String {
     format!("{n} öğe silindi")
 }
+pub const CACHE_CLEAR_NEEDS_YES: &str =
+    "etkileşimli terminal yok; önbelleği silmek için --yes ver (hiçbir şey silinmedi)";
+pub fn err_cache_reserved(name: &str) -> String {
+    format!("\"{name}\" chevren'in iç klasörü; video değil, silinemez")
+}
+pub const ERR_SETUP_BAD_EXE_PATH: &str =
+    "program yolu boş ya da satır sonu/NUL karakteri içeriyor; kurulum yapılamadı";
+pub fn err_uninstall_unsafe(path: &str) -> String {
+    format!("güvenlik: chevren'e ait görünmeyen yol silinmez: {path}")
+}

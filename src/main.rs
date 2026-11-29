@@ -135,7 +135,7 @@ fn fail_for(input: Option<&str>, msg: impl std::fmt::Display) -> ExitCode {
         && chevren::setup::in_path("notify-send")
     {
         let _ = std::process::Command::new("notify-send")
-            .args(["chevren", &text])
+            .args(chevren::watch::notify_text_args(&text))
             .status();
     }
     fail(text)
@@ -159,6 +159,9 @@ fn confirm(question: &str) -> bool {
 
 fn cache_command(action: CacheAction) -> ExitCode {
     use std::io::IsTerminal;
+    if matches!(action, CacheAction::Clear { yes: false }) && !std::io::stdin().is_terminal() {
+        return fail(messages::CACHE_CLEAR_NEEDS_YES);
+    }
     let cache = Cache::new(Cache::default_root());
     let result: std::io::Result<()> = (|| {
         match action {
@@ -183,7 +186,7 @@ fn cache_command(action: CacheAction) -> ExitCode {
                 }
             }
             CacheAction::Clear { yes } => {
-                if !yes && std::io::stdin().is_terminal() && !confirm(messages::CACHE_ASK_CLEAR) {
+                if !yes && !confirm(messages::CACHE_ASK_CLEAR) {
                     eprintln!("{}", messages::INFO_CACHE_ABORTED);
                     return Ok(());
                 }
@@ -233,6 +236,9 @@ fn uninstall_data(yes: bool) -> ExitCode {
     }
     eprintln!("{}", messages::UNINSTALL_HEADER);
     eprint!("{}", u::format_plan(&items));
+    if mime_has {
+        eprintln!("  {:<14} {:>9}  {}", "mimeapps", "-", l.mimeapps.display());
+    }
     if !yes {
         if !std::io::stdin().is_terminal() {
             return fail(messages::UNINSTALL_NEEDS_YES);
