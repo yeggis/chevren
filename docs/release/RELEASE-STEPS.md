@@ -7,7 +7,7 @@ rewrite ──PR──▶ main ──etiket v2.0.0──▶ GitHub Actions ─�
                                                         └─▶ sen yayımla ──▶ AUR (updpkgsums)
 ```
 
-1. **PR'ı gözden geçir ve birleştir.** `docs/release/v2.0.0-pr.md` içeriği PR açıklamasıdır:
+1. **PR'ı gözden geçir ve birleştir.** (Windows CI işi `src/watch.rs` içindeki kullanılmayan `watch_url` içe aktarması yüzünden kırmızı; birleştirmeden önce düzelt.) `docs/release/v2.0.0-pr.md` içeriği PR açıklamasıdır:
    `gh pr create --base main --head rewrite --title "chevren v2.0.0" --body-file docs/release/v2.0.0-pr.md`
    Önce `rewrite` dalındaki son CI'nin (CI + Distros) yeşil olduğunu kontrol et, sonra birleştir.
 2. **Etiketle ve gönder** (birleştirilmiş `main` üzerinde):
