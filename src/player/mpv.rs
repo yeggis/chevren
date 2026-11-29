@@ -434,22 +434,21 @@ pub fn fallback_commands(style: &SubtitleStyle) -> Vec<String> {
     if style.box_kind != BoxKind::Glass {
         return Vec::new();
     }
-    let set = |k: &str, v: &str| command_json(&["set_property", k, v], 0);
-    vec![
-        set("sub-border-style", "background-box"),
-        set(
+    let props = [
+        ("sub-border-style", "background-box".to_string()),
+        (
             "sub-back-color",
-            &mpv_color(&style.background_color, style.background_opacity),
+            mpv_color(&style.background_color, style.background_opacity),
         ),
-        set(
+        (
             "sub-shadow-offset",
-            &format!("{}", (style.padding_y * style.font_size).round()),
+            format!("{}", (style.padding_y * style.font_size).round()),
         ),
         // In this border style the outline size is the box's padding; the
         // glass look had set it to 0 (no outline).
-        set(
+        (
             "sub-outline-size",
-            &format!(
+            format!(
                 "{}",
                 if style.edge == Edge::Outline {
                     OUTLINE_BOXED
@@ -458,8 +457,17 @@ pub fn fallback_commands(style: &SubtitleStyle) -> Vec<String> {
                 }
             ),
         ),
-    ]
+    ];
+    props
+        .iter()
+        .enumerate()
+        .map(|(i, (k, v))| command_json(&["set_property", k, v], FALLBACK_ID_BASE + i as u64))
+        .collect()
 }
+
+/// Fallback commands carry ids from here up, so replies to them cannot be
+/// confused with the id-0 replies of `observe_property` and the box params.
+const FALLBACK_ID_BASE: u64 = 100;
 
 /// Name and value of an mpv `property-change` event line.
 pub fn parse_property_change(line: &str) -> Option<(String, serde_json::Value)> {
@@ -480,12 +488,15 @@ pub fn parse_sub_text_event(line: &str) -> Option<String> {
     Some(data.as_str().unwrap_or("").to_string())
 }
 
-/// True for the reply (success or not) to one of our request-id-0 commands.
-pub fn is_param_reply(line: &str) -> bool {
+/// True for the reply (success or not) to one of our fallback commands.
+pub fn is_fallback_reply(line: &str) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
         return false;
     };
-    v["request_id"].as_u64() == Some(0) && v["error"].as_str().is_some()
+    v["request_id"]
+        .as_u64()
+        .is_some_and(|id| (FALLBACK_ID_BASE..FALLBACK_ID_BASE + 100).contains(&id))
+        && v["error"].as_str().is_some()
 }
 
 /// True for the failed reply to one of our parameter commands.
@@ -559,6 +570,7 @@ pub fn parse_passes_reply(line: &str) -> Option<serde_json::Value> {
     Some(v["data"].clone())
 }
 
+#[cfg(unix)]
 fn passes_query() -> String {
     let v =
         serde_json::json!({"command":["get_property","vo-passes"],"request_id":PASSES_REQUEST_ID});
@@ -568,12 +580,16 @@ fn passes_query() -> String {
 /// The vo-passes backstop (a log line can be missed): first look this long
 /// after the box is first shown, then every `PASSES_RECHECK` while mpv has
 /// not rendered anything, at most `PASSES_TRIES` times.
+#[cfg(unix)]
 const PASSES_FIRST_CHECK: Duration = Duration::from_millis(1500);
+#[cfg(unix)]
 const PASSES_RECHECK: Duration = Duration::from_millis(1500);
+#[cfg(unix)]
 const PASSES_TRIES: u32 = 4;
 
 /// The box is switched off only after the subtitle text has stayed empty
 /// this long, so a cue-to-cue switch does not flash it.
+#[cfg(unix)]
 const BLUR_OFF_DELAY: Duration = Duration::from_millis(250);
 
 /// What the box observer does with a `sub-text` change.
@@ -606,6 +622,7 @@ fn debug_warn(msg: &str) {
 }
 
 /// Properties the observer watches (mpv observer ids 1-3).
+#[cfg(unix)]
 const OBSERVE: [&str; 3] = ["sub-text", "osd-dimensions", "current-vo"];
 
 /// Watches `sub-text` and the video size over a second IPC connection and
@@ -653,7 +670,8 @@ async fn run_blur_observer(
     // Lines come through a channel so the debounce timer can race them
     // (`read_line` itself is not cancellation safe).
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let reader = tokio::spawn(async move {
+    // Aborting the observer drops this guard, which stops the reader too.
+    let _reader = AbortOnDrop(tokio::spawn(async move {
         let mut rd = tokio::io::BufReader::new(rd);
         loop {
             let mut line = String::new();
@@ -666,7 +684,7 @@ async fn run_blur_observer(
                 }
             }
         }
-    });
+    }));
     let mut active = false;
     let mut text = String::new();
     let mut osd: Option<Frame> = None;
@@ -776,7 +794,7 @@ async fn run_blur_observer(
                 let wait = tokio::time::timeout(Duration::from_secs(2), async {
                     while left > 0 {
                         match rx.recv().await {
-                            Some(l) if is_param_reply(&l) => left -= 1,
+                            Some(l) if is_fallback_reply(&l) => left -= 1,
                             Some(_) => {}
                             None => break,
                         }
@@ -793,7 +811,17 @@ async fn run_blur_observer(
             }
         }
     }
-    reader.abort();
+}
+
+/// Aborts its task when dropped.
+#[cfg(unix)]
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+#[cfg(unix)]
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[cfg(unix)]
@@ -896,7 +924,12 @@ impl Mpv {
                         shader_file,
                     });
                 }
-                Err(PlayerError::Unsupported) => return Err(PlayerError::Unsupported),
+                Err(PlayerError::Unsupported) => {
+                    if let Some(f) = &shader_file {
+                        let _ = std::fs::remove_file(f);
+                    }
+                    return Err(PlayerError::Unsupported);
+                }
                 Err(e) => last = e,
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1424,11 +1457,25 @@ mod tests {
     }
 
     #[test]
-    fn param_replies_are_told_from_events() {
-        assert!(is_param_reply(r#"{"request_id":0,"error":"success"}"#));
-        assert!(is_param_reply(r#"{"request_id":0,"error":"nope"}"#));
-        assert!(!is_param_reply(r#"{"event":"log-message","text":"x"}"#));
-        assert!(!is_param_reply(r#"{"request_id":9,"error":"success"}"#));
+    fn fallback_replies_are_told_from_other_replies_and_events() {
+        assert!(is_fallback_reply(r#"{"request_id":100,"error":"success"}"#));
+        assert!(is_fallback_reply(r#"{"request_id":103,"error":"nope"}"#));
+        assert!(!is_fallback_reply(r#"{"request_id":0,"error":"success"}"#));
+        assert!(!is_fallback_reply(r#"{"event":"log-message","text":"x"}"#));
+        assert!(!is_fallback_reply(r#"{"request_id":9,"error":"success"}"#));
+    }
+
+    #[test]
+    fn fallback_commands_have_unique_ids_apart_from_param_commands() {
+        let ids: Vec<u64> = fallback_commands(&Preset::Glass.base())
+            .iter()
+            .map(|l| {
+                serde_json::from_str::<serde_json::Value>(l).unwrap()["request_id"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(ids, vec![100, 101, 102, 103]);
     }
 
     #[test]
@@ -1613,13 +1660,7 @@ mod tests {
                 }
                 let ev = "{\"event\":\"property-change\",\"id\":3,\"name\":\"current-vo\",\"data\":\"x11\"}\n";
                 r.get_mut().write_all(ev.as_bytes()).await.unwrap();
-                let mut got = Vec::new();
-                for _ in 0..3 {
-                    let mut l = String::new();
-                    r.read_line(&mut l).await.unwrap();
-                    got.push(l);
-                }
-                got
+                fallback_exchange(&mut r).await
             });
             let task = tokio::spawn(run_blur_observer(
                 sock,
@@ -1627,8 +1668,7 @@ mod tests {
                 "/s.glsl".into(),
             ));
             let got = server.await.unwrap();
-            assert!(got[0].contains("sub-border-style") && got[0].contains("background-box"));
-            assert!(got[1].contains("sub-back-color") && got[2].contains("sub-shadow-offset"));
+            assert_fallback_commands(&got);
             let _ = task.await;
         }
 
@@ -1646,19 +1686,103 @@ mod tests {
                 }
                 let ev = "{\"event\":\"log-message\",\"prefix\":\"vo/gpu-next/libplacebo\",\"level\":\"error\",\"text\":\"Failed executing hook, disabling\\n\"}\n";
                 r.get_mut().write_all(ev.as_bytes()).await.unwrap();
-                let mut got = Vec::new();
-                for _ in 0..3 {
-                    let mut l = String::new();
-                    r.read_line(&mut l).await.unwrap();
-                    got.push(l);
-                }
-                got
+                fallback_exchange(&mut r).await
             });
             let style = crate::config::Preset::Glass.base();
             let task = tokio::spawn(run_blur_observer(sock, style, "/s.glsl".into()));
             let got = server.await.unwrap();
-            assert!(got[0].contains("sub-border-style") && got[0].contains("background-box"));
+            assert_fallback_commands(&got);
             let _ = task.await;
+        }
+
+        #[tokio::test]
+        async fn observer_falls_back_when_the_render_pass_is_missing() {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("m.sock");
+            let listener = UnixListener::bind(&sock).unwrap();
+            let server = tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut r = BufReader::new(s);
+                for _ in 0..4 {
+                    let mut l = String::new();
+                    r.read_line(&mut l).await.unwrap();
+                }
+                let t = "{\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"hi\"}\n";
+                r.get_mut().write_all(t.as_bytes()).await.unwrap();
+                // The 12 box parameters, then (after the first check) the query.
+                for _ in 0..12 {
+                    let mut l = String::new();
+                    r.read_line(&mut l).await.unwrap();
+                }
+                let mut q = String::new();
+                r.read_line(&mut q).await.unwrap();
+                assert!(
+                    q.contains("vo-passes") && q.contains("\"request_id\":9"),
+                    "{q}"
+                );
+                let reply = "{\"request_id\":9,\"error\":\"success\",\"data\":{\"fresh\":[{\"desc\":\"other\"}],\"redraw\":[]}}\n";
+                r.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                fallback_exchange(&mut r).await
+            });
+            let style = crate::config::Preset::Glass.base();
+            let task = tokio::spawn(run_blur_observer(sock, style, "/s.glsl".into()));
+            let got = server.await.unwrap();
+            assert_fallback_commands(&got);
+            let _ = task.await;
+        }
+
+        /// Reads the 4 fallback commands, first sends stray id-0 replies and
+        /// checks the client keeps waiting, then answers properly and checks
+        /// the client closes.
+        async fn fallback_exchange(r: &mut BufReader<tokio::net::UnixStream>) -> Vec<String> {
+            let mut got = Vec::new();
+            for _ in 0..4 {
+                let mut l = String::new();
+                r.read_line(&mut l).await.unwrap();
+                got.push(l);
+            }
+            let stray = "{\"request_id\":0,\"error\":\"success\"}\n".repeat(4);
+            r.get_mut().write_all(stray.as_bytes()).await.unwrap();
+            let mut l = String::new();
+            let early = tokio::time::timeout(Duration::from_millis(300), r.read_line(&mut l)).await;
+            assert!(early.is_err(), "client closed on stray id-0 replies: {l:?}");
+            for i in 0..4 {
+                let reply = format!("{{\"request_id\":{},\"error\":\"success\"}}\n", 100 + i);
+                r.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            }
+            let mut l = String::new();
+            let end = tokio::time::timeout(Duration::from_secs(2), r.read_line(&mut l))
+                .await
+                .expect("client did not close after the real replies");
+            assert_eq!(end.unwrap(), 0);
+            got
+        }
+
+        fn assert_fallback_commands(got: &[String]) {
+            assert_eq!(got.len(), 4);
+            assert!(got[0].contains("sub-border-style") && got[0].contains("background-box"));
+            assert!(got[1].contains("sub-back-color"));
+            assert!(got[2].contains("sub-shadow-offset"));
+            assert!(got[3].contains("sub-outline-size"));
+            for (i, l) in got.iter().enumerate() {
+                assert!(l.contains(&format!("\"request_id\":{}", 100 + i)), "{l}");
+            }
+        }
+
+        #[tokio::test]
+        async fn abort_on_drop_stops_the_task() {
+            let alive = std::sync::Arc::new(());
+            let a2 = alive.clone();
+            let g = AbortOnDrop(tokio::spawn(async move {
+                let _keep = a2;
+                std::future::pending::<()>().await;
+            }));
+            tokio::task::yield_now().await;
+            assert_eq!(std::sync::Arc::strong_count(&alive), 2);
+            drop(g);
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            assert_eq!(std::sync::Arc::strong_count(&alive), 1);
         }
 
         #[tokio::test]

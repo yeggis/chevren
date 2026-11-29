@@ -436,7 +436,7 @@ pub fn layout_group(text: &str, src: &[Cue], lang: &str, rules: &LayoutRules) ->
         };
         if debug {
             let chars = lay.width(a, b) as u64;
-            let ms = c.end_ms - c.start_ms;
+            let ms = c.end_ms.saturating_sub(c.start_ms);
             if ms > 0 && chars * 1000 > ms * u64::from(rules.max_cps) {
                 eprintln!(
                     "[chevren layout] {chars} chars in {ms} ms exceeds {} cps: {:?}",
@@ -456,7 +456,7 @@ pub fn finalize_timing(cues: &mut [Cue], rules: &LayoutRules) {
     for i in 0..n {
         let next_start = cues.get(i + 1).map(|c| c.start_ms);
         let c = &mut cues[i];
-        if c.end_ms - c.start_ms < rules.min_duration_ms {
+        if c.end_ms.saturating_sub(c.start_ms) < rules.min_duration_ms {
             let want = c.start_ms + rules.min_duration_ms;
             let limit = next_start.unwrap_or(want);
             c.end_ms = c.end_ms.max(want.min(limit));
@@ -469,7 +469,7 @@ pub fn finalize_timing(cues: &mut [Cue], rules: &LayoutRules) {
             // Gap 0 (not Netflix's 2 frames): with a background box any gap
             // makes the box vanish and reappear.
             let new_end = next_start;
-            let old_dur = c.end_ms - c.start_ms;
+            let old_dur = c.end_ms.saturating_sub(c.start_ms);
             let new_dur = new_end.saturating_sub(c.start_ms);
             let floor = old_dur.min(rules.min_duration_ms);
             if new_end > c.start_ms
@@ -481,7 +481,7 @@ pub fn finalize_timing(cues: &mut [Cue], rules: &LayoutRules) {
         }
     }
     for c in cues.iter_mut() {
-        let dur = c.end_ms - c.start_ms;
+        let dur = c.end_ms.saturating_sub(c.start_ms);
         if dur > rules.max_duration_ms && rules.max_duration_ms > 0 {
             let chars = c.text.chars().filter(|ch| *ch != '\n').count() as u64;
             // Clamp only when the text is still readable in the shorter time.
@@ -748,5 +748,27 @@ mod tests {
         finalize_timing(&mut v, &r);
         assert_eq!(v[0].end_ms, 7000);
         assert_eq!(v[1].end_ms, 32000);
+    }
+
+    #[test]
+    fn finalize_timing_survives_inverted_and_unordered_cues() {
+        let mut v = vec![cue(5000, 1000, "inverted"), cue(2000, 3000, "next")];
+        finalize_timing(&mut v, &rules());
+        assert_eq!(v.len(), 2);
+        let mut single = vec![cue(9000, 100, "x")];
+        finalize_timing(&mut single, &rules());
+        let mut over = vec![
+            cue(8000, 2000, "a"),
+            cue(1000, 500, "b"),
+            cue(0, 40000, "c"),
+        ];
+        finalize_timing(&mut over, &rules());
+    }
+
+    #[test]
+    fn layout_group_survives_inverted_source_span() {
+        let src = [cue(9000, 1000, "a"), cue(8000, 500, "b")];
+        let out = layout_group("bir iki üç dört beş altı yedi sekiz", &src, "tr", &rules());
+        assert!(!out.is_empty());
     }
 }

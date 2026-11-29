@@ -91,6 +91,8 @@ pub fn parse_vtt(s: &str, origin: Origin) -> Result<Vec<Cue>, SubtitleError> {
             None => return Err(malformed(start + 1, "block without timing line")),
         };
         let (start_ms, end_ms) = parse_timing(block[t], start + t + 1)?;
+        // An inverted timing line must not yield a negative duration.
+        let end_ms = end_ms.max(start_ms);
         let text = block[t + 1..]
             .iter()
             .map(|l| strip_tags(l).trim().to_string())
@@ -126,7 +128,8 @@ pub fn clean_auto(cues: Vec<Cue>) -> Vec<Cue> {
         cue.text = lines.join("\n");
         if let Some(prev) = out.last_mut() {
             if prev.end_ms > cue.start_ms {
-                prev.end_ms = cue.start_ms;
+                // Never before the previous cue's own start (unordered input).
+                prev.end_ms = cue.start_ms.max(prev.start_ms);
             }
         }
         out.push(cue);
@@ -232,5 +235,24 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].end_ms, 2_000);
         assert_eq!(out[1].end_ms, 4_000);
+    }
+
+    #[test]
+    fn parse_vtt_clamps_inverted_timing() {
+        let vtt = "WEBVTT\n\n00:00:05.000 --> 00:00:01.000\nx\n";
+        let cues = parse_vtt(vtt, Origin::Channel).unwrap();
+        assert!(cues[0].end_ms >= cues[0].start_ms);
+    }
+
+    #[test]
+    fn clean_auto_never_yields_end_before_start() {
+        let c = |s, e, t: &str| Cue {
+            start_ms: s,
+            end_ms: e,
+            text: t.into(),
+            origin: Origin::Auto,
+        };
+        let out = clean_auto(vec![c(5_000, 9_000, "late"), c(1_000, 3_000, "early")]);
+        assert!(out.iter().all(|c| c.end_ms >= c.start_ms), "{out:?}");
     }
 }
