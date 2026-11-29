@@ -215,6 +215,8 @@ chevren <URL> --refresh-whisper                   # redo only the Whisper part, 
 
 `--refresh` keeps the last completed version as `tr.prev.srt`; `cache restore` swaps it back (run it again to undo). Entries made before content ids existed show as "eski" (old) in the list and are not migrated.
 
+When every translation key or model has hit its limit (for example the Gemini free tier on a long video), chevren prints one notice on stderr and keeps going: the remaining lines stay in the source language, and the count is reported at the end.
+
 ## Whisper model
 
 Speech recognition for videos without captions uses a local Whisper model (ggml files from `ggerganov/whisper.cpp`, SHA-256 verified). The default is `large-v3-turbo-q5_0` (~574 MB).

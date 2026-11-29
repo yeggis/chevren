@@ -169,6 +169,9 @@ pub fn warn_glass_fallback(reason: &str) -> String {
     format!("chevren: cam efekti kullanılamadı ({reason}); altyazı düz kutu arka planına geçti")
 }
 
+/// Printed once on stderr when every engine slot is dead (quota spent).
+pub const WARN_QUOTA_EXHAUSTED: &str = "chevren: çeviri kotası doldu; kalan satırlar kaynak dilde, daha sonra `chevren <url>` ile devam edilebilir";
+
 /// Printed on stderr when mpv never loaded the newest subtitle batch.
 pub const WARN_LAST_RELOAD_FAILED: &str =
     "chevren: son altyazı parçası oynatıcıya yüklenemedi; önbellek tamamlandı sayılmadı";

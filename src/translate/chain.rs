@@ -4,6 +4,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::config::{ConfigError, EngineConfig, EngineKind};
@@ -42,6 +43,8 @@ pub struct Translation {
 pub struct EngineChain {
     slots: Vec<Slot>,
     dead: Mutex<Vec<bool>>,
+    /// How often "every slot is dead" was noticed (the notice prints once).
+    exhausted: AtomicUsize,
     /// Source language = target language: lines pass through, no engine call.
     passthrough: bool,
 }
@@ -60,6 +63,7 @@ impl EngineChain {
         EngineChain {
             slots,
             dead,
+            exhausted: AtomicUsize::new(0),
             passthrough: false,
         }
     }
@@ -70,6 +74,7 @@ impl EngineChain {
         EngineChain {
             slots: Vec::new(),
             dead: Mutex::new(Vec::new()),
+            exhausted: AtomicUsize::new(0),
             passthrough: true,
         }
     }
@@ -195,7 +200,26 @@ impl EngineChain {
     }
 
     fn mark_dead(&self, i: usize) {
-        self.dead.lock().unwrap_or_else(|e| e.into_inner())[i] = true;
+        let all_dead = {
+            let mut d = self.dead.lock().unwrap_or_else(|e| e.into_inner());
+            d[i] = true;
+            d.iter().all(|x| *x)
+        };
+        // The last slot just died: tell the user once; Whisper keeps going
+        // and the rest can be translated by a later run.
+        if all_dead && self.exhausted.fetch_add(1, Ordering::SeqCst) == 0 {
+            eprintln!("{}", crate::messages::WARN_QUOTA_EXHAUSTED);
+        }
+    }
+
+    /// Whether every slot died during this chain's life (and the notice was shown).
+    pub fn exhaustion_announced(&self) -> bool {
+        self.exhausted.load(Ordering::SeqCst) > 0
+    }
+
+    #[cfg(test)]
+    fn announce_count(&self) -> usize {
+        self.exhausted.load(Ordering::SeqCst)
     }
 
     async fn attempt(&self, req: &BatchRequest) -> Outcome {
@@ -393,6 +417,30 @@ mod tests {
             ]
         );
         assert_eq!(out.groups, vec![g(0, 0, "tr:a", true)]);
+    }
+
+    #[tokio::test]
+    async fn exhaustion_is_announced_once_when_every_slot_is_dead() {
+        let f = fake(|m, _, lines| {
+            if m == "m1" {
+                Err(EngineError::RateLimited)
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m1", "k"), slot(&f, "m2", "k")]);
+        chain.translate(&req(&["a"])).await;
+        assert!(!chain.exhaustion_announced(), "one slot still lives");
+        let f2 = fake(|_, _, _| Err(EngineError::RateLimited));
+        let dead = EngineChain::new(vec![slot(&f2, "m1", "k"), slot(&f2, "m2", "k")]);
+        assert!(!dead.exhaustion_announced());
+        dead.translate(&req(&["a"])).await;
+        assert!(dead.exhaustion_announced());
+        // Later batches neither call the dead slots nor announce again.
+        let before = calls(&f2).len();
+        dead.translate(&req(&["b"])).await;
+        assert_eq!(calls(&f2).len(), before);
+        assert_eq!(dead.announce_count(), 1);
     }
 
     #[tokio::test]

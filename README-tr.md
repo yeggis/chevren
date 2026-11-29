@@ -215,6 +215,8 @@ chevren <URL> --refresh-whisper                   # yalnız Whisper kısmını y
 
 `--refresh`, son tamamlanmış sürümü `tr.prev.srt` olarak saklar; `cache restore` onu geri getirir (bir daha çalıştırırsan geri alınır). İçerik kimliğinden önce oluşan kayıtlar listede "eski" görünür ve taşınmaz.
 
+Tüm çeviri anahtarları ve modelleri sınırına dayanınca (örneğin uzun bir videoda Gemini ücretsiz katmanı) chevren stderr'e tek bir uyarı yazar ve devam eder: kalan satırlar kaynak dilde kalır, sayısı sonda bildirilir.
+
 ## Whisper modeli
 
 Altyazısız videolarda konuşma tanıma yerel bir Whisper modeliyle yapılır (`ggerganov/whisper.cpp` ggml dosyaları, SHA-256 ile doğrulanır). Varsayılan `large-v3-turbo-q5_0` (~574 MB).
