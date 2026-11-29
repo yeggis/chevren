@@ -1,0 +1,83 @@
+name: Release
+
+# Runs only when a version tag is pushed (git tag v2.0.0 && git push origin v2.0.0).
+# Builds portable Linux x86_64 artifacts (tarball, deb, rpm) and attaches them to a DRAFT release;
+# publishing the draft is a manual step.
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  # Portable ggml: no -march=native (whisper-rs-sys forwards GGML_* env vars to cmake).
+  GGML_NATIVE: "OFF"
+
+jobs:
+  deb-tarball:
+    name: build (tarball + deb)
+    runs-on: ubuntu-latest
+    # Oldest supported glibc among the targets, so the binary runs on newer distros too.
+    container: ubuntu:22.04
+    steps:
+      - run: apt-get update && apt-get install -y git tar ca-certificates
+      - uses: actions/checkout@v4
+      - run: packaging/ci/deps.sh ubuntu
+      - name: Build
+        run: |
+          . "$HOME/.cargo/env"
+          test "v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" = "$GITHUB_REF_NAME"
+          cargo install cargo-deb --locked
+          cargo build --release --locked
+          packaging/ci/check-portable.sh target/release/chevren
+          packaging/ci/make-tarball.sh dist
+          cargo deb --no-build --output dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-tarball
+          path: dist/*
+          if-no-files-found: error
+
+  rpm:
+    name: build (rpm)
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - run: dnf install -y git tar
+      - uses: actions/checkout@v4
+      - run: packaging/ci/deps.sh fedora
+      - name: Build
+        run: |
+          . "$HOME/.cargo/env"
+          cargo install cargo-generate-rpm --locked
+          cargo build --release --locked
+          packaging/ci/check-portable.sh target/release/chevren
+          cargo generate-rpm --output dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: dist/*.rpm
+          if-no-files-found: error
+
+  release:
+    name: draft release
+    needs: [deb-tarball, rpm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release notes from CHANGELOG
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          awk -v v="$ver" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist && sha256sum * > SHA256SUMS && cd ..
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "chevren ${GITHUB_REF_NAME#v}" --notes-file notes.md dist/*

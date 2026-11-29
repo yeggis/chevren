@@ -4,6 +4,12 @@ on:
   push:
   pull_request:
 
+env:
+  # Portable builds: whisper-rs-sys forwards GGML_* env vars to cmake, so this turns off
+  # ggml's -march=native (a native build crashed with SIGILL on a different runner CPU).
+  # The AUR package builds on the user's own machine and keeps native code, see below.
+  GGML_NATIVE: "OFF"
+
 jobs:
   smoke:
     name: smoke (${{ matrix.name }})
@@ -58,6 +64,8 @@ jobs:
           . "$HOME/.cargo/env"
           command -v cargo-deb || cargo install cargo-deb --locked
           cargo build --release --locked
+          packaging/ci/check-portable.sh target/release/chevren
+          packaging/ci/make-tarball.sh dist
           cargo deb --no-build
           apt-get install -y ./target/debian/*.deb
           chevren --version
@@ -84,6 +92,7 @@ jobs:
           . "$HOME/.cargo/env"
           command -v cargo-generate-rpm || cargo install cargo-generate-rpm --locked
           cargo build --release --locked
+          packaging/ci/check-portable.sh target/release/chevren
           cargo generate-rpm
           dnf install -y target/generate-rpm/*.rpm
           chevren --version
@@ -91,12 +100,11 @@ jobs:
           ! test -e /usr/bin/chevren
 
   aur:
-    # Non-blocking: makepkg inside a container is fiddly (vulkan makedepends, non-root user).
+    # The PKGBUILD builds on the user's machine, so it keeps ggml's native CPU tuning (no GGML_NATIVE=OFF).
     name: package (arch, makepkg)
     runs-on: ubuntu-latest
     container: archlinux:latest
-    continue-on-error: true
     steps:
       - run: pacman -Syu --noconfirm --needed git tar base-devel sudo
       - uses: actions/checkout@v4
-      - run: packaging/ci/build-aur.sh
+      - run: env -u GGML_NATIVE packaging/ci/build-aur.sh
