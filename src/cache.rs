@@ -370,6 +370,12 @@ impl Cache {
 
     /// Removes one language of a video, or the whole video directory.
     pub fn rm(&self, video_id: &str, lang: Option<&str>) -> io::Result<Removed> {
+        if sanitize(video_id) == RUSTYPIPE_DIR {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                messages::err_cache_reserved(RUSTYPIPE_DIR),
+            ));
+        }
         let dir = self.video_dir(video_id);
         if !dir.is_dir() {
             return Err(not_found(messages::err_cache_not_found(video_id)));
@@ -414,6 +420,17 @@ impl Cache {
     /// Swaps `<lang>.prev.srt` with the current subtitles (so a second
     /// restore undoes the first). Returns whether the restored file is complete.
     pub fn restore(&self, video_id: &str, lang: &str) -> io::Result<bool> {
+        self.restore_with(video_id, lang, &|a, b| fs::rename(a, b))
+    }
+
+    /// `restore` with the forward renames injectable (fault-injection tests).
+    /// If a rename fails, the files go back where they were.
+    fn restore_with(
+        &self,
+        video_id: &str,
+        lang: &str,
+        rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<bool> {
         let prev = self.lang_file(video_id, lang, ".prev.srt");
         if !prev.is_file() {
             return Err(not_found(messages::err_cache_no_prev(video_id, lang)));
@@ -427,11 +444,21 @@ impl Cache {
         let (cur_exists, cur_done, prev_was_done) =
             (srt.is_file(), done.is_file(), prev_done.is_file());
         if cur_exists {
-            fs::rename(&srt, &tmp)?;
+            rename(&srt, &tmp)?;
         }
-        fs::rename(&prev, &srt)?;
+        if let Err(e) = rename(&prev, &srt) {
+            if cur_exists {
+                let _ = fs::rename(&tmp, &srt);
+            }
+            return Err(e);
+        }
         if cur_exists {
-            fs::rename(&tmp, &prev)?;
+            if let Err(e) = rename(&tmp, &prev) {
+                // Undo: the old prev goes back to prev, the current one to srt.
+                let _ = fs::rename(&srt, &prev);
+                let _ = fs::rename(&tmp, &srt);
+                return Err(e);
+            }
         }
         remove_if_exists(&done)?;
         remove_if_exists(&prev_done)?;
@@ -449,17 +476,37 @@ impl Cache {
     /// A completed `<lang>.srt` becomes `<lang>.prev.srt` (replacing an older
     /// one); an incomplete one is just deleted. `.done` is cleared either way.
     fn stash_current(&self, video_id: &str, lang: &str) -> io::Result<bool> {
+        self.stash_with(video_id, lang, &|a, b| fs::rename(a, b))
+    }
+
+    /// The older `.prev.srt` is only deleted after the new one is in place;
+    /// until then it waits under a temp name and is put back on failure.
+    fn stash_with(
+        &self,
+        video_id: &str,
+        lang: &str,
+        rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<bool> {
         let (srt, done) = (
             self.srt_path(video_id, lang),
             self.done_path(video_id, lang),
         );
         let prev = self.lang_file(video_id, lang, ".prev.srt");
         let prev_done = self.lang_file(video_id, lang, ".prev.done");
+        let old = self.lang_file(video_id, lang, ".prev.old.tmp");
         let keep = done.is_file() && srt.is_file();
         if keep {
-            remove_if_exists(&prev)?;
-            remove_if_exists(&prev_done)?;
-            fs::rename(&srt, &prev)?;
+            let had_prev = prev.is_file();
+            if had_prev {
+                rename(&prev, &old)?;
+            }
+            if let Err(e) = rename(&srt, &prev) {
+                if had_prev {
+                    let _ = fs::rename(&old, &prev);
+                }
+                return Err(e);
+            }
+            remove_if_exists(&old)?;
             fs::write(&prev_done, b"")?;
         } else {
             remove_if_exists(&srt)?;
@@ -493,6 +540,13 @@ impl Cache {
             }
         }
         Ok(kept)
+    }
+
+    /// rustypipe's own cache folder, created on demand.
+    pub fn rustypipe_dir(&self) -> PathBuf {
+        let d = self.root.join(RUSTYPIPE_DIR);
+        let _ = fs::create_dir_all(&d);
+        d
     }
 
     pub fn default_root() -> PathBuf {
@@ -622,8 +676,11 @@ impl Cache {
             let mut complete_langs = Vec::new();
             for f in fs::read_dir(entry.path())? {
                 let name = f?.file_name().to_string_lossy().into_owned();
-                if let Some(lang) = name.strip_suffix(".done") {
-                    complete_langs.push(lang.to_string());
+                match name.strip_suffix(".done") {
+                    Some(lang) if !lang.ends_with(".prev") => {
+                        complete_langs.push(lang.to_string());
+                    }
+                    _ => {}
                 }
             }
             complete_langs.sort();
@@ -978,6 +1035,80 @@ mod tests {
         );
         assert!(!c.is_complete("v", "tr"));
         assert!(c.restore("v", "en").is_err());
+    }
+
+    #[test]
+    fn stash_failure_keeps_the_old_prev_and_the_current() {
+        let (_d, c) = cache();
+        put(&c, "v", "tr", "eski", true);
+        c.refresh("v", "tr").unwrap();
+        put(&c, "v", "tr", "yeni", true);
+        let calls = std::cell::Cell::new(0);
+        let r = c.stash_with("v", "tr", &|a, b| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                Err(io::Error::other("boom"))
+            } else {
+                fs::rename(a, b)
+            }
+        });
+        assert!(r.is_err());
+        let prev = c.lang_file("v", "tr", ".prev.srt");
+        assert_eq!(fs::read_to_string(&prev).unwrap(), "eski");
+        assert_eq!(fs::read_to_string(c.srt_path("v", "tr")).unwrap(), "yeni");
+        assert!(!c.lang_file("v", "tr", ".prev.old.tmp").exists());
+    }
+
+    #[test]
+    fn restore_rolls_back_when_the_last_rename_fails() {
+        let (_d, c) = cache();
+        put(&c, "v", "tr", "eski", true);
+        c.refresh("v", "tr").unwrap();
+        put(&c, "v", "tr", "yeni", true);
+        for fail_at in [2, 3] {
+            let calls = std::cell::Cell::new(0);
+            let r = c.restore_with("v", "tr", &|a, b| {
+                calls.set(calls.get() + 1);
+                if calls.get() == fail_at {
+                    Err(io::Error::other("boom"))
+                } else {
+                    fs::rename(a, b)
+                }
+            });
+            assert!(r.is_err());
+            assert_eq!(
+                fs::read_to_string(c.lang_file("v", "tr", ".prev.srt")).unwrap(),
+                "eski",
+                "fail_at {fail_at}"
+            );
+            assert_eq!(
+                fs::read_to_string(c.srt_path("v", "tr")).unwrap(),
+                "yeni",
+                "fail_at {fail_at}"
+            );
+            assert!(!c.lang_file("v", "tr", ".swap.tmp").exists());
+        }
+    }
+
+    #[test]
+    fn list_ignores_prev_markers_and_rm_refuses_the_internal_folder() {
+        let (d, c) = cache();
+        put(&c, "v", "tr", "a", true);
+        c.refresh("v", "tr").unwrap();
+        put(&c, "v", "tr", "b", true);
+        assert_eq!(c.list().unwrap()[0].complete_langs, ["tr"]);
+        fs::create_dir_all(d.path().join(RUSTYPIPE_DIR)).unwrap();
+        let e = c.rm(RUSTYPIPE_DIR, None).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(d.path().join(RUSTYPIPE_DIR).is_dir());
+    }
+
+    #[test]
+    fn rustypipe_dir_is_created_on_demand() {
+        let (d, c) = cache();
+        let p = c.rustypipe_dir();
+        assert!(p.is_dir());
+        assert_eq!(p, d.path().join(RUSTYPIPE_DIR));
     }
 
     #[test]

@@ -215,7 +215,14 @@ fn cache_command(action: CacheAction) -> ExitCode {
     })();
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => fail(e),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput
+            ) =>
+        {
+            fail(e)
+        }
         Err(e) => io_fail(e),
     }
 }
@@ -270,6 +277,7 @@ fn uninstall_data(yes: bool) -> ExitCode {
             eprintln!("{}", messages::UNINSTALL_PACKAGE_HINT);
             ExitCode::SUCCESS
         }
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => fail(e),
         Err(e) => io_fail(e),
     }
 }

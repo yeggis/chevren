@@ -176,9 +176,10 @@ fn debug_on() -> bool {
     std::env::var_os("CHEVREN_DEBUG").is_some()
 }
 
-/// Where rustypipe keeps its cache file (never the working directory).
+/// Where rustypipe keeps its cache file (never the working directory);
+/// created here because rustypipe does not create it itself.
 fn rustypipe_dir() -> std::path::PathBuf {
-    crate::cache::Cache::default_root().join(crate::cache::RUSTYPIPE_DIR)
+    crate::cache::Cache::new(crate::cache::Cache::default_root()).rustypipe_dir()
 }
 
 async fn rustypipe_info(video_id: &str) -> Result<VideoInfo, String> {
