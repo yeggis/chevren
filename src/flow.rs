@@ -372,6 +372,13 @@ where
         }
     };
     let mut plan = WindowPlan::new(windower.grid());
+    // The windower may begin past window 0 (start time): treat that as a seek
+    // so the skipped windows become gaps and are filled in later.
+    if let Ok(Some(w)) = &first {
+        if w.index > 0 {
+            plan.seek(w.start_ms);
+        }
+    }
     let (mut playhead, mut seek) = (playhead, seek);
     let mut prefetched = Some(first);
     let mut tail: Vec<Segment> = Vec::new();

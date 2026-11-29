@@ -173,6 +173,17 @@ pub fn mpv_args(
     style: &SubtitleStyle,
     shader: Option<&Path>,
 ) -> Vec<String> {
+    mpv_args_at(media, socket, style, shader, 0)
+}
+
+/// [`mpv_args`] that starts playback `start_secs` into the media.
+pub fn mpv_args_at(
+    media: &str,
+    socket: &Path,
+    style: &SubtitleStyle,
+    shader: Option<&Path>,
+    start_secs: u64,
+) -> Vec<String> {
     let mut args = vec![
         format!("--input-ipc-server={}", socket.display()),
         "--force-window=yes".to_string(),
@@ -237,6 +248,9 @@ pub fn mpv_args(
         args.push("--vo=gpu-next".into());
         args.push(format!("--glsl-shaders={}", shader.display()));
         args.push("--glsl-shader-opts=active=0".into());
+    }
+    if start_secs > 0 {
+        args.push(format!("--start={start_secs}"));
     }
     args.push(media.to_string());
     args
@@ -998,6 +1012,7 @@ impl Mpv {
         media: &str,
         socket: &Path,
         style: &SubtitleStyle,
+        start_secs: u64,
     ) -> Result<Mpv, PlayerError> {
         let _ = std::fs::remove_file(socket);
         // Blur needs the shader on disk before mpv starts.
@@ -1013,7 +1028,7 @@ impl Mpv {
         } else {
             None
         };
-        let args = mpv_args(media, socket, style, shader_file.as_deref());
+        let args = mpv_args_at(media, socket, style, shader_file.as_deref(), start_secs);
         let mut child = tokio::process::Command::new("mpv")
             .args(args)
             .stdin(std::process::Stdio::null())
@@ -1145,6 +1160,17 @@ mod tests {
                 "URL",
             ]
         );
+    }
+
+    #[test]
+    fn mpv_args_start_goes_before_the_media() {
+        let p = Path::new("/s.sock");
+        let none = mpv_args_at("URL", p, &classic(), None, 0);
+        assert!(!none.iter().any(|a| a.starts_with("--start")));
+        let a = mpv_args_at("URL", p, &classic(), None, 42);
+        let n = a.len();
+        assert_eq!(a[n - 2], "--start=42");
+        assert_eq!(a[n - 1], "URL");
     }
 
     #[test]

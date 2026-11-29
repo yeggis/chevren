@@ -232,3 +232,41 @@ pub fn err_asr(detail: &str) -> String {
 pub fn err_audio(detail: &str) -> String {
     format!("ses okunamadı: {detail}")
 }
+
+pub const ERR_LINK_TOO_LONG: &str = "chevren:// bağlantısı çok uzun";
+pub const ERR_LINK_SHAPE: &str =
+    "geçersiz chevren:// bağlantısı (beklenen: chevren://open?v=<11 karakterlik id>&t=<saniye>)";
+pub const ERR_LINK_ID: &str = "chevren:// bağlantısında video kimliği (v) geçersiz";
+pub const ERR_LINK_TIME: &str =
+    "chevren:// bağlantısında başlangıç zamanı (t) geçersiz; 0 ile 86400 arasında tam sayı olmalı";
+pub fn err_link_param(name: &str) -> String {
+    format!("chevren:// bağlantısında kabul edilmeyen ya da tekrarlanan parametre: \"{name}\"")
+}
+
+pub const ERR_SETUP_NO_HOME: &str = "ev dizini bulunamadı";
+pub const ERR_SETUP_UNSUPPORTED: &str = "bu özellik bu platformda desteklenmiyor";
+pub const INFO_SETUP_WROTE: &str = "yazıldı";
+pub const INFO_SETUP_DB_UPDATED: &str = "masaüstü veritabanı güncellendi";
+pub const INFO_SETUP_MIME_SET: &str = "chevren:// bağlantıları artık chevren ile açılır";
+pub const INFO_SETUP_URL_DONE: &str = "kurulum tamam; geri almak için: chevren setup --remove";
+pub const INFO_SETUP_URL_REMOVED: &str = "chevren:// kaydı silindi";
+pub const INFO_SETUP_URL_NOT_FOUND: &str = "chevren:// kaydı zaten yok";
+pub const INFO_SETUP_WATCH_DONE: &str = "pano izleyici servisi açıldı ve her oturumda başlar; kapatmak için: chevren setup --watch --remove";
+pub const INFO_SETUP_WATCH_REMOVED: &str = "pano izleyici servisi kapatıldı ve silindi";
+pub const INFO_SETUP_WATCH_NOT_FOUND: &str = "pano izleyici servisi zaten yok";
+pub fn err_setup_cmd(cmd: &str, detail: &str) -> String {
+    format!("`{cmd}` çalışmadı: {detail}")
+}
+
+pub const ERR_WATCH_UNSUPPORTED: &str = "pano izleme yalnız Linux'ta (Wayland) desteklenir";
+pub fn err_watch_missing(cmd: &str, hint: &str) -> String {
+    format!("`{cmd}` bulunamadı; {hint}")
+}
+pub const HINT_WL_PASTE: &str = "wl-clipboard paketini kur (Wayland gerekir)";
+pub const HINT_NOTIFY_SEND: &str = "libnotify paketini kur ve bir bildirim servisi çalıştır";
+pub const INFO_WATCH_STARTED: &str =
+    "pano izleniyor; YouTube linki kopyalayınca sorulacak (Ctrl+C ile çık)";
+pub fn watch_question(title_or_id: &str) -> String {
+    format!("{title_or_id} çevrilsin mi?")
+}
+pub const WATCH_ACTION_LABEL: &str = "Aç";

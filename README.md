@@ -146,6 +146,18 @@ A small userscript adds a chevren button to the YouTube player (bottom-right con
 
 The script makes no network requests and collects nothing. It updates itself through Violentmonkey's normal update check whenever the `@version` in that file goes up. If the browser asks which program opens `chevren://` links, choose chevren.
 
+## One-click from YouTube
+
+`chevren setup` registers chevren as the handler of `chevren://` links for your user (no root): it writes `~/.local/share/applications/chevren-url.desktop` and runs `xdg-mime default`. After that the YouTube button (see above) opens the video in mpv at the time you paused it. `chevren setup --remove` undoes it. Linux only.
+
+```sh
+chevren setup                       # register chevren:// links
+chevren 'chevren://open?v=jNQXAC9IVRw&t=5'   # what the button does (t = start second)
+chevren <URL> --start 90            # start 90 s in (mpv and Whisper both begin there)
+```
+
+Links are validated strictly: only `open` with an 11-character video id and an optional `t` (0-86400); anything else is refused. Because no terminal is open when the browser starts chevren, errors are shown as a desktop notification (`notify-send`). With Whisper, transcription starts at the requested time and the skipped beginning is filled in afterwards.
+
 ## Cache
 
 Every video gets a folder in the cache (`chevren cache path <id|URL|file>` prints it). Local files are identified by their content (size plus the first and last 1 MiB), not their path, so moving or renaming a file keeps its subtitles. Wherever a command takes `<target>`, an id, a YouTube URL (`watch?v=`, `youtu.be/`, `shorts/`) or a local file works; URLs are resolved without any network access.

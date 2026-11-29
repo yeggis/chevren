@@ -146,6 +146,18 @@ Küçük bir userscript YouTube oynatıcısına chevren düğmesi ekler (sağ al
 
 Betik ağ isteği yapmaz, veri toplamaz. Dosyadaki `@version` yükseldikçe Violentmonkey'nin olağan güncelleme denetimiyle kendini günceller. Tarayıcı `chevren://` bağlantılarını hangi programın açacağını sorarsa chevren'i seç.
 
+## YouTube'dan tek tık
+
+`chevren setup`, chevren'i kullanıcın için `chevren://` bağlantılarının işleyicisi olarak kaydeder (root gerekmez): `~/.local/share/applications/chevren-url.desktop` dosyasını yazar ve `xdg-mime default` çalıştırır. Sonra YouTube düğmesi videoyu, durdurduğun saniyeden mpv'de açar. `chevren setup --remove` geri alır. Yalnız Linux.
+
+```sh
+chevren setup                       # chevren:// bağlantılarını kaydet
+chevren 'chevren://open?v=jNQXAC9IVRw&t=5'   # düğmenin yaptığı (t = başlangıç saniyesi)
+chevren <URL> --start 90            # 90. saniyeden başla (mpv ve Whisper oradan başlar)
+```
+
+Bağlantılar sıkı doğrulanır: yalnız `open`, 11 karakterlik video kimliği ve isteğe bağlı `t` (0-86400) kabul edilir; gerisi reddedilir. Tarayıcı chevren'i başlatınca açık terminal olmadığından hatalar masaüstü bildirimi (`notify-send`) olarak gösterilir. Whisper ile çeviri istenen andan başlar, atlanan baş kısım sonradan tamamlanır.
+
 ## Önbellek
 
 Her video önbellekte kendi klasörüne sahiptir (`chevren cache path <kimlik|URL|dosya>` yolunu yazar). Yerel dosyalar yola göre değil içeriğe göre tanınır (boyut + ilk ve son 1 MiB); dosyayı taşıyıp adını değiştirsen de altyazısı kaybolmaz. `<hedef>` yazan yere kimlik, YouTube bağlantısı (`watch?v=`, `youtu.be/`, `shorts/`) ya da yerel dosya yazabilirsin; bağlantılar ağa çıkmadan çözülür.

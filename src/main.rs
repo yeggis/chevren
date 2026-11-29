@@ -26,6 +26,9 @@ struct Cli {
     /// Redo only the Whisper part; caption-derived lines are kept
     #[arg(long)]
     refresh_whisper: bool,
+    /// Start playing this many seconds into the video
+    #[arg(long, value_name = "SEC")]
+    start: Option<u64>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -41,6 +44,15 @@ enum Command {
     Config {
         #[command(subcommand)]
         action: ConfigAction,
+    },
+    /// Register chevren:// links with the system (Linux); --watch sets up the clipboard watcher service
+    Setup {
+        /// Undo the registration
+        #[arg(long)]
+        remove: bool,
+        /// Manage the clipboard watcher systemd user service instead
+        #[arg(long)]
+        watch: bool,
     },
     /// Manage Whisper speech models
     Model {
@@ -101,6 +113,22 @@ enum ConfigAction {
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("chevren: {msg}");
     ExitCode::from(1)
+}
+
+/// Reports a failure; when started from a browser link there is no terminal,
+/// so the message also goes to a desktop notification.
+fn fail_for(input: Option<&str>, msg: impl std::fmt::Display) -> ExitCode {
+    use std::io::IsTerminal;
+    let text = msg.to_string();
+    if input.is_some_and(chevren::link::is_chevren_link)
+        && !std::io::stdout().is_terminal()
+        && chevren::setup::in_path("notify-send")
+    {
+        let _ = std::process::Command::new("notify-send")
+            .args(["chevren", &text])
+            .status();
+    }
+    fail(text)
 }
 
 fn io_fail(e: std::io::Error) -> ExitCode {
@@ -219,17 +247,31 @@ async fn main() -> ExitCode {
             }
         }
         Some(Command::Cache { action }) => cache_command(action),
+        Some(Command::Setup { remove, watch }) => match chevren::setup::run_setup(watch, remove) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fail(e),
+        },
         None => {
             let Some(input) = cli.input else {
                 let _ = Cli::command().print_help();
                 return ExitCode::from(2);
             };
+            let (input, link_start) = if chevren::link::is_chevren_link(&input) {
+                match chevren::link::parse_chevren_url(&input) {
+                    Ok(r) => (r.url, Some(r.start_secs)),
+                    Err(e) => return fail_for(Some(&input), e),
+                }
+            } else {
+                (input, None)
+            };
+            let from_link = link_start.is_some();
             let opts = RunOptions {
                 no_play: cli.no_play,
                 from: cli.from,
                 to: cli.to,
                 refresh: cli.refresh,
                 refresh_whisper: cli.refresh_whisper,
+                start_secs: cli.start.or(link_start).unwrap_or(0),
             };
             match run(&input, opts, &Deps::real()).await {
                 Ok(report) => {
@@ -238,7 +280,7 @@ async fn main() -> ExitCode {
                     }
                     ExitCode::SUCCESS
                 }
-                Err(e) => fail(e.user_message()),
+                Err(e) => fail_for(from_link.then_some("chevren://"), e.user_message()),
             }
         }
     }

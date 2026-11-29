@@ -137,3 +137,17 @@ fn cache_restore_without_prev_fails_and_clear_yes_empties() {
         .success()
         .stderr(predicates::str::contains("önbellek boş"));
 }
+
+#[test]
+fn bad_chevren_link_is_rejected_before_anything_runs() {
+    let cfg = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    chevren()
+        .env("XDG_CONFIG_HOME", cfg.path())
+        .env("XDG_CACHE_HOME", cache.path())
+        .args(["chevren://open?v=--exec"])
+        .assert()
+        .code(1)
+        .stderr(predicates::str::contains("chevren://"));
+    assert!(std::fs::read_dir(cache.path()).unwrap().next().is_none());
+}

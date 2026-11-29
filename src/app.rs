@@ -85,6 +85,8 @@ pub struct RunOptions {
     pub refresh: bool,
     /// Redo only the Whisper part; caption-derived cues are kept.
     pub refresh_whisper: bool,
+    /// Start playing (and, with Whisper, transcribing) this many seconds in.
+    pub start_secs: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -103,6 +105,7 @@ type PlayerFn = Box<
             &str,
             &Path,
             &SubtitleStyle,
+            u64,
         ) -> BoxFuture<'static, Result<Box<dyn SubPlayer>, PlayerError>>
         + Send
         + Sync,
@@ -159,10 +162,10 @@ impl Deps {
                 Box::pin(async move { fetch_text(&u).await })
             }),
             chain: None,
-            player: Box::new(|media, socket, style| {
+            player: Box::new(|media, socket, style, start_secs| {
                 let (m, s, st) = (media.to_string(), socket.to_path_buf(), style.clone());
                 Box::pin(async move {
-                    let mpv = Mpv::launch(&m, &s, &st).await?;
+                    let mpv = Mpv::launch(&m, &s, &st, start_secs).await?;
                     Ok(Box::new(mpv) as Box<dyn SubPlayer>)
                 })
             }),
@@ -242,8 +245,14 @@ async fn play_static(launch: PlayerLaunch, socket: &Path, srt: &Path) -> Result<
 /// A player launched in the background while metadata is still loading.
 type PlayerLaunch = Pin<Box<dyn Future<Output = Result<Box<dyn SubPlayer>, AppError>> + Send>>;
 
-fn spawn_player(deps: &Deps, media: &str, socket: &Path, style: &SubtitleStyle) -> PlayerLaunch {
-    let fut = (deps.player)(media, socket, style);
+fn spawn_player(
+    deps: &Deps,
+    media: &str,
+    socket: &Path,
+    style: &SubtitleStyle,
+    start_secs: u64,
+) -> PlayerLaunch {
+    let fut = (deps.player)(media, socket, style, start_secs);
     let mut guard = LaunchGuard {
         handle: Some(tokio::spawn(fut)),
         socket: socket.to_path_buf(),
@@ -335,7 +344,8 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     // overlaps with the yt-dlp lookup and the first translation request.
     let socket = socket_path();
     let has_player = !opts.no_play;
-    let launch = has_player.then(|| spawn_player(deps, input, &socket, &cfg.subtitle));
+    let launch =
+        has_player.then(|| spawn_player(deps, input, &socket, &cfg.subtitle, opts.start_secs));
     let info = (deps.info)(input).await?;
     stage(started, "info");
     let lang = cfg.target_lang.clone();
@@ -497,7 +507,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
             (deps.spawner)(),
             window_ms,
             DEFAULT_CONTEXT_MS,
-            0,
+            opts.start_secs.saturating_mul(1000),
             duration_ms(info.duration),
         )
         .with_first_window(FIRST_WINDOW_MS.min(window_ms));
@@ -769,7 +779,7 @@ mod tests {
                 Box::pin(async move { Ok(b) })
             }),
             chain: with_chain.then(|| chain(&engine_calls)),
-            player: Box::new(|_, _, _| Box::pin(async { Err(PlayerError::MpvMissing) })),
+            player: Box::new(|_, _, _, _| Box::pin(async { Err(PlayerError::MpvMissing) })),
             transcriber: Box::new(|_| {
                 Box::pin(async { Err(AppError::Model(ModelError::Missing("m".into()))) })
             }),
@@ -809,7 +819,7 @@ mod tests {
             let v = video.clone();
             Box::pin(async move { Ok(v) })
         });
-        f.deps.player = Box::new(move |_, _, _| {
+        f.deps.player = Box::new(move |_, _, _, _| {
             o2.lock().unwrap().push("player");
             Box::pin(async { Err(PlayerError::MpvMissing) })
         });
@@ -895,6 +905,44 @@ mod tests {
             *calls.lock().unwrap(),
             vec![(0, 13_000), (7_000, 36_000), (37_000, 33_000)]
         );
+    }
+
+    #[tokio::test]
+    async fn whisper_starts_at_the_requested_time_and_still_covers_the_start() {
+        let mut f = fx(info(&[]), 3, true, false);
+        let calls = with_whisper(&mut f, 70_000, 0);
+        let opts = RunOptions {
+            no_play: true,
+            start_secs: 40,
+            ..Default::default()
+        };
+        run("u", opts, &f.deps).await.unwrap();
+        // Window 1 (30-60 s, with 3 s context each side) comes first, then the
+        // rest in order; the skipped beginning is filled in afterwards.
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![(27_000, 36_000), (57_000, 13_000), (0, 33_000)]
+        );
+        let cf = cues_file(&f);
+        assert_eq!(cf.windows_done, vec![0, 1, 2]);
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+    }
+
+    #[tokio::test]
+    async fn player_is_launched_at_the_start_time() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut f = fx(info(&["en"]), 3, true, false);
+        let s = seen.clone();
+        f.deps.player = Box::new(move |_, _, _, start| {
+            s.lock().unwrap().push(start);
+            Box::pin(async { Err(PlayerError::MpvMissing) })
+        });
+        let opts = RunOptions {
+            start_secs: 42,
+            ..Default::default()
+        };
+        let _ = run("u", opts, &f.deps).await;
+        assert_eq!(*seen.lock().unwrap(), vec![42]);
     }
 
     #[tokio::test]
@@ -986,7 +1034,7 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let (s, l) = (snaps.clone(), log.clone());
         let srt = f.deps.cache.srt_path("vid1", "tr");
-        f.deps.player = Box::new(move |_, _, _| {
+        f.deps.player = Box::new(move |_, _, _, _| {
             let p = SnapPlayer {
                 path: srt.clone(),
                 srt: s.clone(),
@@ -1479,7 +1527,7 @@ mod tests {
     fn with_player_io(f: &mut Fx, close_on: usize, reload_fails: usize) -> Arc<Mutex<Vec<String>>> {
         let log = Arc::new(Mutex::new(Vec::new()));
         let l = log.clone();
-        f.deps.player = Box::new(move |_, _, _| {
+        f.deps.player = Box::new(move |_, _, _, _| {
             let l = l.clone();
             Box::pin(async move {
                 Ok(Box::new(Fake {
@@ -1568,7 +1616,7 @@ mod tests {
         f.deps.info = Box::new(|_| Box::pin(async { Err(SourceError::Fetch("boom".into())) }));
         let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let d = dropped.clone();
-        f.deps.player = Box::new(move |_, _, _| {
+        f.deps.player = Box::new(move |_, _, _, _| {
             let flag = DropFlag(d.clone());
             Box::pin(async move {
                 let _flag = flag;
