@@ -21,14 +21,22 @@ pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 # Çevrilmeden bırakılacak özel adlar.
 # protected_names = []
 
-# Altyazı görünümü (mpv). "box" yarı saydam koyu zemin çizer; videodaki
-# gömülü altyazıyı bastırır. "outline" yalnız konturlu yazıdır.
-# back_color: #AARRGGBB (AA = saydamlık).
+# Altyazı görünümü (mpv), YouTube'un altyazı ayarları gibi. Renkler #RRGGBB,
+# opaklıklar 0.0-1.0. Boyutlar 720 piksel yüksekliğe göre ölçeklenir.
+# Videoda gömülü altyazı varsa position = "top" dene.
 # [subtitle]
-# style = "box"
-# back_color = "#C0101418"
-# font_size = 44
-# margin_y = 40
+# font = "sans-serif"
+# font_size = 30
+# text_color = "#FFFFFF"
+# text_opacity = 1.0
+# background_color = "#000000"
+# background_opacity = 0.75   # 0 = zemin yok
+# box = true                  # false: zemin çizilmez
+# edge = "none"               # "none", "outline" ya da "shadow"
+# position = "bottom"         # "bottom" ya da "top"
+# margin = 24
+# blur = 0                    # 0-20; >0 ise altyazı arkasındaki video bulanır (deneysel)
+# Eski anahtarlar (style, back_color, margin_y) hâlâ okunur.
 
 # Altyazı yerleşimi (profesyonel altyazı kuralları): uzun cümleler en çok
 # max_lines satırlık ardışık altyazılara bölünür.
@@ -71,3 +79,18 @@ pub const INFO_FIRST_SUB: &str = "ilk altyazı";
 pub const INFO_UNTRANSLATED: &str = "çevrilemeyen satır";
 pub const INFO_CACHE_EMPTY: &str = "önbellek boş";
 pub const INFO_CACHE_CLEARED: &str = "silinen video";
+
+pub fn err_bad_color(key: &str, value: &str) -> String {
+    format!(
+        "[subtitle] {key}: geçersiz renk \"{value}\"; #RRGGBB biçiminde olmalı (örn. \"#FFFFFF\")"
+    )
+}
+pub fn err_bad_opacity(key: &str, value: f32) -> String {
+    format!("[subtitle] {key}: geçersiz opaklık {value}; 0.0 ile 1.0 arasında olmalı")
+}
+pub fn err_bad_choice(key: &str, value: &str, allowed: &str) -> String {
+    format!("[subtitle] {key}: geçersiz değer \"{value}\"; şunlardan biri olmalı: {allowed}")
+}
+pub fn err_bad_blur(value: u32) -> String {
+    format!("[subtitle] blur: geçersiz değer {value}; 0 ile 20 arasında olmalı")
+}

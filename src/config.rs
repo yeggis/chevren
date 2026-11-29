@@ -75,38 +75,210 @@ impl std::fmt::Debug for EngineConfig {
     }
 }
 
-/// How subtitles are drawn by the player.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Text edge style (YouTube's "edge style").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum SubtitleMode {
-    /// Translucent background box behind the text.
-    Box,
-    /// Plain outlined text.
+pub enum Edge {
+    None,
     Outline,
+    Shadow,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+/// Vertical subtitle position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Position {
+    Bottom,
+    Top,
+}
+
+/// Subtitle appearance (mpv). Mirrors YouTube's caption settings.
+/// Deserialised through `RawSubtitle`, which also accepts the Plan 1b keys
+/// `style`, `back_color` and `margin_y`; new keys win when both are given.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawSubtitle")]
 pub struct SubtitleStyle {
-    pub style: SubtitleMode,
-    /// mpv `#AARRGGBB` background colour (used by `box`).
-    pub back_color: String,
+    pub font: String,
+    /// Size in mpv's 720-px-high scaled space (about 4 % of the height).
     pub font_size: u32,
-    pub margin_y: u32,
+    /// `#RRGGBB`.
+    pub text_color: String,
+    pub text_opacity: f32,
+    /// `#RRGGBB`.
+    pub background_color: String,
+    pub background_opacity: f32,
+    pub edge: Edge,
+    #[serde(rename = "box")]
+    pub boxed: bool,
+    pub position: Position,
+    /// Distance from the video edge, in the same scaled space.
+    pub margin: u32,
+    /// Blur of the video behind the subtitles, 0 (off) to 20.
+    pub blur: u32,
 }
 
 impl Default for SubtitleStyle {
     fn default() -> Self {
         SubtitleStyle {
-            style: SubtitleMode::Box,
-            back_color: "#C0101418".into(),
-            font_size: 44,
-            margin_y: 40,
+            font: "sans-serif".into(),
+            font_size: 30,
+            text_color: "#FFFFFF".into(),
+            text_opacity: 1.0,
+            background_color: "#000000".into(),
+            background_opacity: 0.75,
+            edge: Edge::None,
+            boxed: true,
+            position: Position::Bottom,
+            margin: 24,
+            blur: 0,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawSubtitle {
+    font: Option<String>,
+    font_size: Option<u32>,
+    text_color: Option<String>,
+    text_opacity: Option<f32>,
+    background_color: Option<String>,
+    background_opacity: Option<f32>,
+    edge: Option<String>,
+    #[serde(rename = "box")]
+    boxed: Option<bool>,
+    position: Option<String>,
+    margin: Option<u32>,
+    blur: Option<u32>,
+    // Plan 1b keys, still read.
+    style: Option<String>,
+    back_color: Option<String>,
+    margin_y: Option<u32>,
+}
+
+/// Parses `#RRGGBB` into its three bytes.
+pub fn parse_rgb(s: &str) -> Option<[u8; 3]> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
+
+/// `#RRGGBB` + opacity (0.0-1.0) → mpv `#AARRGGBB`.
+pub fn mpv_color(rgb: &str, opacity: f32) -> String {
+    let [r, g, b] = parse_rgb(rgb).unwrap_or([0, 0, 0]);
+    let a = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{a:02X}{r:02X}{g:02X}{b:02X}")
+}
+
+fn check_color(key: &str, v: &str) -> Result<(), String> {
+    if parse_rgb(v).is_some() {
+        Ok(())
+    } else {
+        Err(messages::err_bad_color(key, v))
+    }
+}
+
+fn check_opacity(key: &str, v: f32) -> Result<(), String> {
+    if (0.0..=1.0).contains(&v) {
+        Ok(())
+    } else {
+        Err(messages::err_bad_opacity(key, v))
+    }
+}
+
+/// Plan 1b `back_color`: `#AARRGGBB` or `#RRGGBB` → (`#RRGGBB`, opacity).
+fn split_legacy_back(v: &str) -> Result<(String, f32), String> {
+    let bad = || messages::err_bad_color("back_color", v);
+    let h = v.strip_prefix('#').ok_or_else(bad)?;
+    if h.len() == 6 {
+        parse_rgb(v).ok_or_else(bad)?;
+        return Ok((v.to_uppercase(), 1.0));
+    }
+    if h.len() != 8 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad());
+    }
+    let a = u8::from_str_radix(&h[..2], 16).map_err(|_| bad())?;
+    Ok((format!("#{}", h[2..].to_uppercase()), f32::from(a) / 255.0))
+}
+
+impl TryFrom<RawSubtitle> for SubtitleStyle {
+    type Error = String;
+
+    fn try_from(r: RawSubtitle) -> Result<Self, String> {
+        let d = SubtitleStyle::default();
+        let mut boxed = d.boxed;
+        let mut legacy_edge = None;
+        match r.style.as_deref() {
+            None | Some("box") => {}
+            Some("outline") => {
+                boxed = false;
+                legacy_edge = Some(Edge::Outline);
+            }
+            Some(other) => return Err(messages::err_bad_choice("style", other, "box, outline")),
+        }
+        let (mut background_color, mut background_opacity) =
+            (d.background_color.clone(), d.background_opacity);
+        if let Some(b) = r.back_color.as_deref() {
+            (background_color, background_opacity) = split_legacy_back(b)?;
+        }
+        if let Some(c) = r.background_color {
+            background_color = c;
+        }
+        if let Some(o) = r.background_opacity {
+            background_opacity = o;
+        }
+        if let Some(b) = r.boxed {
+            boxed = b;
+        }
+        let text_color = r.text_color.unwrap_or(d.text_color);
+        let text_opacity = r.text_opacity.unwrap_or(d.text_opacity);
+        check_color("text_color", &text_color)?;
+        check_color("background_color", &background_color)?;
+        check_opacity("text_opacity", text_opacity)?;
+        check_opacity("background_opacity", background_opacity)?;
+        let edge = match r.edge.as_deref() {
+            Some("none") => Edge::None,
+            Some("outline") => Edge::Outline,
+            Some("shadow") => Edge::Shadow,
+            Some(other) => {
+                return Err(messages::err_bad_choice(
+                    "edge",
+                    other,
+                    "none, outline, shadow",
+                ));
+            }
+            // Without a box the text needs an edge to stay readable.
+            None => legacy_edge.unwrap_or(if boxed { Edge::None } else { Edge::Outline }),
+        };
+        let position = match r.position.as_deref() {
+            None | Some("bottom") => Position::Bottom,
+            Some("top") => Position::Top,
+            Some(other) => return Err(messages::err_bad_choice("position", other, "bottom, top")),
+        };
+        let blur = r.blur.unwrap_or(d.blur);
+        if blur > 20 {
+            return Err(messages::err_bad_blur(blur));
+        }
+        Ok(SubtitleStyle {
+            font: r.font.unwrap_or(d.font),
+            font_size: r.font_size.unwrap_or(d.font_size),
+            text_color,
+            text_opacity,
+            background_color,
+            background_opacity,
+            edge,
+            boxed,
+            position,
+            margin: r.margin.or(r.margin_y).unwrap_or(d.margin),
+            blur,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub source_lang: String,
@@ -221,24 +393,101 @@ mod tests {
         assert_eq!(cfg.max_group_lines, 4);
     }
 
+    fn parse_style(body: &str) -> Result<SubtitleStyle, ConfigError> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, format!("[subtitle]\n{body}")).unwrap();
+        Config::load_or_init(&path).map(|c| c.subtitle)
+    }
+
     #[test]
     fn subtitle_defaults() {
         let s = Config::default().subtitle;
-        assert_eq!(s.style, SubtitleMode::Box);
-        assert_eq!(s.back_color, "#C0101418");
-        assert_eq!((s.font_size, s.margin_y), (44, 40));
+        assert_eq!(s.font, "sans-serif");
+        assert_eq!((s.font_size, s.margin, s.blur), (30, 24, 0));
+        assert_eq!((s.text_color.as_str(), s.text_opacity), ("#FFFFFF", 1.0));
+        assert_eq!(
+            (s.background_color.as_str(), s.background_opacity),
+            ("#000000", 0.75)
+        );
+        assert_eq!(
+            (s.edge, s.boxed, s.position),
+            (Edge::None, true, Position::Bottom)
+        );
     }
 
     #[test]
     fn subtitle_section_parses_partially() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[subtitle]\nstyle = \"outline\"\nfont_size = 30\n").unwrap();
-        let s = Config::load_or_init(&path).unwrap().subtitle;
-        assert_eq!(s.style, SubtitleMode::Outline);
-        assert_eq!(s.font_size, 30);
-        assert_eq!(s.margin_y, 40);
-        assert_eq!(s.back_color, "#C0101418");
+        let s = parse_style("edge = \"shadow\"\nfont_size = 36\nposition = \"top\"\n").unwrap();
+        assert_eq!(
+            (s.edge, s.font_size, s.position),
+            (Edge::Shadow, 36, Position::Top)
+        );
+        assert_eq!(s.margin, 24);
+        assert!(s.boxed);
+    }
+
+    #[test]
+    fn mpv_color_converts_rgb_and_opacity() {
+        assert_eq!(mpv_color("#FFFFFF", 1.0), "#FFFFFFFF");
+        assert_eq!(mpv_color("#000000", 0.75), "#BF000000");
+        assert_eq!(mpv_color("#102030", 0.0), "#00102030");
+        assert_eq!(mpv_color("#ff8000", 0.5), "#80FF8000");
+    }
+
+    #[test]
+    fn legacy_keys_still_parse() {
+        let s = parse_style(
+            "style = \"box\"\nback_color = \"#C0101418\"\nmargin_y = 40\nfont_size = 44\n",
+        )
+        .unwrap();
+        assert!(s.boxed);
+        assert_eq!(s.background_color, "#101418");
+        assert!((s.background_opacity - 192.0 / 255.0).abs() < 1e-6);
+        assert_eq!((s.margin, s.font_size), (40, 44));
+        let o = parse_style("style = \"outline\"\n").unwrap();
+        assert!(!o.boxed);
+        assert_eq!(o.edge, Edge::Outline);
+    }
+
+    #[test]
+    fn new_keys_win_over_legacy() {
+        let s = parse_style(
+            "style = \"outline\"\nbox = true\nedge = \"shadow\"\nback_color = \"#C0101418\"\nbackground_color = \"#FF0000\"\nbackground_opacity = 0.5\nmargin_y = 40\nmargin = 10\n",
+        )
+        .unwrap();
+        assert!(s.boxed);
+        assert_eq!(s.edge, Edge::Shadow);
+        assert_eq!(
+            (s.background_color.as_str(), s.background_opacity),
+            ("#FF0000", 0.5)
+        );
+        assert_eq!(s.margin, 10);
+    }
+
+    #[test]
+    fn invalid_values_are_turkish_parse_errors() {
+        for body in [
+            "text_color = \"red\"",
+            "background_color = \"#12345\"",
+            "text_opacity = 1.5",
+            "background_opacity = -0.1",
+            "edge = \"glow\"",
+            "position = \"middle\"",
+            "blur = 21",
+            "style = \"fancy\"",
+            "back_color = \"nope\"",
+        ] {
+            match parse_style(body) {
+                Err(ConfigError::Parse(m)) => {
+                    assert!(
+                        m.contains("geçersiz") || m.contains("olmalı"),
+                        "{body}: {m}"
+                    )
+                }
+                other => panic!("{body}: {other:?}"),
+            }
+        }
     }
 
     #[test]

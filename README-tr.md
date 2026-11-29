@@ -43,15 +43,23 @@ api_keys = []
 
 ### Altyazı görünümü
 
-Altyazılar yarı saydam koyu bir zemin üzerine çizilir; böylece videoya gömülü altyazının üstünde de okunur. mpv yazının arkasını bulanıklaştıramaz; bu yüzden gerçek buzlu cam değil, renkli bir zemindir.
+Ayarlar YouTube'un altyazı seçeneklerini yansıtır. Varsayılanlar küçüktür (video yüksekliğinin ~%4'ü) ve %75 opak siyah bir kutu kullanır.
 
 ```toml
 [subtitle]
-style = "box"            # ya da düz konturlu yazı için "outline"
-back_color = "#C0101418" # mpv #AARRGGBB (AA = opaklık)
-font_size = 44
-margin_y = 40
+font = "sans-serif"
+font_size = 30              # 720 piksel yüksekliğe göre ölçeklenir
+text_color = "#FFFFFF"      # #RRGGBB
+text_opacity = 1.0          # 0.0-1.0
+background_color = "#000000"
+background_opacity = 0.75   # 0 = zemin yok
+box = true                  # false: zemin kutusu yok
+edge = "none"               # "none", "outline" ya da "shadow"
+position = "bottom"         # ya da "top"
+margin = 24
 ```
+
+Videoda altta gömülü altyazı varsa `position = "top"` dene. Geçersiz renk, opaklık ya da seçenek açık bir mesajla durdurur. Eski anahtarlar `style`, `back_color`, `margin_y` hâlâ okunur; ikisi birden varsa yenisi geçerlidir.
 
 ### Altyazı yerleşimi
 

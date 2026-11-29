@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{PlayerError, SubPlayer};
-use crate::config::{SubtitleMode, SubtitleStyle};
+use crate::config::{Edge, Position, SubtitleStyle, mpv_color};
 
 /// One IPC command line: `{"command":[...],"request_id":n}\n`.
 pub fn command_json(args: &[&str], request_id: u64) -> String {
@@ -132,14 +132,43 @@ pub fn mpv_args(media: &str, socket: &Path, style: &SubtitleStyle) -> Vec<String
     let mut args = vec![
         format!("--input-ipc-server={}", socket.display()),
         "--force-window=yes".to_string(),
+        // Keep subtitles inside the video frame (the blur band relies on it).
+        "--sub-use-margins=no".to_string(),
+        format!("--sub-font={}", style.font),
         format!("--sub-font-size={}", style.font_size),
-        format!("--sub-margin-y={}", style.margin_y),
+        format!(
+            "--sub-color={}",
+            mpv_color(&style.text_color, style.text_opacity)
+        ),
+        format!(
+            "--sub-align-y={}",
+            match style.position {
+                Position::Bottom => "bottom",
+                Position::Top => "top",
+            }
+        ),
+        format!("--sub-margin-y={}", style.margin),
     ];
-    if style.style == SubtitleMode::Box {
+    if style.boxed {
         args.push("--sub-border-style=background-box".into());
-        args.push(format!("--sub-back-color={}", style.back_color));
-        args.push("--sub-shadow-offset=0".into());
+        args.push(format!(
+            "--sub-back-color={}",
+            mpv_color(&style.background_color, style.background_opacity)
+        ));
+    } else {
+        args.push("--sub-border-style=outline-and-shadow".into());
     }
+    let (outline, shadow) = match style.edge {
+        Edge::None => (0.0, 0.0),
+        Edge::Outline => (if style.boxed { 1.5 } else { 2.5 }, 0.0),
+        Edge::Shadow => (0.0, 2.0),
+    };
+    // In box mode mpv uses the outline size as box padding: leave it alone
+    // unless an outline was asked for.
+    if !style.boxed || outline > 0.0 {
+        args.push(format!("--sub-outline-size={outline}"));
+    }
+    args.push(format!("--sub-shadow-offset={shadow}"));
     args.push(media.to_string());
     args
 }
@@ -221,18 +250,26 @@ impl SubPlayer for Mpv {
 mod tests {
     use super::*;
 
+    fn has(a: &[String], x: &str) -> bool {
+        a.iter().any(|y| y == x)
+    }
+
     #[test]
-    fn mpv_args_box_style() {
+    fn mpv_args_defaults() {
         let a = mpv_args("URL", Path::new("/s.sock"), &SubtitleStyle::default());
         assert_eq!(
             a,
             vec![
                 "--input-ipc-server=/s.sock",
                 "--force-window=yes",
-                "--sub-font-size=44",
-                "--sub-margin-y=40",
+                "--sub-use-margins=no",
+                "--sub-font=sans-serif",
+                "--sub-font-size=30",
+                "--sub-color=#FFFFFFFF",
+                "--sub-align-y=bottom",
+                "--sub-margin-y=24",
                 "--sub-border-style=background-box",
-                "--sub-back-color=#C0101418",
+                "--sub-back-color=#BF000000",
                 "--sub-shadow-offset=0",
                 "URL",
             ]
@@ -240,16 +277,38 @@ mod tests {
     }
 
     #[test]
-    fn mpv_args_outline_has_no_box() {
-        let style = SubtitleStyle {
-            style: SubtitleMode::Outline,
+    fn mpv_args_each_edge_value() {
+        let mk = |edge, boxed| SubtitleStyle {
+            edge,
+            boxed,
             ..SubtitleStyle::default()
         };
-        let a = mpv_args("URL", Path::new("/s.sock"), &style);
-        assert!(a.iter().any(|x| x == "--sub-font-size=44"));
-        assert!(!a.iter().any(|x| x.contains("background-box")));
+        let p = Path::new("/s");
+        let a = mpv_args("U", p, &mk(Edge::Outline, true));
+        assert!(has(&a, "--sub-outline-size=1.5") && has(&a, "--sub-shadow-offset=0"));
+        let a = mpv_args("U", p, &mk(Edge::Shadow, true));
+        assert!(has(&a, "--sub-shadow-offset=2"));
+        assert!(!a.iter().any(|x| x.starts_with("--sub-outline-size")));
+        let a = mpv_args("U", p, &mk(Edge::Outline, false));
+        assert!(has(&a, "--sub-border-style=outline-and-shadow"));
+        assert!(has(&a, "--sub-outline-size=2.5"));
         assert!(!a.iter().any(|x| x.starts_with("--sub-back-color")));
-        assert_eq!(a.last().unwrap(), "URL");
+        let a = mpv_args("U", p, &mk(Edge::None, false));
+        assert!(has(&a, "--sub-outline-size=0") && has(&a, "--sub-shadow-offset=0"));
+    }
+
+    #[test]
+    fn mpv_args_top_position_and_colors() {
+        let style = SubtitleStyle {
+            position: Position::Top,
+            text_color: "#FFD700".into(),
+            text_opacity: 0.5,
+            ..SubtitleStyle::default()
+        };
+        let a = mpv_args("U", Path::new("/s"), &style);
+        assert!(has(&a, "--sub-align-y=top"));
+        assert!(has(&a, "--sub-color=#80FFD700"));
+        assert_eq!(a.last().unwrap(), "U");
     }
 
     #[test]

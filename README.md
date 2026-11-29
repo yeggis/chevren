@@ -43,15 +43,23 @@ api_keys = []
 
 ### Subtitle appearance
 
-Subtitles are drawn on a translucent dark box so they stay readable over subtitles burned into the video. mpv cannot blur the video behind the text, so this is a tinted box, not real frosted glass.
+The settings mirror YouTube's caption options. Defaults are small (about 4 % of the video height) on a 75 % opaque black box.
 
 ```toml
 [subtitle]
-style = "box"            # or "outline" for plain outlined text
-back_color = "#C0101418" # mpv #AARRGGBB (AA = opacity)
-font_size = 44
-margin_y = 40
+font = "sans-serif"
+font_size = 30              # scaled to a 720-px-high video
+text_color = "#FFFFFF"      # #RRGGBB
+text_opacity = 1.0          # 0.0-1.0
+background_color = "#000000"
+background_opacity = 0.75   # 0 = no background
+box = true                  # false: no background box
+edge = "none"               # "none", "outline" or "shadow"
+position = "bottom"         # or "top"
+margin = 24
 ```
+
+If the video has burned-in subtitles at the bottom, try `position = "top"`. Invalid colours, opacities or choices stop chevren with a clear message. The older keys `style`, `back_color` and `margin_y` are still read; the new keys win when both are present.
 
 ### Subtitle layout
 
