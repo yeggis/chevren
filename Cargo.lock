@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "chevren"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "ab_glyph",
  "assert_cmd",

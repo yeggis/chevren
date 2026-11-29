@@ -11,7 +11,7 @@ fn version_prints_name_and_version() {
         .arg("--version")
         .assert()
         .success()
-        .stdout(predicates::str::starts_with("chevren 2.0.0-dev"));
+        .stdout(predicates::str::starts_with("chevren 2.0.0"));
 }
 
 #[test]

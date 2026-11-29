@@ -1,6 +1,6 @@
 [package]
 name = "chevren"
-version = "2.0.0-dev"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -57,7 +57,7 @@ assets = [
 ]
 
 [package.metadata.generate-rpm]
-version = "2.0.0~dev"
+version = "2.0.0"
 assets = [
     { source = "target/release/chevren", dest = "/usr/bin/chevren", mode = "755" },
     { source = "packaging/chevren-url.desktop", dest = "/usr/share/applications/chevren-url.desktop", mode = "644" },
