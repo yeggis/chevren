@@ -118,6 +118,11 @@ pub struct Reply {
     pub open_tail: bool,
 }
 
+/// An empty group is absorbed only if it covers at most this many lines...
+const MAX_EMPTY_LINES: usize = 2;
+/// ...and the reply has at most this many of them.
+const MAX_EMPTY_GROUPS: usize = 1;
+
 /// Extra lines a group may exceed `max_group_lines` by before it is rejected.
 const GROUP_SLACK: usize = 2;
 
@@ -175,8 +180,15 @@ pub fn parse_reply(
     // by its neighbour: the lines stay covered and their time is kept.
     let mut merged: Vec<ReplyGroup> = Vec::with_capacity(groups.len());
     let mut pending_first: Option<usize> = None;
+    let mut empties = 0usize;
     for g in groups {
         if g.text.trim().is_empty() {
+            // Only a lone, short filler may vanish; anything more could be
+            // real text the model dropped, so let the retry path handle it.
+            empties += 1;
+            if empties > MAX_EMPTY_GROUPS || g.last - g.first + 1 > MAX_EMPTY_LINES {
+                return Err(bad("empty group text"));
+            }
             match merged.last_mut() {
                 Some(prev) => prev.last = g.last,
                 None => pending_first = pending_first.or(Some(g.first)),
@@ -350,6 +362,26 @@ mod tests {
         let r = parse_reply(raw, 3, 4).unwrap();
         assert_eq!(r.groups.len(), 1);
         assert_eq!((r.groups[0].first, r.groups[0].last), (0, 2));
+    }
+
+    #[test]
+    fn parse_reply_limits_empty_group_merging() {
+        // Two lines is still a filler.
+        let ok = r#"{"groups":[{"ids":[1,2],"text":""},{"ids":[3],"text":"a"}]}"#;
+        assert!(parse_reply(ok, 3, 4).is_ok());
+        // Three lines of nothing is dropped text.
+        let long = r#"{"groups":[{"ids":[1,2,3],"text":""},{"ids":[4],"text":"a"}]}"#;
+        assert!(matches!(
+            parse_reply(long, 4, 4),
+            Err(ProtocolError::BadGroups(_))
+        ));
+        // Two separate empty groups.
+        let many =
+            r#"{"groups":[{"ids":[1],"text":""},{"ids":[2],"text":"a"},{"ids":[3],"text":""}]}"#;
+        assert!(matches!(
+            parse_reply(many, 3, 4),
+            Err(ProtocolError::BadGroups(_))
+        ));
     }
 
     #[test]

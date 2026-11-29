@@ -144,13 +144,40 @@ type PlayerLaunch = Pin<Box<dyn Future<Output = Result<Box<dyn SubPlayer>, AppEr
 
 fn spawn_player(deps: &Deps, media: &str, socket: &Path, style: &SubtitleStyle) -> PlayerLaunch {
     let fut = (deps.player)(media, socket, style);
-    let handle = tokio::spawn(fut);
+    let mut guard = LaunchGuard {
+        handle: Some(tokio::spawn(fut)),
+        socket: socket.to_path_buf(),
+    };
     Box::pin(async move {
-        match handle.await {
+        let res = match guard.handle.as_mut() {
+            Some(h) => h.await,
+            None => return Err(AppError::Io(std::io::Error::other("player already taken"))),
+        };
+        // Finished: the player (if any) now belongs to the caller.
+        guard.handle.take();
+        match res {
             Ok(r) => r.map_err(AppError::from),
             Err(e) => Err(AppError::Io(std::io::Error::other(e.to_string()))),
         }
     })
+}
+
+/// Cleans up a player launch that is dropped before it was awaited to the
+/// end (an early error in `run`): the task is aborted, which drops the
+/// half-started mpv (`kill_on_drop`), and its socket and shader file go.
+struct LaunchGuard {
+    handle: Option<tokio::task::JoinHandle<Result<Box<dyn SubPlayer>, PlayerError>>>,
+    socket: PathBuf,
+}
+
+impl Drop for LaunchGuard {
+    fn drop(&mut self) {
+        if let Some(h) = self.handle.take() {
+            h.abort();
+            let _ = std::fs::remove_file(&self.socket);
+            let _ = std::fs::remove_file(self.socket.with_extension("glsl"));
+        }
+    }
 }
 
 fn parse_track(text: &str, origin: Origin, clean: bool) -> Result<Vec<Cue>, AppError> {
@@ -247,17 +274,20 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     stage(started, "player ready");
     let first_sub: Arc<Mutex<Option<Duration>>> = Arc::new(Mutex::new(None));
     let failure: Arc<Mutex<Option<AppError>>> = Arc::new(Mutex::new(None));
+    // Set while the newest batch is not yet loaded by the player.
+    let stale: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));
     let out = translate_cues(&source, chain, &cfg, |cues| {
         if let Err(e) = write_srt_atomic(&srt, cues) {
             *failure.lock().unwrap() = Some(e.into());
             return futures::future::Either::Left(std::future::ready(ControlFlow::Break(())));
         }
         stage(started, "batch translated");
-        let (player, first_sub, failure, srt) = (
+        let (player, first_sub, failure, srt, stale) = (
             player.clone(),
             first_sub.clone(),
             failure.clone(),
             srt.clone(),
+            stale.clone(),
         );
         futures::future::Either::Right(async move {
             let mut guard = player.lock().await;
@@ -272,6 +302,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
             };
             match res {
                 Ok(()) => {
+                    *stale.lock().unwrap() = false;
                     if first {
                         let d = started.elapsed();
                         *first_sub.lock().unwrap() = Some(d);
@@ -284,8 +315,10 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
                     ControlFlow::Break(())
                 }
                 // A later reload may fail while mpv is busy; the first
-                // subtitle works and the next batch reloads again.
+                // subtitle works and the next batch reloads again (the
+                // last one is retried after the loop).
                 Err(e) if !first => {
+                    *stale.lock().unwrap() = true;
                     if std::env::var_os("CHEVREN_DEBUG").is_some() {
                         eprintln!("chevren: sub-reload skipped: {e}");
                     }
@@ -303,7 +336,23 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     if let Some(e) = failure.lock().unwrap().take() {
         return Err(e);
     }
-    if !out.stopped && out.untranslated == 0 {
+    let mut loaded = true;
+    if !out.stopped && *stale.lock().unwrap() {
+        // The newest batch never reached the player and no later batch will
+        // reload it: try once more.
+        loaded = match player.lock().await.as_mut() {
+            Some(p) => match p.reload_sub().await {
+                Ok(()) => true,
+                Err(PlayerError::Closed) => true,
+                Err(_) => false,
+            },
+            None => true,
+        };
+        if !loaded {
+            eprintln!("{}", messages::WARN_LAST_RELOAD_FAILED);
+        }
+    }
+    if !out.stopped && out.untranslated == 0 && loaded {
         deps.cache.mark_complete(&info.id, &lang)?;
     }
     report.untranslated = out.untranslated;
@@ -577,8 +626,8 @@ mod tests {
     struct Fake {
         log: Arc<Mutex<Vec<String>>>,
         close_on: usize,
-        /// Every `reload_sub` fails with an mpv-reported error when set.
-        reload_io_err: bool,
+        /// The first this many `reload_sub` calls fail with an mpv-reported error.
+        reload_fails: usize,
     }
 
     #[async_trait::async_trait]
@@ -597,7 +646,8 @@ mod tests {
             if l.len() >= self.close_on {
                 return Err(PlayerError::Closed);
             }
-            if self.reload_io_err {
+            if self.reload_fails > 0 {
+                self.reload_fails -= 1;
                 return Err(PlayerError::Io("error running command".into()));
             }
             Ok(())
@@ -608,10 +658,10 @@ mod tests {
     }
 
     fn with_player(f: &mut Fx, close_on: usize) -> Arc<Mutex<Vec<String>>> {
-        with_player_io(f, close_on, false)
+        with_player_io(f, close_on, 0)
     }
 
-    fn with_player_io(f: &mut Fx, close_on: usize, reload_io_err: bool) -> Arc<Mutex<Vec<String>>> {
+    fn with_player_io(f: &mut Fx, close_on: usize, reload_fails: usize) -> Arc<Mutex<Vec<String>>> {
         let log = Arc::new(Mutex::new(Vec::new()));
         let l = log.clone();
         f.deps.player = Box::new(move |_, _, _| {
@@ -620,7 +670,7 @@ mod tests {
                 Ok(Box::new(Fake {
                     log: l,
                     close_on,
-                    reload_io_err,
+                    reload_fails,
                 }) as Box<dyn SubPlayer>)
             })
         });
@@ -655,14 +705,67 @@ mod tests {
         // Real run: mpv answered `sub-reload` with "error running command"
         // while still loading the media. The first subtitle already worked.
         let mut f = fx(info(&["en"]), 50, true, false);
-        let log = with_player_io(&mut f, usize::MAX, true);
+        let log = with_player_io(&mut f, usize::MAX, usize::MAX);
         let r = run("u", RunOptions::default(), &f.deps).await.unwrap();
         assert!(r.first_sub_after.is_some());
+        // The last batch never reached mpv even after a retry: not complete.
+        assert!(!f.deps.cache.is_complete("vid1", "tr"));
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["add", "reload", "reload", "reload", "wait"]
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_last_reload_is_retried_and_then_completes() {
+        let mut f = fx(info(&["en"]), 50, true, false);
+        let log = with_player_io(&mut f, usize::MAX, 2);
+        run("u", RunOptions::default(), &f.deps).await.unwrap();
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["add", "reload", "reload", "reload", "wait"]
+        );
+    }
+
+    #[tokio::test]
+    async fn middle_reload_failure_needs_no_extra_retry() {
+        let mut f = fx(info(&["en"]), 50, true, false);
+        let log = with_player_io(&mut f, usize::MAX, 1);
+        run("u", RunOptions::default(), &f.deps).await.unwrap();
         assert!(f.deps.cache.is_complete("vid1", "tr"));
         assert_eq!(
             *log.lock().unwrap(),
             vec!["add", "reload", "reload", "wait"]
         );
+    }
+
+    struct DropFlag(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn early_error_aborts_the_launching_player() {
+        let mut f = fx(info(&["en"]), 3, true, false);
+        f.deps.info = Box::new(|_| Box::pin(async { Err(SourceError::Fetch("boom".into())) }));
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let d = dropped.clone();
+        f.deps.player = Box::new(move |_, _, _| {
+            let flag = DropFlag(d.clone());
+            Box::pin(async move {
+                let _flag = flag;
+                std::future::pending::<Result<Box<dyn SubPlayer>, PlayerError>>().await
+            })
+        });
+        let err = run("u", RunOptions::default(), &f.deps).await.unwrap_err();
+        assert!(matches!(err, AppError::Source(_)), "{err:?}");
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+        assert!(dropped.load(Ordering::SeqCst), "launch task leaked");
     }
 
     #[tokio::test]
