@@ -1,4 +1,5 @@
 use assert_cmd::Command;
+#[cfg(target_os = "linux")]
 use predicates::prelude::*;
 
 fn chevren() -> Command {

@@ -37,5 +37,5 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
 ## Kurallar
 - `git push` yok; push kararı kullanıcıdadır.
 - Aynı hata ikinci kez olursa buraya tek satırlık kural ekle.
-- Yalnız `#[cfg(unix)]` kodun kullandığı sabit/fonksiyon/tip de `#[cfg(unix)]` olmalı (Windows'ta `dead_code` → `-D warnings` kırılır; iki kez oldu, CI'da `windows-build` işi yakalar). Aynısı `use` satırları ve `#[cfg(target_os = "linux")]` için de geçerli (üçüncü kez: `watch.rs`).
+- Yalnız `#[cfg(unix)]` kodun kullandığı sabit/fonksiyon/tip de `#[cfg(unix)]` olmalı (Windows'ta `dead_code` → `-D warnings` kırılır; iki kez oldu, CI'da `windows-build` işi yakalar). Aynısı `use` satırları ve `#[cfg(target_os = "linux")]` için de geçerli (üçüncü kez: `watch.rs`; dördüncü: `tests/cli.rs` — testlerdeki `use` satırları da).
 - Hata ayıklama: `CHEVREN_DEBUG=1` her motor çağrısı için stderr'e model, satır sayısı, süre ve sonuç basar (protokol hatasında yanıtın ilk 700 karakteri dahil; anahtar/istek başlığı asla). Yalnız teşhis için.
