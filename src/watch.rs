@@ -11,7 +11,9 @@
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-use crate::link::{Debounce, clipboard_video_id, watch_url};
+#[cfg(target_os = "linux")]
+use crate::link::watch_url;
+use crate::link::{Debounce, clipboard_video_id};
 use crate::messages;
 
 /// Same video is asked about at most once in this time.
