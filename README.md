@@ -136,6 +136,16 @@ chevren config path                 # print the config file location
 
 The first translated lines appear in mpv within seconds; the rest arrive in the background as you watch. Caption lines are grouped into whole sentences and translated together, so sentences are not left hanging (`max_group_lines` in the config, default 4). Finished translations are cached and reused instantly.
 
+## YouTube button
+
+A small userscript adds a chevren button to the YouTube player (bottom-right controls; a floating button appears if the player bar is not found). One click pauses the video and opens it in chevren at the current time.
+
+1. Install [Violentmonkey](https://violentmonkey.github.io/) in Zen (or any Firefox/Chromium browser).
+2. Open the raw script URL and confirm the install: <https://raw.githubusercontent.com/yeggis/chevren/main/userscript/chevren.user.js>
+3. Run `chevren setup` once so the browser can hand `chevren://` links to chevren.
+
+The script makes no network requests and collects nothing. It updates itself through Violentmonkey's normal update check whenever the `@version` in that file goes up. If the browser asks which program opens `chevren://` links, choose chevren.
+
 ## Whisper model
 
 Speech recognition for videos without captions uses a local Whisper model (ggml files from `ggerganov/whisper.cpp`, SHA-256 verified). The default is `large-v3-turbo-q5_0` (~574 MB).

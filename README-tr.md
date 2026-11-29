@@ -136,6 +136,16 @@ chevren config path                 # ayar dosyasının yolunu yazdır
 
 İlk çevrilmiş satırlar birkaç saniyede mpv'de görünür; kalanı sen izlerken arkada gelir. Biten çeviriler önbelleğe alınır ve bir sonraki seferde anında açılır. Altyazı satırları tam cümle olarak gruplanıp birlikte çevrilir; cümleler askıda kalmaz (ayarda `max_group_lines`, varsayılan 4).
 
+## YouTube düğmesi
+
+Küçük bir userscript YouTube oynatıcısına chevren düğmesi ekler (sağ alt kontroller; oynatıcı çubuğu bulunamazsa yüzen bir düğme çıkar). Tek tıkla video durur ve o anki zamandan chevren'de açılır.
+
+1. Zen'e (ya da herhangi bir Firefox/Chromium tarayıcıya) [Violentmonkey](https://violentmonkey.github.io/) kur.
+2. Ham betik adresini açıp kurulumu onayla: <https://raw.githubusercontent.com/yeggis/chevren/main/userscript/chevren.user.js>
+3. Tarayıcının `chevren://` bağlantılarını chevren'e verebilmesi için bir kez `chevren setup` çalıştır.
+
+Betik ağ isteği yapmaz, veri toplamaz. Dosyadaki `@version` yükseldikçe Violentmonkey'nin olağan güncelleme denetimiyle kendini günceller. Tarayıcı `chevren://` bağlantılarını hangi programın açacağını sorarsa chevren'i seç.
+
 ## Whisper modeli
 
 Altyazısız videolarda konuşma tanıma yerel bir Whisper modeliyle yapılır (`ggerganov/whisper.cpp` ggml dosyaları, SHA-256 ile doğrulanır). Varsayılan `large-v3-turbo-q5_0` (~574 MB).
