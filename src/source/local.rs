@@ -12,11 +12,28 @@ pub fn as_local_file(input: &str) -> Option<PathBuf> {
     p.is_file().then(|| p.to_path_buf())
 }
 
-/// FNV-1a: a stable cache id that does not depend on the std hasher's seed.
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
-    })
+const EDGE: u64 = 1 << 20;
+
+/// Cache id from the file's content, not its path: `local-` plus the first 16
+/// hex digits of SHA-256(size as 8 LE bytes, first 1 MiB, last 1 MiB), so a
+/// moved or renamed file keeps its subtitles.
+pub fn content_id(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let size = f.metadata()?.len();
+    let edge = size.min(EDGE) as usize;
+    let mut h = Sha256::new();
+    h.update(size.to_le_bytes());
+    let mut buf = vec![0u8; edge];
+    f.read_exact(&mut buf)?;
+    h.update(&buf);
+    f.seek(SeekFrom::Start(size - edge as u64))?;
+    f.read_exact(&mut buf)?;
+    h.update(&buf);
+    let digest = h.finalize();
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    Ok(format!("local-{hex}"))
 }
 
 /// Windows `canonicalize` returns `\\?\C:\...` (or `\\?\UNC\host\share`);
@@ -115,10 +132,9 @@ async fn probe_duration(path: &Path) -> Option<f64> {
 pub async fn local_info(path: &Path) -> Result<VideoInfo, SourceError> {
     let canon = std::fs::canonicalize(path).map_err(|e| SourceError::Fetch(e.to_string()))?;
     let canon = PathBuf::from(strip_verbatim_prefix(&canon.to_string_lossy()));
-    let size = std::fs::metadata(&canon).map(|m| m.len()).unwrap_or(0);
-    let key = format!("{}:{size}", canon.display());
+    let id = content_id(&canon).map_err(|e| SourceError::Fetch(e.to_string()))?;
     Ok(VideoInfo {
-        id: format!("local-{:016x}", fnv1a(key.as_bytes())),
+        id,
         title: path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -195,19 +211,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn id_is_stable_and_differs_per_file() {
+    async fn id_follows_content_not_path() {
         let dir = tempfile::tempdir().unwrap();
-        let (a, b) = (dir.path().join("a.bin"), dir.path().join("b.bin"));
-        std::fs::write(&a, b"x").unwrap();
-        std::fs::write(&b, b"x").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let (a, b) = (dir.path().join("a.bin"), dir.path().join("sub/renamed.bin"));
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&a, &data).unwrap();
+        std::fs::write(&b, &data).unwrap();
         let (ia, ia2, ib) = (
             local_info(&a).await.unwrap(),
             local_info(&a).await.unwrap(),
             local_info(&b).await.unwrap(),
         );
         assert_eq!(ia.id, ia2.id);
-        assert_ne!(ia.id, ib.id);
-        assert!(ia.id.starts_with("local-"));
+        assert_eq!(ia.id, ib.id);
+        assert!(ia.id.starts_with("local-") && ia.id.len() == 6 + 16);
         assert!(ia.subtitles.is_empty() && ia.automatic_captions.is_empty());
+        // One changed byte in the first or the last MiB gives a new id.
+        for pos in [10, data.len() - 10] {
+            let mut d2 = data.clone();
+            d2[pos] ^= 1;
+            std::fs::write(&b, &d2).unwrap();
+            assert_ne!(local_info(&b).await.unwrap().id, ia.id, "byte {pos}");
+        }
+        // Size is part of the id (tiny files too).
+        std::fs::write(&a, b"x").unwrap();
+        std::fs::write(&b, b"xx").unwrap();
+        assert_ne!(content_id(&a).unwrap(), content_id(&b).unwrap());
     }
 }

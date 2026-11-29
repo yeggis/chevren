@@ -94,6 +94,52 @@ pub const INFO_UNTRANSLATED: &str = "çevrilemeyen satır";
 pub const INFO_CACHE_EMPTY: &str = "önbellek boş";
 pub const INFO_CACHE_CLEARED: &str = "silinen video";
 
+pub const CACHE_COL_ID: &str = "KİMLİK";
+pub const CACHE_COL_TITLE: &str = "BAŞLIK";
+pub const CACHE_COL_LANGS: &str = "DİLLER";
+pub const CACHE_COL_KIND: &str = "KAYNAK";
+pub const CACHE_COL_SIZE: &str = "BOYUT";
+pub const CACHE_COL_UPDATED: &str = "GÜNCELLEME (UTC)";
+pub const CACHE_PARTIAL: &str = "(kısmi)";
+pub const CACHE_LEGACY: &str = "eski";
+pub const CACHE_ASK_CLEAR: &str = "Tüm önbellek silinsin mi? [y/N]";
+pub const INFO_CACHE_ABORTED: &str = "vazgeçildi; hiçbir şey silinmedi";
+pub const INFO_REFRESH_KEPT_PREV: &str =
+    "önceki tamamlanmış sürüm .prev.srt olarak saklandı (geri almak için: chevren cache restore)";
+
+/// Turkish label for a stored source kind.
+pub fn kind_label(kind: &str) -> &str {
+    match kind {
+        "channel" => "kanal",
+        "auto" => "otomatik",
+        "whisper" => "whisper",
+        "mixed" => "karma",
+        other => other,
+    }
+}
+pub fn err_cache_not_found(id: &str) -> String {
+    format!("önbellekte \"{id}\" yok; `chevren cache list` ile bak")
+}
+pub fn err_cache_no_lang(id: &str, lang: &str) -> String {
+    format!("\"{id}\" için \"{lang}\" altyazısı önbellekte yok")
+}
+pub fn err_cache_no_prev(id: &str, lang: &str) -> String {
+    format!("\"{id}\" için \"{lang}\" önceki sürümü yok (.prev.srt)")
+}
+pub fn info_cache_removed_video(id: &str) -> String {
+    format!("silindi: {id} (tüm video)")
+}
+pub fn info_cache_removed_files(id: &str, files: &str) -> String {
+    format!("silindi: {id}: {files}")
+}
+pub fn info_cache_exported(lang: &str, out: &str) -> String {
+    format!("{lang} altyazısı yazıldı: {out}")
+}
+pub fn info_cache_restored(id: &str, lang: &str, complete: bool) -> String {
+    let state = if complete { "tamamlanmış" } else { "kısmi" };
+    format!("{id}/{lang}: önceki sürüm geri alındı ({state}); şimdiki sürüm .prev.srt oldu")
+}
+
 pub fn err_bad_color(key: &str, value: &str) -> String {
     format!(
         "[subtitle] {key}: geçersiz renk \"{value}\"; #RRGGBB biçiminde olmalı (örn. \"#FFFFFF\")"

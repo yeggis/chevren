@@ -20,6 +20,12 @@ struct Cli {
     /// Target language code (overrides config)
     #[arg(long, value_name = "LANG")]
     to: Option<String>,
+    /// Forget the cached subtitles of this video/language and regenerate them
+    #[arg(long)]
+    refresh: bool,
+    /// Redo only the Whisper part; caption-derived lines are kept
+    #[arg(long)]
+    refresh_whisper: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -57,8 +63,33 @@ enum ModelAction {
 enum CacheAction {
     /// List cached videos
     List,
+    /// Remove a video (or one language with --lang); takes an id, URL or file
+    Rm {
+        target: String,
+        #[arg(long, value_name = "LANG")]
+        lang: Option<String>,
+    },
     /// Delete all cached subtitles
-    Clear,
+    Clear {
+        /// Do not ask for confirmation
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Print the cache directory of a video
+    Path { target: String },
+    /// Copy a cached subtitle file out
+    Export {
+        target: String,
+        #[arg(long, value_name = "LANG")]
+        lang: String,
+        out: std::path::PathBuf,
+    },
+    /// Swap the previous version (.prev.srt) back in
+    Restore {
+        target: String,
+        #[arg(long, value_name = "LANG")]
+        lang: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -70,6 +101,82 @@ enum ConfigAction {
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("chevren: {msg}");
     ExitCode::from(1)
+}
+
+fn io_fail(e: std::io::Error) -> ExitCode {
+    fail(format!("dosya hatası: {e}"))
+}
+
+fn confirm(question: &str) -> bool {
+    use std::io::Write;
+    eprint!("{question} ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).is_ok()
+        && matches!(
+            line.trim().to_lowercase().as_str(),
+            "y" | "yes" | "e" | "evet"
+        )
+}
+
+fn cache_command(action: CacheAction) -> ExitCode {
+    use std::io::IsTerminal;
+    let cache = Cache::new(Cache::default_root());
+    let result: std::io::Result<()> = (|| {
+        match action {
+            CacheAction::List => {
+                let rows = cache.listing()?;
+                if rows.is_empty() {
+                    eprintln!("{}", messages::INFO_CACHE_EMPTY);
+                } else {
+                    print!("{}", chevren::cache::format_listing(&rows));
+                }
+            }
+            CacheAction::Rm { target, lang } => {
+                let id = cache.resolve_id(&target)?;
+                let r = cache.rm(&id, lang.as_deref())?;
+                if r.whole_video {
+                    println!("{}", messages::info_cache_removed_video(&id));
+                } else {
+                    println!(
+                        "{}",
+                        messages::info_cache_removed_files(&id, &r.files.join(", "))
+                    );
+                }
+            }
+            CacheAction::Clear { yes } => {
+                if !yes && std::io::stdin().is_terminal() && !confirm(messages::CACHE_ASK_CLEAR) {
+                    eprintln!("{}", messages::INFO_CACHE_ABORTED);
+                    return Ok(());
+                }
+                let n = cache.clear()?;
+                eprintln!("{}: {n}", messages::INFO_CACHE_CLEARED);
+            }
+            CacheAction::Path { target } => {
+                let id = cache.resolve_id(&target)?;
+                println!("{}", cache.video_dir_of(&id).display());
+            }
+            CacheAction::Export { target, lang, out } => {
+                let id = cache.resolve_id(&target)?;
+                cache.export(&id, &lang, &out)?;
+                println!(
+                    "{}",
+                    messages::info_cache_exported(&lang, &out.display().to_string())
+                );
+            }
+            CacheAction::Restore { target, lang } => {
+                let id = cache.resolve_id(&target)?;
+                let complete = cache.restore(&id, &lang)?;
+                println!("{}", messages::info_cache_restored(&id, &lang, complete));
+            }
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => fail(e),
+        Err(e) => io_fail(e),
+    }
 }
 
 #[tokio::main]
@@ -111,31 +218,7 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Some(Command::Cache { action }) => {
-            let cache = Cache::new(Cache::default_root());
-            match action {
-                CacheAction::List => match cache.list() {
-                    Ok(entries) if entries.is_empty() => {
-                        eprintln!("{}", messages::INFO_CACHE_EMPTY);
-                        ExitCode::SUCCESS
-                    }
-                    Ok(entries) => {
-                        for e in entries {
-                            println!("{}\t{}", e.video_id, e.complete_langs.join(","));
-                        }
-                        ExitCode::SUCCESS
-                    }
-                    Err(e) => fail(format!("dosya hatası: {e}")),
-                },
-                CacheAction::Clear => match cache.clear() {
-                    Ok(n) => {
-                        eprintln!("{}: {n}", messages::INFO_CACHE_CLEARED);
-                        ExitCode::SUCCESS
-                    }
-                    Err(e) => fail(format!("dosya hatası: {e}")),
-                },
-            }
-        }
+        Some(Command::Cache { action }) => cache_command(action),
         None => {
             let Some(input) = cli.input else {
                 let _ = Cli::command().print_help();
@@ -145,6 +228,8 @@ async fn main() -> ExitCode {
                 no_play: cli.no_play,
                 from: cli.from,
                 to: cli.to,
+                refresh: cli.refresh,
+                refresh_whisper: cli.refresh_whisper,
             };
             match run(&input, opts, &Deps::real()).await {
                 Ok(report) => {

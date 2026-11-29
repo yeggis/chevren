@@ -81,6 +81,10 @@ pub struct RunOptions {
     pub no_play: bool,
     pub from: Option<String>,
     pub to: Option<String>,
+    /// Drop this video/language from the cache first and regenerate it.
+    pub refresh: bool,
+    /// Redo only the Whisper part; caption-derived cues are kept.
+    pub refresh_whisper: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -336,6 +340,19 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     stage(started, "info");
     let lang = cfg.target_lang.clone();
     let srt = deps.cache.srt_path(&info.id, &lang);
+    let source_name = as_local_file(input)
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| input.to_string());
+    let kept = if opts.refresh {
+        Some(deps.cache.refresh(&info.id, &lang)?)
+    } else if opts.refresh_whisper {
+        Some(deps.cache.refresh_whisper(&info.id, &lang)?)
+    } else {
+        None
+    };
+    if kept == Some(true) {
+        eprintln!("{}", messages::INFO_REFRESH_KEPT_PREV);
+    }
     let mut report = RunReport {
         video_id: info.id.clone(),
         lang: lang.clone(),
@@ -345,6 +362,8 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     };
 
     if deps.cache.is_complete(&info.id, &lang) {
+        deps.cache
+            .write_meta(&info.id, &info.title, &source_name, &lang, None)?;
         report.from_cache = true;
         if let Some(l) = launch {
             play_static(l, &socket, &srt).await?;
@@ -363,6 +382,8 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         SourcePlan::ChannelOnly(TrackChoice::Ready { url, .. }) => {
             let cues = parse_track(&(deps.fetch)(&url).await?, Origin::Channel, false)?;
             write_srt_atomic(&srt, &cues)?;
+            deps.cache
+                .write_meta(&info.id, &info.title, &source_name, &lang, Some("channel"))?;
             deps.cache.mark_complete(&info.id, &lang)?;
             if let Some(l) = launch {
                 play_static(l, &socket, &srt).await?;
@@ -395,6 +416,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     if chain.is_empty() {
         return Err(ConfigError::NoEngine.into());
     }
+    let track_origin = track.as_ref().map(|t| t.1);
     let source = match track {
         Some((url, origin)) => {
             match parse_track(
@@ -414,6 +436,14 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         None => None,
     };
     stage(started, "vtt");
+    let kind = match (mode, track_origin) {
+        (Some(Mode::AutoThenWhisper), _) => "mixed",
+        (Some(Mode::WhisperOnly), _) => "whisper",
+        (None, Some(Origin::Auto)) => "auto",
+        (None, _) => "channel",
+    };
+    deps.cache
+        .write_meta(&info.id, &info.title, &source_name, &lang, Some(kind))?;
 
     let cancel = CancelToken::new();
     let lost = CancelToken::new();
@@ -1301,6 +1331,58 @@ mod tests {
         assert_eq!(f.info_calls.load(Ordering::SeqCst), 2);
         assert_eq!(f.fetch_calls.load(Ordering::SeqCst), fetches);
         assert_eq!(f.engine_calls.load(Ordering::SeqCst), engines);
+    }
+
+    #[tokio::test]
+    async fn every_run_writes_meta_with_title_source_and_kind() {
+        let f = fx(info(&["en"]), 4, true, false);
+        run("u", no_play(), &f.deps).await.unwrap();
+        let m = f.deps.cache.read_meta("vid1").unwrap();
+        assert_eq!(m.source, "u");
+        assert!(!m.title.is_empty());
+        assert_eq!(m.kinds["tr"], "channel");
+        let updated = m.updated;
+        run("u", no_play(), &f.deps).await.unwrap();
+        let m2 = f.deps.cache.read_meta("vid1").unwrap();
+        assert_eq!((m2.created, &m2.kinds), (m.created, &m.kinds));
+        assert!(m2.updated >= updated);
+    }
+
+    #[tokio::test]
+    async fn refresh_regenerates_and_keeps_the_old_version_as_prev() {
+        let f = fx(info(&["en"]), 4, true, false);
+        run("u", no_play(), &f.deps).await.unwrap();
+        let first = std::fs::read_to_string(f.deps.cache.srt_path("vid1", "tr")).unwrap();
+        let engines = f.engine_calls.load(Ordering::SeqCst);
+        let opts = RunOptions {
+            refresh: true,
+            ..no_play()
+        };
+        let r = run("u", opts, &f.deps).await.unwrap();
+        assert!(!r.from_cache);
+        assert!(f.engine_calls.load(Ordering::SeqCst) > engines);
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        let prev = f
+            .deps
+            .cache
+            .srt_path("vid1", "tr")
+            .with_file_name("tr.prev.srt");
+        assert_eq!(std::fs::read_to_string(prev).unwrap(), first);
+        // Restore swaps the previous version back in, complete.
+        assert!(f.deps.cache.restore("vid1", "tr").unwrap());
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+    }
+
+    #[tokio::test]
+    async fn refresh_whisper_forces_a_rerun_instead_of_a_cache_hit() {
+        let f = fx(info(&["en"]), 4, true, false);
+        run("u", no_play(), &f.deps).await.unwrap();
+        let opts = RunOptions {
+            refresh_whisper: true,
+            ..no_play()
+        };
+        let r = run("u", opts, &f.deps).await.unwrap();
+        assert!(!r.from_cache);
     }
 
     struct Limited;

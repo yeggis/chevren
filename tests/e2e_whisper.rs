@@ -29,6 +29,7 @@ async fn real_captionless_video_gets_whisper_subtitles() {
             no_play: true,
             from: None,
             to: None,
+            ..Default::default()
         },
         &deps,
     )

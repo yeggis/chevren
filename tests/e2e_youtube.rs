@@ -52,6 +52,7 @@ async fn real_captioned_video_translates_aligned() {
             no_play: true,
             from,
             to,
+            ..Default::default()
         },
         &deps,
     )

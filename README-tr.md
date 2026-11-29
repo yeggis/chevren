@@ -129,8 +129,8 @@ Whisper sessizlikte ya da müzikte metin uydurabilir ("Thanks for watching", tek
 chevren <URL>                       # çevir ve mpv'de izle
 chevren <URL> --no-play             # yalnızca çevrilmiş .srt'yi önbelleğe yaz
 chevren <URL> --from tr --to en     # ayardaki dilleri geçici olarak değiştir
-chevren cache list                  # önbellekteki videoları listele
-chevren cache clear                 # önbelleği tamamen sil
+chevren <URL> --refresh             # bu videonun altyazısını baştan üret
+chevren cache list                  # önbellekteki videoları listele ("Önbellek")
 chevren config path                 # ayar dosyasının yolunu yazdır
 ```
 
@@ -145,6 +145,23 @@ Küçük bir userscript YouTube oynatıcısına chevren düğmesi ekler (sağ al
 3. Tarayıcının `chevren://` bağlantılarını chevren'e verebilmesi için bir kez `chevren setup` çalıştır.
 
 Betik ağ isteği yapmaz, veri toplamaz. Dosyadaki `@version` yükseldikçe Violentmonkey'nin olağan güncelleme denetimiyle kendini günceller. Tarayıcı `chevren://` bağlantılarını hangi programın açacağını sorarsa chevren'i seç.
+
+## Önbellek
+
+Her video önbellekte kendi klasörüne sahiptir (`chevren cache path <kimlik|URL|dosya>` yolunu yazar). Yerel dosyalar yola göre değil içeriğe göre tanınır (boyut + ilk ve son 1 MiB); dosyayı taşıyıp adını değiştirsen de altyazısı kaybolmaz. `<hedef>` yazan yere kimlik, YouTube bağlantısı (`watch?v=`, `youtu.be/`, `shorts/`) ya da yerel dosya yazabilirsin; bağlantılar ağa çıkmadan çözülür.
+
+```sh
+chevren cache list                                # kimlik, başlık, diller (✓ bitti, (kısmi) yarım), kaynak, boyut, güncelleme
+chevren cache rm <hedef> [--lang tr]              # videoyu ya da yalnız bir dili sil
+chevren cache clear [--yes]                       # hepsini sil (terminalde y/N sorar)
+chevren cache path <hedef>                        # videonun önbellek klasörünü yazdır
+chevren cache export <hedef> --lang tr out.srt    # önbellekteki .srt'yi kopyala
+chevren cache restore <hedef> --lang tr           # önceki sürümü geri getir
+chevren <URL> --refresh                           # bu video/dil önbelleğini silip baştan üret
+chevren <URL> --refresh-whisper                   # yalnız Whisper kısmını yeniden yap, altyazı satırları kalsın
+```
+
+`--refresh`, son tamamlanmış sürümü `tr.prev.srt` olarak saklar; `cache restore` onu geri getirir (bir daha çalıştırırsan geri alınır). İçerik kimliğinden önce oluşan kayıtlar listede "eski" görünür ve taşınmaz.
 
 ## Whisper modeli
 

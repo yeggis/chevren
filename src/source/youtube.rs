@@ -8,6 +8,41 @@ use serde::Deserialize;
 use super::SourceError;
 use crate::cue::Origin;
 
+/// The 11-character video id of a `watch?v=`, `youtu.be/`, `shorts/`,
+/// `embed/` or `live/` link; no network. `None` for anything else.
+pub fn video_id_from_url(input: &str) -> Option<String> {
+    let rest = input
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| input.trim().strip_prefix("http://"))?;
+    let (host, path_q) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let path_q = path_q.split('#').next().unwrap_or("");
+    let (path, query) = path_q.split_once('?').unwrap_or((path_q, ""));
+    let candidate = match host {
+        "youtu.be" => path.split('/').next().unwrap_or("").to_string(),
+        "youtube.com" | "m.youtube.com" | "music.youtube.com" => {
+            let mut parts = path.split('/');
+            match parts.next().unwrap_or("") {
+                "watch" => query
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("v="))
+                    .unwrap_or("")
+                    .to_string(),
+                "shorts" | "embed" | "live" => parts.next().unwrap_or("").to_string(),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let ok = candidate.len() == 11
+        && candidate
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    ok.then_some(candidate)
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Track {
     pub ext: String,
@@ -147,6 +182,33 @@ pub async fn fetch_text(url: &str) -> Result<String, SourceError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn url_to_id_parses_the_common_shapes() {
+        let id = Some("dQw4w9WgXcQ".to_string());
+        for u in [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com/watch?feature=x&v=dQw4w9WgXcQ&t=30",
+            "https://m.youtube.com/watch?v=dQw4w9WgXcQ#t=1",
+            "https://youtu.be/dQw4w9WgXcQ?t=5",
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+            "https://www.youtube.com/embed/dQw4w9WgXcQ",
+            "http://youtu.be/dQw4w9WgXcQ",
+        ] {
+            assert_eq!(super::video_id_from_url(u), id, "{u}");
+        }
+        for u in [
+            "dQw4w9WgXcQ",
+            "https://example.com/watch?v=dQw4w9WgXcQ",
+            "https://evil.com/youtu.be/dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=short",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ%2F..",
+            "https://www.youtube.com/playlist?list=PL1234567890",
+            "",
+        ] {
+            assert_eq!(super::video_id_from_url(u), None, "{u}");
+        }
+    }
+
     use super::*;
 
     const FIXTURE: &str = include_str!("../../tests/fixtures/ytdlp_info.json");

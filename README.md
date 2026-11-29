@@ -129,8 +129,8 @@ Whisper can invent text in silence or music ("Thanks for watching", repeated lin
 chevren <URL>                       # translate and watch in mpv
 chevren <URL> --no-play             # only write the translated .srt to the cache
 chevren <URL> --from tr --to en     # override the configured languages
-chevren cache list                  # list cached videos
-chevren cache clear                 # delete all cached subtitles
+chevren <URL> --refresh             # regenerate this video's subtitles from scratch
+chevren cache list                  # list cached videos (see "Cache")
 chevren config path                 # print the config file location
 ```
 
@@ -145,6 +145,23 @@ A small userscript adds a chevren button to the YouTube player (bottom-right con
 3. Run `chevren setup` once so the browser can hand `chevren://` links to chevren.
 
 The script makes no network requests and collects nothing. It updates itself through Violentmonkey's normal update check whenever the `@version` in that file goes up. If the browser asks which program opens `chevren://` links, choose chevren.
+
+## Cache
+
+Every video gets a folder in the cache (`chevren cache path <id|URL|file>` prints it). Local files are identified by their content (size plus the first and last 1 MiB), not their path, so moving or renaming a file keeps its subtitles. Wherever a command takes `<target>`, an id, a YouTube URL (`watch?v=`, `youtu.be/`, `shorts/`) or a local file works; URLs are resolved without any network access.
+
+```sh
+chevren cache list                                # id, title, languages (✓ done, (kısmi) partial), source, size, updated
+chevren cache rm <target> [--lang tr]             # remove a video, or just one language
+chevren cache clear [--yes]                       # remove everything (asks y/N in a terminal)
+chevren cache path <target>                       # print the video's cache folder
+chevren cache export <target> --lang tr out.srt   # copy the cached .srt out
+chevren cache restore <target> --lang tr          # swap the previous version back in
+chevren <URL> --refresh                           # forget this video/language and redo it
+chevren <URL> --refresh-whisper                   # redo only the Whisper part, keep caption lines
+```
+
+`--refresh` keeps the last completed version as `tr.prev.srt`; `cache restore` swaps it back (run it again to undo). Entries made before content ids existed show as "eski" (old) in the list and are not migrated.
 
 ## Whisper model
 

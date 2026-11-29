@@ -1,5 +1,6 @@
 //! Per-video subtitle cache with completion markers.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -59,6 +60,153 @@ fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     })
 }
 
+/// Small per-video record kept next to the subtitles (`meta.json`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Meta {
+    pub title: String,
+    /// Source URL, or the file name for a local file.
+    pub source: String,
+    /// Unix seconds.
+    pub created: u64,
+    pub updated: u64,
+    /// Where each language's cues came from: channel, auto, whisper or mixed.
+    #[serde(default)]
+    pub kinds: BTreeMap<String, String>,
+}
+
+/// One row of `cache list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    pub id: String,
+    pub meta: Option<Meta>,
+    /// `(lang, complete)` sorted by language.
+    pub langs: Vec<(String, bool)>,
+    pub bytes: u64,
+    /// A path-based local id from before content ids (no `meta.json`).
+    pub legacy: bool,
+}
+
+/// What `cache rm` deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    pub whole_video: bool,
+    pub files: Vec<String>,
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn not_found(msg: String) -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, msg)
+}
+
+fn remove_if_exists(p: &Path) -> io::Result<bool> {
+    match fs::remove_file(p) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// UTC `YYYY-MM-DD HH:MM` for unix seconds (civil-from-days, no dependency).
+pub fn format_time(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}",
+        rem / 3600,
+        rem % 3600 / 60
+    )
+}
+
+fn human_size(b: u64) -> String {
+    if b >= 1_000_000 {
+        format!("{:.1} MB", b as f64 / 1e6)
+    } else {
+        format!("{:.1} KB", b as f64 / 1e3)
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(max - 1).collect();
+        t.push('…');
+        t
+    }
+}
+
+/// The `cache list` table (Turkish), one video per line.
+pub fn format_listing(rows: &[Listing]) -> String {
+    let mut out = format!(
+        "{}\t{}\t{}\t{}\t{}\t{}\n",
+        messages::CACHE_COL_ID,
+        messages::CACHE_COL_TITLE,
+        messages::CACHE_COL_LANGS,
+        messages::CACHE_COL_KIND,
+        messages::CACHE_COL_SIZE,
+        messages::CACHE_COL_UPDATED
+    );
+    for r in rows {
+        let title = r.meta.as_ref().map_or("-", |m| m.title.as_str());
+        let langs: Vec<String> = r
+            .langs
+            .iter()
+            .map(|(l, done)| {
+                if *done {
+                    format!("{l}✓")
+                } else {
+                    format!("{l}{}", messages::CACHE_PARTIAL)
+                }
+            })
+            .collect();
+        let mut kinds: Vec<&str> = r
+            .meta
+            .as_ref()
+            .map(|m| m.kinds.values().map(|k| messages::kind_label(k)).collect())
+            .unwrap_or_default();
+        kinds.dedup();
+        let kind = if r.legacy {
+            messages::CACHE_LEGACY.to_string()
+        } else if kinds.is_empty() {
+            "-".to_string()
+        } else {
+            kinds.join(",")
+        };
+        let updated = r
+            .meta
+            .as_ref()
+            .map_or("-".to_string(), |m| format_time(m.updated));
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\n",
+            r.id,
+            truncate(title, 30),
+            if langs.is_empty() {
+                "-".into()
+            } else {
+                langs.join(" ")
+            },
+            kind,
+            human_size(r.bytes),
+            updated
+        ));
+    }
+    out
+}
+
 /// One cached video and the languages whose translation finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheEntry {
@@ -90,6 +238,234 @@ fn sanitize(s: &str) -> String {
 impl Cache {
     pub fn new(root: PathBuf) -> Self {
         Cache { root }
+    }
+
+    pub fn video_dir_of(&self, video_id: &str) -> PathBuf {
+        self.video_dir(video_id)
+    }
+
+    fn lang_file(&self, video_id: &str, lang: &str, suffix: &str) -> PathBuf {
+        self.video_dir(video_id)
+            .join(format!("{}{suffix}", sanitize(lang)))
+    }
+
+    fn meta_path(&self, video_id: &str) -> PathBuf {
+        self.video_dir(video_id).join("meta.json")
+    }
+
+    /// Reads `meta.json`; a missing or unreadable file is `None`.
+    pub fn read_meta(&self, video_id: &str) -> Option<Meta> {
+        serde_json::from_slice(&fs::read(self.meta_path(video_id)).ok()?).ok()
+    }
+
+    /// Records the title/source and, when given, how `lang` was produced.
+    /// Keeps `created` and the other languages' kinds.
+    pub fn write_meta(
+        &self,
+        video_id: &str,
+        title: &str,
+        source: &str,
+        lang: &str,
+        kind: Option<&str>,
+    ) -> io::Result<()> {
+        let now = now_secs();
+        let mut m = self.read_meta(video_id).unwrap_or_else(|| Meta {
+            created: now,
+            ..Meta::default()
+        });
+        m.title = title.to_string();
+        m.source = source.to_string();
+        m.updated = now;
+        if let Some(k) = kind {
+            m.kinds.insert(lang.to_string(), k.to_string());
+        }
+        let json = serde_json::to_vec_pretty(&m).map_err(io::Error::other)?;
+        write_atomic(&self.meta_path(video_id), &json)
+    }
+
+    /// Turns a video id, YouTube URL or local file into a cache id. Pure
+    /// except for reading a local file's bytes; never touches the network.
+    pub fn resolve_id(&self, arg: &str) -> io::Result<String> {
+        if let Some(p) = crate::source::local::as_local_file(arg) {
+            return crate::source::local::content_id(&p);
+        }
+        if let Some(id) = crate::source::youtube::video_id_from_url(arg) {
+            return Ok(id);
+        }
+        Ok(arg.to_string())
+    }
+
+    /// Detailed listing, newest first.
+    pub fn listing(&self) -> io::Result<Vec<Listing>> {
+        let rd = match fs::read_dir(&self.root) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut out = Vec::new();
+        for entry in rd {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let id = entry.file_name().to_string_lossy().into_owned();
+            let mut langs = Vec::new();
+            let mut bytes = 0;
+            for f in fs::read_dir(entry.path())? {
+                let f = f?;
+                bytes += f.metadata().map_or(0, |m| m.len());
+                let name = f.file_name().to_string_lossy().into_owned();
+                match name.strip_suffix(".srt") {
+                    Some(lang) if !lang.ends_with(".prev") => {
+                        langs.push((lang.to_string(), self.done_path(&id, lang).is_file()));
+                    }
+                    _ => {}
+                }
+            }
+            langs.sort();
+            let meta = self.read_meta(&id);
+            let legacy = meta.is_none() && id.starts_with("local-");
+            out.push(Listing {
+                id,
+                meta,
+                langs,
+                bytes,
+                legacy,
+            });
+        }
+        out.sort_by(|a, b| {
+            let ua = a.meta.as_ref().map_or(0, |m| m.updated);
+            let ub = b.meta.as_ref().map_or(0, |m| m.updated);
+            ub.cmp(&ua).then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(out)
+    }
+
+    /// Removes one language of a video, or the whole video directory.
+    pub fn rm(&self, video_id: &str, lang: Option<&str>) -> io::Result<Removed> {
+        let dir = self.video_dir(video_id);
+        if !dir.is_dir() {
+            return Err(not_found(messages::err_cache_not_found(video_id)));
+        }
+        let Some(lang) = lang else {
+            fs::remove_dir_all(&dir)?;
+            return Ok(Removed {
+                whole_video: true,
+                files: vec![video_id.to_string()],
+            });
+        };
+        let mut files = Vec::new();
+        for suffix in [".srt", ".done", ".cues.json", ".prev.srt", ".prev.done"] {
+            let p = self.lang_file(video_id, lang, suffix);
+            if remove_if_exists(&p)? {
+                files.push(format!("{}{suffix}", sanitize(lang)));
+            }
+        }
+        if files.is_empty() {
+            return Err(not_found(messages::err_cache_no_lang(video_id, lang)));
+        }
+        if let Some(mut m) = self.read_meta(video_id) {
+            m.kinds.remove(lang);
+            let json = serde_json::to_vec_pretty(&m).map_err(io::Error::other)?;
+            write_atomic(&self.meta_path(video_id), &json)?;
+        }
+        Ok(Removed {
+            whole_video: false,
+            files,
+        })
+    }
+
+    /// Copies `<lang>.srt` to `out`.
+    pub fn export(&self, video_id: &str, lang: &str, out: &Path) -> io::Result<()> {
+        let srt = self.srt_path(video_id, lang);
+        if !srt.is_file() {
+            return Err(not_found(messages::err_cache_no_lang(video_id, lang)));
+        }
+        fs::copy(srt, out).map(|_| ())
+    }
+
+    /// Swaps `<lang>.prev.srt` with the current subtitles (so a second
+    /// restore undoes the first). Returns whether the restored file is complete.
+    pub fn restore(&self, video_id: &str, lang: &str) -> io::Result<bool> {
+        let prev = self.lang_file(video_id, lang, ".prev.srt");
+        if !prev.is_file() {
+            return Err(not_found(messages::err_cache_no_prev(video_id, lang)));
+        }
+        let (srt, done) = (
+            self.srt_path(video_id, lang),
+            self.done_path(video_id, lang),
+        );
+        let prev_done = self.lang_file(video_id, lang, ".prev.done");
+        let tmp = self.lang_file(video_id, lang, ".swap.tmp");
+        let (cur_exists, cur_done, prev_was_done) =
+            (srt.is_file(), done.is_file(), prev_done.is_file());
+        if cur_exists {
+            fs::rename(&srt, &tmp)?;
+        }
+        fs::rename(&prev, &srt)?;
+        if cur_exists {
+            fs::rename(&tmp, &prev)?;
+        }
+        remove_if_exists(&done)?;
+        remove_if_exists(&prev_done)?;
+        if prev_was_done {
+            fs::write(&done, b"")?;
+        }
+        if cur_exists && cur_done {
+            fs::write(&prev_done, b"")?;
+        }
+        // The merge state belonged to the replaced version.
+        remove_if_exists(&self.cues_path(video_id, lang))?;
+        Ok(prev_was_done)
+    }
+
+    /// A completed `<lang>.srt` becomes `<lang>.prev.srt` (replacing an older
+    /// one); an incomplete one is just deleted. `.done` is cleared either way.
+    fn stash_current(&self, video_id: &str, lang: &str) -> io::Result<bool> {
+        let (srt, done) = (
+            self.srt_path(video_id, lang),
+            self.done_path(video_id, lang),
+        );
+        let prev = self.lang_file(video_id, lang, ".prev.srt");
+        let prev_done = self.lang_file(video_id, lang, ".prev.done");
+        let keep = done.is_file() && srt.is_file();
+        if keep {
+            remove_if_exists(&prev)?;
+            remove_if_exists(&prev_done)?;
+            fs::rename(&srt, &prev)?;
+            fs::write(&prev_done, b"")?;
+        } else {
+            remove_if_exists(&srt)?;
+        }
+        remove_if_exists(&done)?;
+        Ok(keep)
+    }
+
+    /// `--refresh`: forget this video/language so the next run starts over.
+    /// Returns whether a completed version was kept as `.prev.srt`.
+    pub fn refresh(&self, video_id: &str, lang: &str) -> io::Result<bool> {
+        let kept = self.stash_current(video_id, lang)?;
+        remove_if_exists(&self.cues_path(video_id, lang))?;
+        Ok(kept)
+    }
+
+    /// `--refresh-whisper`: drop Whisper cues and progress from `.cues.json`
+    /// (caption-derived cues stay) and the completion marker, so Whisper runs again.
+    pub fn refresh_whisper(&self, video_id: &str, lang: &str) -> io::Result<bool> {
+        let kept = self.stash_current(video_id, lang)?;
+        match self.read_cues(video_id, lang) {
+            Ok(Some(mut f)) => {
+                f.cues.retain(|c| c.origin != Origin::Whisper);
+                f.windows_done.clear();
+                f.whisper_total_windows = None;
+                self.write_cues_atomic(video_id, lang, &f)?;
+            }
+            Ok(None) => {}
+            Err(_) => {
+                remove_if_exists(&self.cues_path(video_id, lang))?;
+            }
+        }
+        Ok(kept)
     }
 
     pub fn default_root() -> PathBuf {
@@ -393,5 +769,167 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::InvalidData);
         assert!(e.to_string().contains("sürüm"), "{e}");
         assert!(e.to_string().contains("99"), "{e}");
+    }
+
+    fn put(c: &Cache, id: &str, lang: &str, text: &str, done: bool) {
+        fs::create_dir_all(c.video_dir_of(id)).unwrap();
+        fs::write(c.srt_path(id, lang), text).unwrap();
+        if done {
+            c.mark_complete(id, lang).unwrap();
+        }
+    }
+
+    #[test]
+    fn meta_keeps_created_and_other_kinds() {
+        let (_d, c) = cache();
+        assert_eq!(c.read_meta("v"), None);
+        c.write_meta("v", "Başlık", "https://u", "tr", Some("auto"))
+            .unwrap();
+        let m1 = c.read_meta("v").unwrap();
+        c.write_meta("v", "Yeni", "https://u", "de", Some("whisper"))
+            .unwrap();
+        c.write_meta("v", "Yeni", "https://u", "tr", None).unwrap();
+        let m2 = c.read_meta("v").unwrap();
+        assert_eq!(m2.created, m1.created);
+        assert_eq!(m2.title, "Yeni");
+        assert_eq!(m2.kinds["tr"], "auto");
+        assert_eq!(m2.kinds["de"], "whisper");
+    }
+
+    #[test]
+    fn listing_and_table_show_langs_kind_and_old_ids() {
+        let (_d, c) = cache();
+        put(&c, "vid", "tr", "abc", true);
+        put(&c, "vid", "en", "x", false);
+        fs::write(c.lang_file("vid", "tr", ".prev.srt"), "p").unwrap();
+        c.write_meta("vid", &"u".repeat(50), "src", "tr", Some("mixed"))
+            .unwrap();
+        put(&c, "local-0123456789abcdef", "tr", "x", true);
+        let rows = c.listing().unwrap();
+        assert_eq!(rows.len(), 2);
+        let v = rows.iter().find(|r| r.id == "vid").unwrap();
+        assert_eq!(
+            v.langs,
+            vec![("en".to_string(), false), ("tr".to_string(), true)]
+        );
+        assert!(!v.legacy);
+        assert!(
+            rows.iter()
+                .find(|r| r.id.starts_with("local-"))
+                .unwrap()
+                .legacy
+        );
+        let t = format_listing(&rows);
+        assert!(t.contains("tr✓ en") || t.contains("en(kısmi) tr✓"), "{t}");
+        assert!(
+            t.contains("karma") && t.contains("eski") && t.contains('…'),
+            "{t}"
+        );
+        assert!(t.starts_with(messages::CACHE_COL_ID));
+    }
+
+    #[test]
+    fn rm_whole_video_or_one_lang() {
+        let (_d, c) = cache();
+        put(&c, "v", "tr", "a", true);
+        put(&c, "v", "en", "b", true);
+        c.write_meta("v", "t", "s", "tr", Some("auto")).unwrap();
+        let r = c.rm("v", Some("tr")).unwrap();
+        assert!(!r.whole_video);
+        assert_eq!(r.files, vec!["tr.srt", "tr.done"]);
+        assert!(c.srt_path("v", "en").is_file());
+        assert!(c.read_meta("v").unwrap().kinds.is_empty());
+        assert!(c.rm("v", Some("tr")).is_err());
+        let r = c.rm("v", None).unwrap();
+        assert!(r.whole_video);
+        assert!(!c.video_dir_of("v").exists());
+        assert_eq!(c.rm("v", None).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn path_export_and_resolve() {
+        let (d, c) = cache();
+        put(&c, "dQw4w9WgXcQ", "tr", "içerik", true);
+        assert_eq!(
+            c.resolve_id("https://youtu.be/dQw4w9WgXcQ?t=3").unwrap(),
+            "dQw4w9WgXcQ"
+        );
+        assert_eq!(c.resolve_id("some-id").unwrap(), "some-id");
+        assert_eq!(c.video_dir_of("dQw4w9WgXcQ"), d.path().join("dQw4w9WgXcQ"));
+        let out = d.path().join("o.srt");
+        c.export("dQw4w9WgXcQ", "tr", &out).unwrap();
+        assert_eq!(fs::read_to_string(&out).unwrap(), "içerik");
+        assert!(c.export("dQw4w9WgXcQ", "en", &out).is_err());
+        // A local file resolves to its content id, wherever it lives.
+        let f = d.path().join("m.bin");
+        fs::write(&f, b"media").unwrap();
+        assert_eq!(
+            c.resolve_id(f.to_str().unwrap()).unwrap(),
+            crate::source::local::content_id(&f).unwrap()
+        );
+    }
+
+    #[test]
+    fn refresh_stashes_completed_and_restore_swaps_back() {
+        let (_d, c) = cache();
+        put(&c, "v", "tr", "eski-tam", true);
+        c.write_cues_atomic("v", "tr", &sample()).unwrap();
+        assert!(c.refresh("v", "tr").unwrap());
+        assert!(!c.srt_path("v", "tr").exists());
+        assert!(!c.is_complete("v", "tr"));
+        assert!(c.read_cues("v", "tr").unwrap().is_none());
+        // The regenerated run is partial.
+        put(&c, "v", "tr", "yeni-kısmi", false);
+        // Restore: old complete version returns, the partial becomes prev.
+        assert!(c.restore("v", "tr").unwrap());
+        assert_eq!(
+            fs::read_to_string(c.srt_path("v", "tr")).unwrap(),
+            "eski-tam"
+        );
+        assert!(c.is_complete("v", "tr"));
+        // Restoring again undoes it: the partial is back and NOT complete.
+        assert!(!c.restore("v", "tr").unwrap());
+        assert_eq!(
+            fs::read_to_string(c.srt_path("v", "tr")).unwrap(),
+            "yeni-kısmi"
+        );
+        assert!(!c.is_complete("v", "tr"));
+        assert!(c.restore("v", "en").is_err());
+    }
+
+    #[test]
+    fn refresh_of_incomplete_keeps_no_prev_and_old_prev_survives() {
+        let (_d, c) = cache();
+        put(&c, "v", "tr", "kısmi", false);
+        assert!(!c.refresh("v", "tr").unwrap());
+        assert!(!c.lang_file("v", "tr", ".prev.srt").exists());
+        put(&c, "v", "tr", "a", true);
+        c.refresh("v", "tr").unwrap();
+        put(&c, "v", "tr", "b", true);
+        c.refresh("v", "tr").unwrap();
+        assert_eq!(
+            fs::read_to_string(c.lang_file("v", "tr", ".prev.srt")).unwrap(),
+            "b"
+        );
+    }
+
+    #[test]
+    fn refresh_whisper_keeps_only_caption_cues() {
+        let (_d, c) = cache();
+        put(&c, "v", "tr", "x", true);
+        c.write_cues_atomic("v", "tr", &sample()).unwrap();
+        assert!(c.refresh_whisper("v", "tr").unwrap());
+        assert!(!c.is_complete("v", "tr"));
+        let f = c.read_cues("v", "tr").unwrap().unwrap();
+        assert_eq!(f.cues.len(), 1);
+        assert_eq!(f.cues[0].origin, Origin::Auto);
+        assert!(f.windows_done.is_empty());
+        assert_eq!(f.whisper_total_windows, None);
+    }
+
+    #[test]
+    fn time_formats_as_utc() {
+        assert_eq!(format_time(0), "1970-01-01 00:00");
+        assert_eq!(format_time(1_796_000_000), "2026-11-30 00:53");
     }
 }
