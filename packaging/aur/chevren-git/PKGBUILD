@@ -1,5 +1,7 @@
 # Maintainer: yeggis
 # VCS package for testing: builds the tip of the rewrite branch (change to main after the merge).
+# Builds on the user's own machine, so ggml keeps -march=native (fast). Do not set GGML_NATIVE=OFF here;
+# the portable deb/rpm/tarball builds in CI set it instead.
 pkgname=chevren-git
 _pkgname=chevren
 pkgver=2.0.0.r0.g0000000

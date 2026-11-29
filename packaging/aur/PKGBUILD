@@ -14,6 +14,9 @@ makedepends=('cargo' 'cmake' 'clang' 'vulkan-headers' 'shaderc')
 optdepends=('wl-clipboard: clipboard watcher (chevren watch)'
             'libnotify: notifications for the clipboard watcher'
             'cuda: build with --features cuda instead of vulkan for NVIDIA GPUs')
+# makepkg's default LTO flags break linking the C deps (quickjs, ggml) built by cargo build scripts.
+options=('!lto')
+# Builds on the user's own machine, so ggml keeps -march=native (do not set GGML_NATIVE=OFF here).
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
