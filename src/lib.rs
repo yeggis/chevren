@@ -16,3 +16,4 @@ pub mod setup;
 pub mod source;
 pub mod subtitle;
 pub mod translate;
+pub mod watch;

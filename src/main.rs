@@ -54,6 +54,10 @@ enum Command {
         #[arg(long)]
         watch: bool,
     },
+    /// Offer to translate YouTube links copied to the clipboard (Linux, Wayland)
+    Watch,
+    #[command(hide = true)]
+    WatchHook,
     /// Manage Whisper speech models
     Model {
         #[command(subcommand)]
@@ -247,6 +251,17 @@ async fn main() -> ExitCode {
             }
         }
         Some(Command::Cache { action }) => cache_command(action),
+        Some(Command::WatchHook) => {
+            chevren::watch::run_hook();
+            ExitCode::SUCCESS
+        }
+        Some(Command::Watch) => {
+            let cache = Cache::new(Cache::default_root());
+            match chevren::watch::run_watch(move |id| cache.read_meta(id).map(|m| m.title)).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(e),
+            }
+        }
         Some(Command::Setup { remove, watch }) => match chevren::setup::run_setup(watch, remove) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(e),

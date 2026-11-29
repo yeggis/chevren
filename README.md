@@ -158,6 +158,10 @@ chevren <URL> --start 90            # start 90 s in (mpv and Whisper both begin 
 
 Links are validated strictly: only `open` with an 11-character video id and an optional `t` (0-86400); anything else is refused. Because no terminal is open when the browser starts chevren, errors are shown as a desktop notification (`notify-send`). With Whisper, transcription starts at the requested time and the skipped beginning is filled in afterwards.
 
+## Clipboard watcher
+
+`chevren watch` (Linux, Wayland; needs `wl-clipboard` and `notify-send`) waits in the foreground. When you copy a YouTube link, a notification asks whether to translate it, with an "Aç" (open) button; pressing it starts `chevren <link>`. A link is asked about once per 10 minutes. To run it in the background at every login: `chevren setup --watch` installs and starts a systemd user service (`~/.config/systemd/user/chevren-watch.service`); `chevren setup --watch --remove` stops and deletes it. It is never enabled unless you run that command.
+
 ## Cache
 
 Every video gets a folder in the cache (`chevren cache path <id|URL|file>` prints it). Local files are identified by their content (size plus the first and last 1 MiB), not their path, so moving or renaming a file keeps its subtitles. Wherever a command takes `<target>`, an id, a YouTube URL (`watch?v=`, `youtu.be/`, `shorts/`) or a local file works; URLs are resolved without any network access.

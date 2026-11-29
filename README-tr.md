@@ -158,6 +158,10 @@ chevren <URL> --start 90            # 90. saniyeden başla (mpv ve Whisper orada
 
 Bağlantılar sıkı doğrulanır: yalnız `open`, 11 karakterlik video kimliği ve isteğe bağlı `t` (0-86400) kabul edilir; gerisi reddedilir. Tarayıcı chevren'i başlatınca açık terminal olmadığından hatalar masaüstü bildirimi (`notify-send`) olarak gösterilir. Whisper ile çeviri istenen andan başlar, atlanan baş kısım sonradan tamamlanır.
 
+## Pano izleyici
+
+`chevren watch` (Linux, Wayland; `wl-clipboard` ve `notify-send` gerekir) ön planda bekler. Bir YouTube linki kopyalayınca bildirim "çevrilsin mi?" diye sorar ve "Aç" düğmesi gösterir; düğme `chevren <link>` komutunu başlatır. Aynı link 10 dakikada bir kez sorulur. Her oturumda arka planda çalışması için: `chevren setup --watch` bir systemd kullanıcı servisi (`~/.config/systemd/user/chevren-watch.service`) kurar ve başlatır; `chevren setup --watch --remove` durdurup siler. Bu komutu çalıştırmadıkça servis açılmaz.
+
 ## Önbellek
 
 Her video önbellekte kendi klasörüne sahiptir (`chevren cache path <kimlik|URL|dosya>` yolunu yazar). Yerel dosyalar yola göre değil içeriğe göre tanınır (boyut + ilk ve son 1 MiB); dosyayı taşıyıp adını değiştirsen de altyazısı kaybolmaz. `<hedef>` yazan yere kimlik, YouTube bağlantısı (`watch?v=`, `youtu.be/`, `shorts/`) ya da yerel dosya yazabilirsin; bağlantılar ağa çıkmadan çözülür.
