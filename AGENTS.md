@@ -6,6 +6,8 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
 ## Belgeler
 - Tasarım (yetki kaynağı): `docs/superpowers/specs/2026-11-29-chevren-v2-design.md`
 - Plan 1: `docs/superpowers/plans/2026-11-29-plan-1-altyazili-dilim.md`
+- Plan 1b/1c/1d (cümle gruplama, altyazı standardı, cam kutu): `docs/superpowers/plans/2026-11-29-plan-1{b,c,d}-*.md` — Plan 1b satır kayması kuralını grup tanımıyla değiştirir.
+- Plan 2 taslağı (Whisper): `docs/superpowers/plans/2026-11-29-plan-2-whisper-taslak.md` — onaysız uygulanmaz.
 
 ## Çalışma düzeni (ajanlar) — tasarım §6.6
 - Tasarım + plan: Opus (bu oturum). Uygulama: **yeni, temiz bağlamlı yönetici Opus oturumu** yalnız bu belge + planla başlar; her görevi Sonnet (`medium`) alt ajana verir; alt ajan kısa rapor döner (değişen dosyalar + test çıktısı, ≤40 satır); Opus yalnız diff'e bakar. Büyük paket sonunda agy bağımsız doğrular. `xhigh`/`max` yok; kota sağlayıcı başına haftada ≤%40.
@@ -31,4 +33,5 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
 ## Kurallar
 - `git push` yok; push kararı kullanıcıdadır.
 - Aynı hata ikinci kez olursa buraya tek satırlık kural ekle.
+- Yalnız `#[cfg(unix)]` kodun kullandığı sabit/fonksiyon/tip de `#[cfg(unix)]` olmalı (Windows'ta `dead_code` → `-D warnings` kırılır; iki kez oldu, CI'da `windows-build` işi yakalar).
 - Hata ayıklama: `CHEVREN_DEBUG=1` her motor çağrısı için stderr'e model, satır sayısı, süre ve sonuç basar (protokol hatasında yanıtın ilk 700 karakteri dahil; anahtar/istek başlığı asla). Yalnız teşhis için.
