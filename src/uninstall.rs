@@ -128,9 +128,58 @@ fn remove_path(p: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Defensive guard run before anything is deleted: only an absolute path
+/// that is clearly chevren's own may go. Refuses empty paths, the root, the
+/// home directory, `..` and anything without a `chevren` component or one of
+/// the two known setup file names.
+pub fn is_safe_target(p: &Path) -> bool {
+    use std::path::Component;
+    if p.as_os_str().is_empty() || !p.is_absolute() || p.parent().is_none() {
+        return false;
+    }
+    if p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    if directories::BaseDirs::new().is_some_and(|b| b.home_dir() == p) {
+        return false;
+    }
+    let known_file = p
+        .file_name()
+        .is_some_and(|n| n == DESKTOP_FILE || n == SERVICE_FILE);
+    known_file || p.components().any(|c| c.as_os_str() == "chevren")
+}
+
+fn unsafe_target(p: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        crate::messages::err_uninstall_unsafe(&p.display().to_string()),
+    )
+}
+
+/// Writes `text` over `path` through a temp file in the same directory, so a
+/// crash never leaves a half-written file. A symlinked file is written
+/// through (its target is replaced, the link stays).
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let real = std::fs::canonicalize(path)?;
+    let mut tmp = real.clone().into_os_string();
+    tmp.push(".chevren-tmp");
+    let tmp = PathBuf::from(tmp);
+    let perms = std::fs::metadata(&real)?.permissions();
+    std::fs::write(&tmp, text)?;
+    let r = std::fs::set_permissions(&tmp, perms).and_then(|()| std::fs::rename(&tmp, &real));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
 /// Removes the planned items and the mimeapps lines. Returns how many items
-/// were removed and whether `mimeapps.list` changed.
+/// were removed and whether `mimeapps.list` changed. Every target is
+/// checked first; one unsafe path means nothing is removed.
 pub fn execute(l: &Locations, items: &[Item]) -> std::io::Result<(usize, bool)> {
+    if let Some(bad) = items.iter().find(|it| !is_safe_target(&it.path)) {
+        return Err(unsafe_target(&bad.path));
+    }
     for it in items {
         remove_path(&it.path)?;
     }
@@ -138,7 +187,7 @@ pub fn execute(l: &Locations, items: &[Item]) -> std::io::Result<(usize, bool)> 
     if let Ok(text) = std::fs::read_to_string(&l.mimeapps) {
         let (new, changed) = strip_mime_lines(&text);
         if changed {
-            std::fs::write(&l.mimeapps, new)?;
+            write_atomic(&l.mimeapps, &new)?;
             mime = true;
         }
     }
@@ -193,6 +242,72 @@ mod tests {
             std::fs::read_to_string(&l.mimeapps).unwrap(),
             "[Default Applications]\ntext/html=a.desktop\n"
         );
+    }
+
+    #[test]
+    fn unsafe_targets_are_refused_and_nothing_is_removed() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(is_safe_target(&t.path().join("cache/chevren")));
+        assert!(is_safe_target(&t.path().join("x/chevren-url.desktop")));
+        assert!(!is_safe_target(Path::new("")));
+        assert!(!is_safe_target(Path::new("/")));
+        assert!(!is_safe_target(Path::new("chevren")));
+        assert!(!is_safe_target(t.path()));
+        assert!(!is_safe_target(&t.path().join("chevren/../other")));
+        if let Some(b) = directories::BaseDirs::new() {
+            assert!(!is_safe_target(b.home_dir()));
+        }
+        let l = locs(t.path());
+        put(&l.cache.join("a.srt"), 1);
+        let good = plan(&l);
+        let victim = t.path().join("precious");
+        std::fs::create_dir_all(&victim).unwrap();
+        let mut items = good;
+        items.push(Item {
+            label: "cache",
+            path: victim.clone(),
+            bytes: 0,
+        });
+        let e = execute(&l, &items).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(victim.exists());
+        assert!(l.cache.join("a.srt").exists(), "nothing removed on refusal");
+    }
+
+    #[test]
+    fn mimeapps_is_rewritten_atomically_and_symlinks_survive() {
+        let t = tempfile::tempdir().unwrap();
+        let l = locs(t.path());
+        let real = t.path().join("dotfiles/mimeapps.list");
+        put(&real, 0);
+        std::fs::write(
+            &real,
+            "x-scheme-handler/chevren=a.desktop
+k=v
+",
+        )
+        .unwrap();
+        std::fs::create_dir_all(l.mimeapps.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &l.mimeapps).unwrap();
+        #[cfg(not(unix))]
+        std::fs::copy(&real, &l.mimeapps).unwrap();
+        let (_, mime) = execute(&l, &[]).unwrap();
+        assert!(mime);
+        let target = if cfg!(unix) { &real } else { &l.mimeapps };
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "k=v\n");
+        #[cfg(unix)]
+        assert!(
+            std::fs::symlink_metadata(&l.mimeapps)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(real.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(leftovers.len(), 1, "no temp file left");
     }
 
     #[test]
