@@ -1,6 +1,7 @@
 //! Subtitle players. `SubPlayer` is what the app needs from a player;
 //! `mpv` implements it over mpv's JSON IPC.
 
+pub mod measure;
 pub mod mpv;
 
 use std::path::Path;

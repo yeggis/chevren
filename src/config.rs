@@ -95,51 +95,173 @@ pub enum Position {
 /// Subtitle appearance (mpv). Mirrors YouTube's caption settings.
 /// Deserialised through `RawSubtitle`, which also accepts the Plan 1b keys
 /// `style`, `back_color` and `margin_y`; new keys win when both are given.
+/// Ready-made look (`[subtitle] preset`). Explicit keys override it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Preset {
+    Glass,
+    Apple,
+    Netflix,
+    Classic,
+}
+
+/// How the subtitle background is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BoxKind {
+    /// No box.
+    None,
+    /// mpv's own square `background-box`.
+    Native,
+    /// Rounded box with backdrop blur, drawn by chevren's GLSL shader.
+    Glass,
+}
+
+/// Subtitle appearance (mpv). Mirrors YouTube's caption settings.
+/// Deserialised through `RawSubtitle`: a preset (default `glass`) supplies
+/// every value and the explicit keys override it. The Plan 1b keys `style`,
+/// `back_color` and `margin_y` are still read; new keys win.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "RawSubtitle")]
 pub struct SubtitleStyle {
+    pub preset: Preset,
+    /// Font family as mpv/fontconfig know it (e.g. "Inter SemiBold").
     pub font: String,
-    /// Size in mpv's 720-px-high scaled space (about 4 % of the height).
-    pub font_size: u32,
+    pub bold: bool,
+    /// Size in mpv's 720-px-high scaled space.
+    pub font_size: f32,
     /// `#RRGGBB`.
     pub text_color: String,
     pub text_opacity: f32,
-    /// `#RRGGBB`.
+    /// Box colour (the tint of the glass), `#RRGGBB`.
     pub background_color: String,
     pub background_opacity: f32,
+    pub box_kind: BoxKind,
+    /// Corner radius in em (multiples of the font size).
+    pub corner_radius: f32,
+    /// Horizontal / vertical inner padding in em.
+    pub padding_x: f32,
+    pub padding_y: f32,
+    /// Opacity of the white 1 px border of the glass box.
+    pub border_opacity: f32,
     pub edge: Edge,
-    #[serde(rename = "box")]
-    pub boxed: bool,
+    /// Opacity of the black drop shadow when `edge` is `shadow`.
+    pub shadow_opacity: f32,
     pub position: Position,
-    /// Distance from the video edge, in the same scaled space.
+    /// Distance from the video edge, in the 720-px scaled space.
     pub margin: u32,
-    /// Blur of the video behind the subtitles, 0 (off) to 20.
+    /// Backdrop blur radius in px of the 720-px scaled space, 0 (off) to 40.
     pub blur: u32,
 }
 
-impl Default for SubtitleStyle {
-    fn default() -> Self {
-        SubtitleStyle {
+impl Preset {
+    /// Every value of the preset.
+    pub fn base(self) -> SubtitleStyle {
+        let common = SubtitleStyle {
+            preset: self,
             font: "sans-serif".into(),
-            font_size: 30,
+            bold: false,
+            font_size: 30.0,
             text_color: "#FFFFFF".into(),
             text_opacity: 1.0,
             background_color: "#000000".into(),
             background_opacity: 0.75,
+            box_kind: BoxKind::Native,
+            corner_radius: 0.0,
+            padding_x: 0.0,
+            padding_y: 0.0,
+            border_opacity: 0.0,
             edge: Edge::None,
-            boxed: true,
+            shadow_opacity: 0.8,
             position: Position::Bottom,
             margin: 24,
             blur: 0,
+        };
+        match self {
+            Preset::Classic => common,
+            Preset::Glass => SubtitleStyle {
+                font: "Inter SemiBold".into(),
+                font_size: percent_to_scaled(4.2),
+                background_opacity: 0.45,
+                box_kind: BoxKind::Glass,
+                corner_radius: 0.5,
+                padding_x: 0.7,
+                padding_y: 0.3,
+                border_opacity: 0.15,
+                edge: Edge::Shadow,
+                shadow_opacity: 0.35,
+                blur: 24,
+                ..common
+            },
+            Preset::Apple => SubtitleStyle {
+                font: "Inter Medium".into(),
+                font_size: percent_to_scaled(4.4),
+                background_opacity: 0.70,
+                box_kind: BoxKind::Glass,
+                corner_radius: 0.3,
+                padding_x: 0.45,
+                padding_y: 0.2,
+                ..common
+            },
+            Preset::Netflix => SubtitleStyle {
+                bold: true,
+                font_size: percent_to_scaled(4.6),
+                box_kind: BoxKind::None,
+                edge: Edge::Shadow,
+                shadow_opacity: 0.8,
+                ..common
+            },
         }
     }
+}
+
+/// `%` of the video height → mpv's 720-px scaled space.
+fn percent_to_scaled(pct: f32) -> f32 {
+    pct / 100.0 * 720.0
+}
+
+impl Default for SubtitleStyle {
+    fn default() -> Self {
+        Preset::Glass.base()
+    }
+}
+
+impl SubtitleStyle {
+    /// Whether any background is drawn.
+    pub fn boxed(&self) -> bool {
+        self.box_kind != BoxKind::None
+    }
+
+    /// Whether the GLSL shader is needed: the glass box, or a backdrop blur
+    /// band behind a native box / no box.
+    pub fn needs_shader(&self) -> bool {
+        self.box_kind == BoxKind::Glass || self.blur > 0
+    }
+
+    /// fontconfig pattern for measuring the text.
+    pub fn font_query(&self) -> String {
+        if self.bold {
+            format!("{}:bold", self.font)
+        } else {
+            self.font.clone()
+        }
+    }
+}
+
+/// `font_size` as written: a number (720-px space) or `"4.2%"` of the height.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawSize {
+    Num(f64),
+    Str(String),
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct RawSubtitle {
+    preset: Option<String>,
     font: Option<String>,
-    font_size: Option<u32>,
+    font_size: Option<RawSize>,
     text_color: Option<String>,
     text_opacity: Option<f32>,
     background_color: Option<String>,
@@ -147,6 +269,10 @@ struct RawSubtitle {
     edge: Option<String>,
     #[serde(rename = "box")]
     boxed: Option<bool>,
+    corner_radius: Option<f32>,
+    padding_x: Option<f32>,
+    padding_y: Option<f32>,
+    border_opacity: Option<f32>,
     position: Option<String>,
     margin: Option<u32>,
     blur: Option<u32>,
@@ -204,17 +330,57 @@ fn split_legacy_back(v: &str) -> Result<(String, f32), String> {
     Ok((format!("#{}", h[2..].to_uppercase()), f32::from(a) / 255.0))
 }
 
+fn check_range(key: &str, v: f32, min: f32, max: f32) -> Result<(), String> {
+    if (min..=max).contains(&v) {
+        Ok(())
+    } else {
+        Err(messages::err_bad_range(key, v, min, max))
+    }
+}
+
+fn parse_size(s: &RawSize) -> Result<f32, String> {
+    match s {
+        RawSize::Num(n) if (6.0..=200.0).contains(n) => Ok(*n as f32),
+        RawSize::Num(n) => Err(messages::err_bad_size(&n.to_string())),
+        RawSize::Str(t) => {
+            let pct: f32 = t
+                .trim()
+                .strip_suffix('%')
+                .and_then(|p| p.trim().parse().ok())
+                .ok_or_else(|| messages::err_bad_size(t))?;
+            if (1.0..=20.0).contains(&pct) {
+                Ok(percent_to_scaled(pct))
+            } else {
+                Err(messages::err_bad_size(t))
+            }
+        }
+    }
+}
+
 impl TryFrom<RawSubtitle> for SubtitleStyle {
     type Error = String;
 
     fn try_from(r: RawSubtitle) -> Result<Self, String> {
-        let d = SubtitleStyle::default();
-        let mut boxed = d.boxed;
+        let preset = match r.preset.as_deref() {
+            None | Some("glass") => Preset::Glass,
+            Some("apple") => Preset::Apple,
+            Some("netflix") => Preset::Netflix,
+            Some("classic") => Preset::Classic,
+            Some(other) => {
+                return Err(messages::err_bad_choice(
+                    "preset",
+                    other,
+                    "glass, apple, netflix, classic",
+                ));
+            }
+        };
+        let d = preset.base();
+        let mut box_kind = d.box_kind;
         let mut legacy_edge = None;
         match r.style.as_deref() {
             None | Some("box") => {}
             Some("outline") => {
-                boxed = false;
+                box_kind = BoxKind::None;
                 legacy_edge = Some(Edge::Outline);
             }
             Some(other) => return Err(messages::err_bad_choice("style", other, "box, outline")),
@@ -230,8 +396,11 @@ impl TryFrom<RawSubtitle> for SubtitleStyle {
         if let Some(o) = r.background_opacity {
             background_opacity = o;
         }
-        if let Some(b) = r.boxed {
-            boxed = b;
+        match r.boxed {
+            Some(false) => box_kind = BoxKind::None,
+            // `box = true` keeps the preset's box, or asks for a native one.
+            Some(true) if box_kind == BoxKind::None => box_kind = BoxKind::Native,
+            _ => {}
         }
         let text_color = r.text_color.unwrap_or(d.text_color);
         let text_opacity = r.text_opacity.unwrap_or(d.text_opacity);
@@ -239,6 +408,18 @@ impl TryFrom<RawSubtitle> for SubtitleStyle {
         check_color("background_color", &background_color)?;
         check_opacity("text_opacity", text_opacity)?;
         check_opacity("background_opacity", background_opacity)?;
+        let border_opacity = r.border_opacity.unwrap_or(d.border_opacity);
+        check_opacity("border_opacity", border_opacity)?;
+        let corner_radius = r.corner_radius.unwrap_or(d.corner_radius);
+        check_range("corner_radius", corner_radius, 0.0, 2.0)?;
+        let padding_x = r.padding_x.unwrap_or(d.padding_x);
+        let padding_y = r.padding_y.unwrap_or(d.padding_y);
+        check_range("padding_x", padding_x, 0.0, 3.0)?;
+        check_range("padding_y", padding_y, 0.0, 3.0)?;
+        let font_size = match &r.font_size {
+            Some(s) => parse_size(s)?,
+            None => d.font_size,
+        };
         let edge = match r.edge.as_deref() {
             Some("none") => Edge::None,
             Some("outline") => Edge::Outline,
@@ -251,26 +432,38 @@ impl TryFrom<RawSubtitle> for SubtitleStyle {
                 ));
             }
             // Without a box the text needs an edge to stay readable.
-            None => legacy_edge.unwrap_or(if boxed { Edge::None } else { Edge::Outline }),
+            None => match legacy_edge {
+                Some(e) => e,
+                None if box_kind == BoxKind::None && d.edge == Edge::None => Edge::Outline,
+                None => d.edge,
+            },
         };
         let position = match r.position.as_deref() {
-            None | Some("bottom") => Position::Bottom,
+            None => d.position,
+            Some("bottom") => Position::Bottom,
             Some("top") => Position::Top,
             Some(other) => return Err(messages::err_bad_choice("position", other, "bottom, top")),
         };
         let blur = r.blur.unwrap_or(d.blur);
-        if blur > 20 {
+        if blur > 40 {
             return Err(messages::err_bad_blur(blur));
         }
         Ok(SubtitleStyle {
+            preset,
             font: r.font.unwrap_or(d.font),
-            font_size: r.font_size.unwrap_or(d.font_size),
+            bold: d.bold,
+            font_size,
             text_color,
             text_opacity,
             background_color,
             background_opacity,
+            box_kind,
+            corner_radius,
+            padding_x,
+            padding_y,
+            border_opacity,
             edge,
-            boxed,
+            shadow_opacity: d.shadow_opacity,
             position,
             margin: r.margin.or(r.margin_y).unwrap_or(d.margin),
             blur,
@@ -401,19 +594,98 @@ mod tests {
     }
 
     #[test]
-    fn subtitle_defaults() {
+    fn subtitle_defaults_are_the_glass_preset() {
         let s = Config::default().subtitle;
-        assert_eq!(s.font, "sans-serif");
-        assert_eq!((s.font_size, s.margin, s.blur), (30, 24, 0));
+        assert_eq!(s, Preset::Glass.base());
+        assert_eq!(s.preset, Preset::Glass);
+        assert_eq!(s.font, "Inter SemiBold");
+        assert!((s.font_size - 30.24).abs() < 1e-3); // 4.2 % of 720
+        assert_eq!((s.margin, s.blur, s.box_kind), (24, 24, BoxKind::Glass));
         assert_eq!((s.text_color.as_str(), s.text_opacity), ("#FFFFFF", 1.0));
         assert_eq!(
             (s.background_color.as_str(), s.background_opacity),
-            ("#000000", 0.75)
+            ("#000000", 0.45)
+        );
+        assert_eq!((s.corner_radius, s.padding_x, s.padding_y), (0.5, 0.7, 0.3));
+        assert_eq!(
+            (s.border_opacity, s.edge, s.shadow_opacity),
+            (0.15, Edge::Shadow, 0.35)
+        );
+        assert_eq!(s.position, Position::Bottom);
+    }
+
+    #[test]
+    fn preset_table_values() {
+        let a = parse_style("preset = \"apple\"\n").unwrap();
+        assert_eq!(a.font, "Inter Medium");
+        assert!((a.font_size - 31.68).abs() < 1e-3);
+        assert_eq!(
+            (a.blur, a.box_kind, a.edge),
+            (0, BoxKind::Glass, Edge::None)
+        );
+        assert_eq!((a.background_opacity, a.corner_radius), (0.70, 0.3));
+        assert_eq!((a.padding_x, a.padding_y), (0.45, 0.2));
+        let n = parse_style("preset = \"netflix\"\n").unwrap();
+        assert!(n.bold && !n.boxed());
+        assert!((n.font_size - 33.12).abs() < 1e-3);
+        assert_eq!((n.edge, n.shadow_opacity), (Edge::Shadow, 0.8));
+        let c = parse_style("preset = \"classic\"\n").unwrap();
+        assert_eq!(c.box_kind, BoxKind::Native);
+        assert_eq!(
+            (c.font.as_str(), c.font_size, c.background_opacity),
+            ("sans-serif", 30.0, 0.75)
+        );
+        assert_eq!((c.blur, c.edge, c.margin), (0, Edge::None, 24));
+    }
+
+    #[test]
+    fn explicit_keys_override_the_preset() {
+        // The user's real config: `blur = 8` and no preset.
+        let s = parse_style("blur = 8\n").unwrap();
+        assert_eq!(s.preset, Preset::Glass);
+        assert_eq!(s.blur, 8);
+        assert_eq!(s.box_kind, BoxKind::Glass);
+        let s = parse_style(
+            "preset = \"apple\"\nfont = \"Roboto\"\ncorner_radius = 1.0\npadding_x = 1.5\nborder_opacity = 0.5\nedge = \"outline\"\nposition = \"top\"\nmargin = 10\n",
+        )
+        .unwrap();
+        assert_eq!(s.font, "Roboto");
+        assert_eq!((s.corner_radius, s.padding_x, s.padding_y), (1.0, 1.5, 0.2));
+        assert_eq!(
+            (s.border_opacity, s.edge, s.position, s.margin),
+            (0.5, Edge::Outline, Position::Top, 10)
+        );
+        let s = parse_style("preset = \"classic\"\nblur = 6\n").unwrap();
+        assert_eq!((s.box_kind, s.blur), (BoxKind::Native, 6));
+    }
+
+    #[test]
+    fn font_size_accepts_number_or_percent() {
+        assert_eq!(parse_style("font_size = 36\n").unwrap().font_size, 36.0);
+        assert_eq!(parse_style("font_size = 28.5\n").unwrap().font_size, 28.5);
+        let p = parse_style("font_size = \"5%\"\n").unwrap();
+        assert!((p.font_size - 36.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn box_key_switches_the_background() {
+        assert_eq!(
+            parse_style("box = false\n").unwrap().box_kind,
+            BoxKind::None
         );
         assert_eq!(
-            (s.edge, s.boxed, s.position),
-            (Edge::None, true, Position::Bottom)
+            parse_style("preset = \"netflix\"\nbox = true\n")
+                .unwrap()
+                .box_kind,
+            BoxKind::Native
         );
+        assert_eq!(
+            parse_style("box = true\n").unwrap().box_kind,
+            BoxKind::Glass
+        );
+        // No box and no edge asked for: the text still gets an outline.
+        let s = parse_style("preset = \"apple\"\nbox = false\n").unwrap();
+        assert_eq!(s.edge, Edge::Outline);
     }
 
     #[test]
@@ -421,10 +693,10 @@ mod tests {
         let s = parse_style("edge = \"shadow\"\nfont_size = 36\nposition = \"top\"\n").unwrap();
         assert_eq!(
             (s.edge, s.font_size, s.position),
-            (Edge::Shadow, 36, Position::Top)
+            (Edge::Shadow, 36.0, Position::Top)
         );
         assert_eq!(s.margin, 24);
-        assert!(s.boxed);
+        assert!(s.boxed());
     }
 
     #[test]
@@ -441,12 +713,12 @@ mod tests {
             "style = \"box\"\nback_color = \"#C0101418\"\nmargin_y = 40\nfont_size = 44\n",
         )
         .unwrap();
-        assert!(s.boxed);
+        assert!(s.boxed());
         assert_eq!(s.background_color, "#101418");
         assert!((s.background_opacity - 192.0 / 255.0).abs() < 1e-6);
-        assert_eq!((s.margin, s.font_size), (40, 44));
+        assert_eq!((s.margin, s.font_size), (40, 44.0));
         let o = parse_style("style = \"outline\"\n").unwrap();
-        assert!(!o.boxed);
+        assert!(!o.boxed());
         assert_eq!(o.edge, Edge::Outline);
     }
 
@@ -456,7 +728,7 @@ mod tests {
             "style = \"outline\"\nbox = true\nedge = \"shadow\"\nback_color = \"#C0101418\"\nbackground_color = \"#FF0000\"\nbackground_opacity = 0.5\nmargin_y = 40\nmargin = 10\n",
         )
         .unwrap();
-        assert!(s.boxed);
+        assert!(s.boxed());
         assert_eq!(s.edge, Edge::Shadow);
         assert_eq!(
             (s.background_color.as_str(), s.background_opacity),
@@ -474,7 +746,15 @@ mod tests {
             "background_opacity = -0.1",
             "edge = \"glow\"",
             "position = \"middle\"",
-            "blur = 21",
+            "blur = 41",
+            "preset = \"fancy\"",
+            "corner_radius = 3.0",
+            "padding_x = -1.0",
+            "padding_y = 4.0",
+            "border_opacity = 2.0",
+            "font_size = 2",
+            "font_size = \"4.2\"",
+            "font_size = \"50%\"",
             "style = \"fancy\"",
             "back_color = \"nope\"",
         ] {

@@ -43,26 +43,38 @@ api_keys = []
 
 ### Altyazı görünümü
 
-Ayarlar YouTube'un altyazı seçeneklerini yansıtır. Varsayılanlar küçüktür (video yüksekliğinin ~%4'ü) ve %75 opak siyah bir kutu kullanır.
+Altyazılar varsayılan olarak yuvarlak köşeli bir **cam** kutu üzerinde durur: metnin arkasındaki video bulanır, koyu bir ton alır ve ince bir çizgiyle çevrilir; kutu metni her yanda eşit boşlukla sarar. mpv bunu kendi başına çizemez; chevren kutuyu küçük bir GLSL gölgelendiriciyle (mpv `--vo=gpu-next`) çizer ve boyutunu ölçülen altyazı metninden hesaplar (yazı tipi `fc-match` ile bulunur; yoksa genişlik tahmin edilir). `preset` ile hazır bir görünüm seç; diğer anahtarlar preset'in üzerine yazar.
+
+| preset | görünüm |
+|---|---|
+| `glass` (varsayılan) | Inter SemiBold, video yüksekliğinin %4,2'si, siyah %45 ton, 24 px bulanıklık, beyaz %15 kenar, 0,5 em köşe |
+| `apple` | Inter Medium, %4,4, siyah %70 yuvarlak kutu, bulanıklık yok |
+| `netflix` | kalın sans, %4,6, kutu yok, siyah gölge |
+| `classic` | mpv'nin köşeli kutusu, %75 siyah, boyut 30 (preset öncesi görünüm) |
 
 ```toml
 [subtitle]
-font = "sans-serif"
-font_size = 30              # 720 piksel yüksekliğe göre ölçeklenir
+preset = "glass"            # "glass", "apple", "netflix" ya da "classic"
+font = "Inter SemiBold"     # mpv/fontconfig'in bildiği bir yazı tipi
+font_size = "4.2%"          # video yüksekliğinin yüzdesi ya da 720 piksel yüksekliğe göre sayı (30)
 text_color = "#FFFFFF"      # #RRGGBB
 text_opacity = 1.0          # 0.0-1.0
-background_color = "#000000"
-background_opacity = 0.75   # 0 = zemin yok
-box = true                  # false: zemin kutusu yok
-edge = "none"               # "none", "outline" ya da "shadow"
+background_color = "#000000"  # kutunun tonu
+background_opacity = 0.45   # 0 = ton yok
+box = true                  # false: kutu yok
+corner_radius = 0.5         # em (yazı boyunun katı), 0-2
+padding_x = 0.7             # em, 0-3
+padding_y = 0.3             # em, 0-3
+blur = 24                   # 0-40; kutunun arkasındaki videonun bulanıklığı
+border_opacity = 0.15       # cam kutunun ince beyaz kenarı
+edge = "shadow"             # "none", "outline" ya da "shadow"
 position = "bottom"         # ya da "top"
 margin = 24
-blur = 0                    # 0-20; 0'dan büyükse altyazı arkasındaki video bulanır (deneysel)
 ```
 
-Videoda altta gömülü altyazı varsa `position = "top"` dene. **Blur (deneysel):** `blur > 0` iken chevren küçük bir GLSL gölgelendirici yükler (mpv `--vo=gpu-next`); videonun, o anki altyazının çizildiği şeridini bulanıklaştırır ve altyazı gelip gittikçe açıp kapatır. Çalışan bir GPU çıktısı gerekir; mpv ile bağlantı kurulamazsa oynatma blur olmadan sürer. `blur = 0` hiçbir şey yüklemez.
+Videoda altta gömülü altyazı varsa `position = "top"` dene. Cam kutu çalışan bir GPU çıktısı (`gpu-next`) ister; yoksa chevren bir kez uyarır (`CHEVREN_DEBUG=1` ile) ve mpv'nin kendi köşeli kutusuna döner. `preset = "classic"` ile `blur > 0` eskisi gibi altyazının arkasında tam genişlikte bir şeridi bulanıklaştırır.
 
-Geçersiz renk, opaklık ya da seçenek açık bir mesajla durdurur. Eski anahtarlar `style`, `back_color`, `margin_y` hâlâ okunur; ikisi birden varsa yenisi geçerlidir.
+Geçersiz renk, opaklık, boyut ya da seçenek açık bir mesajla durdurur. Eski anahtarlar `style`, `back_color`, `margin_y` hâlâ okunur; ikisi birden varsa yenisi geçerlidir.
 
 ### Altyazı yerleşimi
 

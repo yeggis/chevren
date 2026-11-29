@@ -43,26 +43,38 @@ api_keys = []
 
 ### Subtitle appearance
 
-The settings mirror YouTube's caption options. Defaults are small (about 4 % of the video height) on a 75 % opaque black box.
+By default subtitles sit on a rounded **glass** box: the video behind the text is blurred, tinted dark and edged with a hairline, and the box wraps the text with even padding. mpv cannot draw this itself, so chevren draws the box with a small GLSL shader (mpv `--vo=gpu-next`) and sizes it from the measured subtitle text (the font is found with `fc-match`; without it widths are estimated). Pick a ready-made look with `preset`; any other key overrides the preset.
+
+| preset | look |
+|---|---|
+| `glass` (default) | Inter SemiBold, 4.2 % of the video height, black 45 % tint, 24 px blur, white 15 % border, rounded 0.5 em |
+| `apple` | Inter Medium, 4.4 %, black 70 % rounded box, no blur |
+| `netflix` | bold sans, 4.6 %, no box, black drop shadow |
+| `classic` | mpv's square box on 75 % black, size 30 (the pre-preset look) |
 
 ```toml
 [subtitle]
-font = "sans-serif"
-font_size = 30              # scaled to a 720-px-high video
+preset = "glass"            # "glass", "apple", "netflix" or "classic"
+font = "Inter SemiBold"     # a font name mpv/fontconfig knows
+font_size = "4.2%"          # % of the video height, or a number scaled to a 720-px-high video (30)
 text_color = "#FFFFFF"      # #RRGGBB
 text_opacity = 1.0          # 0.0-1.0
-background_color = "#000000"
-background_opacity = 0.75   # 0 = no background
-box = true                  # false: no background box
-edge = "none"               # "none", "outline" or "shadow"
+background_color = "#000000"  # tint of the box
+background_opacity = 0.45   # 0 = no tint
+box = true                  # false: no box
+corner_radius = 0.5         # em (multiples of the font size), 0-2
+padding_x = 0.7             # em, 0-3
+padding_y = 0.3             # em, 0-3
+blur = 24                   # 0-40; blur of the video behind the box
+border_opacity = 0.15       # hairline white border of the glass box
+edge = "shadow"             # "none", "outline" or "shadow"
 position = "bottom"         # or "top"
 margin = 24
-blur = 0                    # 0-20; above 0 blurs the video behind the subtitles (experimental)
 ```
 
-If the video has burned-in subtitles at the bottom, try `position = "top"`. **Blur (experimental):** with `blur > 0` chevren loads a small GLSL shader (mpv `--vo=gpu-next`) that blurs a band of the video exactly where the current subtitle is drawn, and switches it on and off as subtitles appear and disappear. It needs a working GPU renderer; if the connection to mpv fails, playback continues without blur. `blur = 0` loads nothing.
+If the video has burned-in subtitles at the bottom, try `position = "top"`. The glass box needs a working GPU renderer (`gpu-next`); if it is not in use, chevren warns once (with `CHEVREN_DEBUG=1`) and falls back to mpv's own square background box. With `preset = "classic"`, `blur > 0` blurs a full-width band behind the subtitle as before.
 
-Invalid colours, opacities or choices stop chevren with a clear message. The older keys `style`, `back_color` and `margin_y` are still read; the new keys win when both are present.
+Invalid colours, opacities, sizes or choices stop chevren with a clear message. The older keys `style`, `back_color` and `margin_y` are still read; the new keys win when both are present.
 
 ### Subtitle layout
 

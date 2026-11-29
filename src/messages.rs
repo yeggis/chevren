@@ -21,21 +21,27 @@ pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 # Çevrilmeden bırakılacak özel adlar.
 # protected_names = []
 
-# Altyazı görünümü (mpv), YouTube'un altyazı ayarları gibi. Renkler #RRGGBB,
-# opaklıklar 0.0-1.0. Boyutlar 720 piksel yüksekliğe göre ölçeklenir.
-# Videoda gömülü altyazı varsa position = "top" dene.
+# Altyazı görünümü (mpv). preset hazır bir görünüm seçer; aşağıdaki anahtarlar
+# preset'in üzerine yazar. Renkler #RRGGBB, opaklıklar 0.0-1.0. Sayısal boyutlar
+# 720 piksel yüksekliğe göre ölçeklenir. Videoda gömülü altyazı varsa
+# position = "top" dene.
 # [subtitle]
-# font = "sans-serif"
-# font_size = 30
+# preset = "glass"            # "glass" (varsayılan), "apple", "netflix" ya da "classic"
+# font = "Inter SemiBold"
+# font_size = "4.2%"          # video yüksekliğinin yüzdesi ya da 720p'ye göre sayı (30)
 # text_color = "#FFFFFF"
 # text_opacity = 1.0
-# background_color = "#000000"
-# background_opacity = 0.75   # 0 = zemin yok
-# box = true                  # false: zemin çizilmez
-# edge = "none"               # "none", "outline" ya da "shadow"
+# background_color = "#000000"  # cam kutunun tonu
+# background_opacity = 0.45   # 0 = ton yok
+# box = true                  # false: kutu çizilmez
+# corner_radius = 0.5         # em (yazı boyunun katı), 0-2
+# padding_x = 0.7             # em, 0-3
+# padding_y = 0.3             # em, 0-3
+# blur = 24                   # 0-40; kutu arkasındaki video bulanıklığı (GPU gerekir)
+# border_opacity = 0.15       # cam kutunun ince beyaz kenarı
+# edge = "shadow"             # "none", "outline" ya da "shadow"
 # position = "bottom"         # "bottom" ya da "top"
 # margin = 24
-# blur = 0                    # 0-20; >0 ise altyazı arkasındaki video bulanır (deneysel)
 # Eski anahtarlar (style, back_color, margin_y) hâlâ okunur.
 
 # Altyazı yerleşimi (profesyonel altyazı kuralları): uzun cümleler en çok
@@ -92,5 +98,13 @@ pub fn err_bad_choice(key: &str, value: &str, allowed: &str) -> String {
     format!("[subtitle] {key}: geçersiz değer \"{value}\"; şunlardan biri olmalı: {allowed}")
 }
 pub fn err_bad_blur(value: u32) -> String {
-    format!("[subtitle] blur: geçersiz değer {value}; 0 ile 20 arasında olmalı")
+    format!("[subtitle] blur: geçersiz değer {value}; 0 ile 40 arasında olmalı")
+}
+pub fn err_bad_range(key: &str, value: f32, min: f32, max: f32) -> String {
+    format!("[subtitle] {key}: geçersiz değer {value}; {min} ile {max} arasında olmalı")
+}
+pub fn err_bad_size(value: &str) -> String {
+    format!(
+        "[subtitle] font_size: geçersiz değer \"{value}\"; 6-200 arası bir sayı ya da \"%1-%20\" biçiminde (örn. \"4.2%\") olmalı"
+    )
 }
