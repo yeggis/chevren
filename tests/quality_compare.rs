@@ -4,7 +4,8 @@
 //! production pipeline, one request per file per model, and writes JSON.
 //!
 //! Run: `CHEVREN_QUALITY_OUT=/path/out.json cargo test --test quality_compare \
-//!       -- --ignored --nocapture` (optional `CHEVREN_QUALITY_MODELS=a,b,c`).
+//!       -- --ignored --nocapture` (optional `CHEVREN_QUALITY_MODELS=a,b,c`;
+//! `ollama:<model>` uses the local Ollama server).
 
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -19,10 +20,14 @@ use chevren::pipeline::translate_cues;
 use chevren::subtitle::vtt::parse_vtt;
 use chevren::translate::engine::request_timeout;
 use chevren::translate::protocol::parse_reply;
-use chevren::translate::{Engine, EngineChain, EngineError, GeminiEngine, Slot};
+use chevren::translate::{
+    Engine, EngineChain, EngineError, GeminiEngine, OpenAiCompatEngine, Slot,
+};
 use serde_json::json;
 
 const DEFAULT_MODELS: &str = "gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash";
+/// Local Ollama, OpenAI-compatible endpoint.
+const OLLAMA_URL: &str = "http://localhost:11434/v1";
 const FILES: [(&str, Origin); 3] = [
     ("channel", Origin::Channel),
     ("auto", Origin::Auto),
@@ -33,7 +38,7 @@ const FILES: [(&str, Origin); 3] = [
 /// chain's own retry/split paths cannot spend more requests. Keeps the raw
 /// reply of that call.
 struct OneShot {
-    inner: GeminiEngine,
+    inner: Box<dyn Engine>,
     calls: AtomicUsize,
     raw: Mutex<Option<String>>,
 }
@@ -92,6 +97,8 @@ async fn compare_models_on_golden_set() {
             eng.thinking.clone()
         };
         let only = std::env::var("CHEVREN_QUALITY_FILES").ok();
+        // `ollama:<model>` runs on the local Ollama server (no quota).
+        let local = model.strip_prefix("ollama:");
         for (name, origin) in FILES {
             if only
                 .as_deref()
@@ -102,15 +109,28 @@ async fn compare_models_on_golden_set() {
             let text = std::fs::read_to_string(dir.join(format!("{name}.vtt"))).unwrap();
             let source = parse_vtt(&text, origin).unwrap();
             let engine = Arc::new(OneShot {
-                inner: GeminiEngine::new(eng.base_url.clone(), request_timeout(eng.timeout_secs))
-                    .with_thinking(thinking.clone()),
+                inner: if local.is_some() {
+                    Box::new(OpenAiCompatEngine::new(
+                        OLLAMA_URL.to_string(),
+                        std::time::Duration::from_secs(600),
+                    ))
+                } else {
+                    Box::new(
+                        GeminiEngine::new(eng.base_url.clone(), request_timeout(eng.timeout_secs))
+                            .with_thinking(thinking.clone()),
+                    )
+                },
                 calls: AtomicUsize::new(0),
                 raw: Mutex::new(None),
             });
             let chain = EngineChain::new(vec![Slot {
                 engine: engine.clone(),
-                model: model.clone(),
-                key: key.clone(),
+                model: local.unwrap_or(model).to_string(),
+                key: if local.is_some() {
+                    String::new()
+                } else {
+                    key.clone()
+                },
             }]);
             let t0 = Instant::now();
             let out = translate_cues(&source, &chain, &cfg, |_| async {
