@@ -3,6 +3,7 @@
 pub mod app;
 pub mod asr;
 pub mod cache;
+pub mod child;
 pub mod config;
 pub mod cue;
 pub mod flow;

@@ -183,6 +183,7 @@ impl Spawner for RealSpawner {
             .stdout(Stdio::piped())
             .stderr(if debug { Stdio::piped() } else { Stdio::null() })
             .kill_on_drop(true);
+        crate::child::die_with_parent(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| AudioError::Spawn("ffmpeg", e.to_string()))?;

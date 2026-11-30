@@ -935,23 +935,24 @@ impl Mpv {
             None
         };
         let args = mpv_args_at(media, socket, style, shader_file.as_deref(), start_secs);
-        let mut child = tokio::process::Command::new("mpv")
-            .args(args)
+        let mut cmd = tokio::process::Command::new("mpv");
+        cmd.args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| {
-                if let Some(f) = &shader_file {
-                    let _ = std::fs::remove_file(f);
-                }
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    PlayerError::MpvMissing
-                } else {
-                    PlayerError::Launch(e.to_string())
-                }
-            })?;
+            .kill_on_drop(true);
+        // A crashed or SIGKILLed chevren must not leave mpv open.
+        crate::child::die_with_parent(&mut cmd);
+        let mut child = cmd.spawn().map_err(|e| {
+            if let Some(f) = &shader_file {
+                let _ = std::fs::remove_file(f);
+            }
+            if e.kind() == std::io::ErrorKind::NotFound {
+                PlayerError::MpvMissing
+            } else {
+                PlayerError::Launch(e.to_string())
+            }
+        })?;
         // mpv needs a moment to create the socket.
         let mut last = PlayerError::Launch("mpv socket did not appear".into());
         for _ in 0..100 {
