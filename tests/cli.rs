@@ -1,7 +1,12 @@
 use assert_cmd::Command;
 
+/// Every test binary runs with an empty PATH: the real notifier, browser,
+/// clipboard tools and mpv must be unreachable, or an error test pops up a
+/// desktop notification on the developer's screen (`fail_for`).
 fn chevren() -> Command {
-    Command::cargo_bin("chevren").unwrap()
+    let mut c = Command::cargo_bin("chevren").unwrap();
+    c.env("PATH", "");
+    c
 }
 
 #[test]
