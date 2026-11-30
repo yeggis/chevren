@@ -332,3 +332,21 @@ pub fn warn_overrides_not_saved(why: &str) -> String {
 pub fn osd_sub_height_pending(margin: u32) -> String {
     format!("Altyazı yüksekliği: {margin} (kontrol çubuğu kapanınca görünür)")
 }
+
+// `chevren usage`: per-model daily request counts and limits.
+pub const USAGE_COL_ENGINE: &str = "MOTOR";
+pub const USAGE_COL_MODEL: &str = "MODEL";
+pub const USAGE_COL_KEY: &str = "ANAHTAR";
+pub const USAGE_COL_USED: &str = "BUGÜN";
+pub const USAGE_COL_REMAINING: &str = "KALAN";
+pub const USAGE_COL_RPD: &str = "GÜNLÜK SINIR";
+pub const USAGE_COL_RPM: &str = "DAKİKALIK SINIR";
+pub const USAGE_FULL: &str = "dolu (429)";
+pub const USAGE_UNLIMITED: &str = "sınırsız";
+pub const USAGE_NO_SLOTS: &str = "ayarda hiç model yok";
+pub const USAGE_NOTE: &str = "not: sayaç yalnız chevren'in kendi isteklerini bilir; aynı anahtarı başka araç kullanıyorsa Google AI Studio'daki sayı daha yüksek olabilir. Gemini kalan kotayı bildirmez; \"dolu\" bir model 429 ile bugünlük bittiği anlaşılan modeldir.";
+pub fn usage_reset(local_time: &str, in_hours: i64, in_minutes: i64) -> String {
+    format!(
+        "kota sıfırlanması (Pasifik gece yarısı): {local_time} yerel saat, {in_hours} sa {in_minutes} dk sonra"
+    )
+}

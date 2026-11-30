@@ -20,4 +20,5 @@ pub mod subtitle;
 pub mod subtitle_overrides;
 pub mod translate;
 pub mod uninstall;
+pub mod usage;
 pub mod watch;

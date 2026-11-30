@@ -182,8 +182,11 @@ chevren <URL> --from tr --to en     # override the configured languages
 chevren <file> --from en --to en    # transcription only: same language, no translation, no API key
 chevren <URL> --refresh             # regenerate this video's subtitles from scratch
 chevren cache list                  # list cached videos (see "Cache")
+chevren usage [--json]              # today's requests, limits, remaining and quota reset time per model (alias: kota)
 chevren config path                 # print the config file location
 ```
+
+`chevren usage` shows, per model and key (short hash only), today's request count, the RPM/RPD limits from your config or the built-in free-tier table, what is left, and when the daily quota resets (Pacific midnight, shown in your local time). The count comes from a local file and only knows chevren's own requests: if another tool uses the same key, Google AI Studio shows a higher number. A model that answered with a daily-quota 429 is shown as full for the rest of the day. `--json` prints the same data in a stable schema for scripts or a GUI.
 
 The first translated lines appear in mpv within seconds; the rest arrive in the background as you watch. Caption lines are grouped into whole sentences and translated together, so sentences are not left hanging (`max_group_lines` in the config, default 4). Finished translations are cached and reused instantly.
 

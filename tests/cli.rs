@@ -31,6 +31,39 @@ mod xdg_redirected {
     }
 
     #[test]
+    fn usage_reads_config_and_usage_file_and_hides_the_key() {
+        let cfg = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(cfg.path().join("chevren")).unwrap();
+        std::fs::write(
+            cfg.path().join("chevren").join("config.toml"),
+            "[[engines]]\nkind = \"gemini\"\nmodels = [\"gemini-3.5-flash-lite\"]\napi_keys = [\"TEST-KEY-NOT-REAL\"]\n",
+        )
+        .unwrap();
+        let out = chevren()
+            .env("XDG_CONFIG_HOME", cfg.path())
+            .env("XDG_CACHE_HOME", cache.path())
+            .args(["usage", "--json"])
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("\"schema\": 1"))
+            .stdout(predicates::str::contains("TEST-KEY-NOT-REAL").not())
+            .get_output()
+            .stdout
+            .clone();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["models"][0]["rpd"], 500);
+        assert_eq!(v["models"][0]["used"], 0);
+        chevren()
+            .env("XDG_CONFIG_HOME", cfg.path())
+            .env("XDG_CACHE_HOME", cache.path())
+            .arg("kota")
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("gemini-3.5-flash-lite"));
+    }
+
+    #[test]
     fn config_path_prints_a_path() {
         let dir = tempfile::tempdir().unwrap();
         chevren()

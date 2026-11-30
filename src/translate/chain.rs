@@ -32,7 +32,7 @@ const MAX_MINUTE_429: usize = 3;
 /// The sliding window the per-minute limit counts over.
 const MINUTE: Duration = Duration::from_secs(60);
 /// File (in the cache dir) that holds the daily request counts.
-const USAGE_FILE: &str = "request-usage.json";
+pub const USAGE_FILE: &str = "request-usage.json";
 
 #[derive(Clone)]
 pub struct Slot {
@@ -391,9 +391,9 @@ impl EngineChain {
     fn count_request(&self, i: usize) {
         let model = &self.slots[i].model;
         *self.stats().requests.entry(model.clone()).or_insert(0) += 1;
-        if self.rt[i].limit.rpd.is_some() {
-            self.ledger.add(&self.rt[i].hash, model);
-        }
+        // Every request is counted (even without a configured daily limit)
+        // so `chevren usage` shows the real number.
+        self.ledger.add(&self.rt[i].hash, model);
     }
 
     async fn attempt(&self, req: &BatchRequest) -> Outcome {
@@ -1063,6 +1063,18 @@ mod tests {
         assert_eq!(models, vec!["m2"]);
         // m2 has now been used once of two; the count is persisted.
         assert_eq!(ledger.used(&h, "m2"), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn requests_are_counted_even_without_a_daily_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let usage = dir.path().join("usage.json");
+        let f = fake(|_, _, lines| Ok(reply(lines)));
+        let chain = EngineChain::new(vec![slot(&f, "m1", "k")])
+            .with_limits(&[limit(None, None)])
+            .with_usage_file(Some(usage.clone()));
+        chain.translate(&req(&["a"])).await;
+        assert_eq!(Ledger::new(Some(usage)).used(&key_hash("k"), "m1"), 1);
     }
 
     #[tokio::test(start_paused = true)]

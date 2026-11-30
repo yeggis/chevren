@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `chevren usage` (alias `kota`, `--json`): per-model requests today, RPM/RPD limits, remaining requests and the quota reset time in local time; a daily-quota 429 marks the model full. Every request is now counted in `request-usage.json`, even for models without a configured daily limit.
 - Unfinished runs resume from `<lang>.cues.json` (format version 2: per-cue `translated` flag and a resume key). Finished Whisper windows are not transcribed again, translated lines are kept, and lines left in the source language are translated on the next run.
 - One stderr notice when every translation key and model is spent; Whisper keeps going so its cues are cached for the resume.
 - `CHEVREN_DEBUG=1` notes when the audio stream is reconnected (`-ss` position).

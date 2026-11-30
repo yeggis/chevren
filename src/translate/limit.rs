@@ -114,7 +114,8 @@ pub fn key_hash(key: &str) -> String {
     digest.iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
-fn entry(hash: &str, model: &str) -> String {
+/// Ledger entry name of a (key hash, model) pair.
+pub fn entry(hash: &str, model: &str) -> String {
     format!("{hash}:{model}")
 }
 
@@ -143,6 +144,13 @@ impl Ledger {
         let _ = write_atomic(path, &serde_json::to_vec(f).unwrap_or_default());
     }
 
+    /// All counts of the Pacific day containing `now_unix`, keyed by
+    /// [`entry`]; empty when the file is missing or belongs to another day.
+    /// A count of [`DAY_SPENT`] or more means a 429 declared the day spent.
+    pub fn counts_at(&self, now_unix: i64) -> BTreeMap<String, u32> {
+        self.load(&pacific_day(now_unix)).used
+    }
+
     pub fn used(&self, hash: &str, model: &str) -> u32 {
         self.load(&pacific_day(now_unix()))
             .used
@@ -151,7 +159,7 @@ impl Ledger {
             .unwrap_or(0)
     }
 
-    /// Counts one sent request (only slots with a daily limit are tracked).
+    /// Counts one sent request.
     pub fn add(&self, hash: &str, model: &str) {
         self.update(hash, model, |n| n.saturating_add(1));
     }
@@ -181,7 +189,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-fn now_unix() -> i64 {
+pub fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
@@ -233,6 +241,19 @@ fn pacific_offset(utc_secs: i64) -> i64 {
     }
 }
 
+/// Unix time of the next Pacific midnight after `utc_secs`: when the daily
+/// quota resets. DST changes happen at 02:00, so midnight is unambiguous.
+pub fn next_reset_unix(utc_secs: i64) -> i64 {
+    let local_day = (utc_secs + pacific_offset(utc_secs)).div_euclid(86_400);
+    let next = (local_day + 1) * 86_400;
+    let pdt = next + 7 * 3600;
+    if pacific_offset(pdt) == -7 * 3600 {
+        pdt
+    } else {
+        next + 8 * 3600
+    }
+}
+
 /// The Pacific calendar day (`YYYY-MM-DD`) at a Unix time.
 pub fn pacific_day(utc_secs: i64) -> String {
     let local = utc_secs + pacific_offset(utc_secs);
@@ -254,6 +275,45 @@ mod tests {
         let s = days_from_civil(2026, 7, 15) * 86_400 + 6 * 3600 + 59 * 60 + 59;
         assert_eq!(pacific_day(s), "2026-07-14");
         assert_eq!(pacific_day(s + 1), "2026-07-15");
+    }
+
+    #[test]
+    fn next_reset_is_the_following_pacific_midnight_across_dst() {
+        let at = |y: i64, m: i64, d: i64, h: i64| days_from_civil(y, m, d) * 86_400 + h * 3600;
+        // Winter (PST): midnight is 08:00 UTC.
+        assert_eq!(next_reset_unix(at(2026, 11, 30, 12)), at(2026, 12, 1, 8));
+        // Summer (PDT): midnight is 07:00 UTC.
+        assert_eq!(next_reset_unix(at(2026, 7, 15, 12)), at(2026, 7, 16, 7));
+        // Just before and just after the reset itself.
+        assert_eq!(next_reset_unix(at(2026, 12, 1, 8) - 1), at(2026, 12, 1, 8));
+        assert_eq!(next_reset_unix(at(2026, 12, 1, 8)), at(2026, 12, 2, 8));
+        // DST ends Nov 1 02:00 PDT: Oct 31 -> midnight PDT, Nov 1 -> PST.
+        assert_eq!(next_reset_unix(at(2026, 10, 31, 20)), at(2026, 11, 1, 7));
+        assert_eq!(next_reset_unix(at(2026, 11, 1, 12)), at(2026, 11, 2, 8));
+        // DST starts Mar 8 02:00 PST: Mar 7 resets in PST, Mar 8 in PDT.
+        assert_eq!(next_reset_unix(at(2026, 3, 7, 20)), at(2026, 3, 8, 8));
+        assert_eq!(next_reset_unix(at(2026, 3, 8, 12)), at(2026, 3, 9, 7));
+        // The reset is exactly where the Pacific day changes.
+        for t in [
+            at(2026, 11, 30, 12),
+            at(2026, 7, 15, 12),
+            at(2026, 3, 8, 12),
+        ] {
+            let r = next_reset_unix(t);
+            assert_ne!(pacific_day(r - 1), pacific_day(r));
+        }
+    }
+
+    #[test]
+    fn counts_at_reads_today_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.json");
+        let l = Ledger::new(Some(path.clone()));
+        std::fs::write(&path, r#"{"day":"2026-11-29","used":{"h:m":4}}"#).unwrap();
+        let t = days_from_civil(2026, 11, 30) * 86_400 + 3600; // 2026-11-29 PST evening
+        assert_eq!(l.counts_at(t).get("h:m"), Some(&4));
+        // After the reset the old file counts for nothing.
+        assert!(l.counts_at(next_reset_unix(t)).is_empty());
     }
 
     #[test]

@@ -182,8 +182,11 @@ chevren <URL> --from tr --to en     # ayardaki dilleri geçici olarak değiştir
 chevren <file> --from en --to en    # yalnız yazıya dökme: aynı dil, çeviri yok, API anahtarı gerekmez
 chevren <URL> --refresh             # bu videonun altyazısını baştan üret
 chevren cache list                  # önbellekteki videoları listele ("Önbellek")
+chevren usage [--json]              # model başına bugünkü istek, sınır, kalan ve kota sıfırlanma saati (takma ad: kota)
 chevren config path                 # ayar dosyasının yolunu yazdır
 ```
+
+`chevren usage` (ya da `chevren kota`) model ve anahtar başına (yalnız kısa özet kodu) bugünkü istek sayısını, ayarındaki ya da yerleşik ücretsiz katman tablosundaki dakikalık/günlük sınırı, kalan hakkı ve günlük kotanın ne zaman sıfırlandığını (Pasifik gece yarısı, yerel saatinle) gösterir. Sayı yerel bir dosyadan gelir ve yalnız chevren'in kendi isteklerini bilir: aynı anahtarı başka bir araç kullanıyorsa Google AI Studio'da daha yüksek bir sayı görürsün. Günlük kota 429'u alan model gün sonuna kadar "dolu" görünür. `--json` aynı veriyi betik ya da arayüz için sabit bir şemayla yazar.
 
 İlk çevrilmiş satırlar birkaç saniyede mpv'de görünür; kalanı sen izlerken arkada gelir. Biten çeviriler önbelleğe alınır ve bir sonraki seferde anında açılır. Altyazı satırları tam cümle olarak gruplanıp birlikte çevrilir; cümleler askıda kalmaz (ayarda `max_group_lines`, varsayılan 4).
 

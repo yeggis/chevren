@@ -64,6 +64,13 @@ enum Command {
     Watch,
     #[command(hide = true)]
     WatchHook,
+    /// Show today's requests, limits, remaining requests and quota reset time per model
+    #[command(alias = "kota")]
+    Usage {
+        /// Print machine-readable JSON (stable schema, see `usage` module docs)
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage Whisper speech models
     Model {
         #[command(subcommand)]
@@ -227,6 +234,28 @@ fn cache_command(action: CacheAction) -> ExitCode {
     }
 }
 
+fn usage_command(json: bool) -> ExitCode {
+    use chevren::translate::limit::{Ledger, now_unix};
+    let path = Config::default_path();
+    if !path.exists() {
+        return fail(chevren::config::ConfigError::NoEngine);
+    }
+    let cfg = match Config::load_or_init(&path) {
+        Ok(c) => c,
+        Err(e) => return fail(e),
+    };
+    let ledger = Ledger::new(Some(
+        Cache::default_root().join(chevren::translate::chain::USAGE_FILE),
+    ));
+    let report = chevren::usage::build_report(&cfg.engines, &ledger, now_unix());
+    if json {
+        println!("{}", chevren::usage::to_json(&report));
+    } else {
+        print!("{}", chevren::usage::format_table(&report, &chrono::Local));
+    }
+    ExitCode::SUCCESS
+}
+
 fn uninstall_data(yes: bool) -> ExitCode {
     use chevren::uninstall as u;
     use std::io::IsTerminal;
@@ -322,6 +351,7 @@ async fn main() -> ExitCode {
             }
         }
         Some(Command::Cache { action }) => cache_command(action),
+        Some(Command::Usage { json }) => usage_command(json),
         Some(Command::UninstallData { yes }) => uninstall_data(yes),
         Some(Command::WatchHook) => {
             chevren::watch::run_hook();
