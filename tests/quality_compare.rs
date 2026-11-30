@@ -45,9 +45,10 @@ impl Engine for OneShot {
             return Err(EngineError::Http(599));
         }
         let out = self.inner.complete(model, key, prompt).await;
-        if let Ok(text) = &out {
-            *self.raw.lock().unwrap() = Some(text.clone());
-        }
+        *self.raw.lock().unwrap() = Some(match &out {
+            Ok(text) => text.clone(),
+            Err(e) => format!("ERROR: {e:?}"),
+        });
         out
     }
 }
@@ -79,6 +80,7 @@ async fn compare_models_on_golden_set() {
         .clone();
     // One request per file: the whole file fits one regular batch.
     cfg.batch_lines = 1000;
+    cfg.first_batch_lines = 1000;
 
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/quality");
     let mut results = Vec::new();
@@ -89,7 +91,14 @@ async fn compare_models_on_golden_set() {
         } else {
             eng.thinking.clone()
         };
+        let only = std::env::var("CHEVREN_QUALITY_FILES").ok();
         for (name, origin) in FILES {
+            if only
+                .as_deref()
+                .is_some_and(|o| !o.split(',').any(|f| f == name))
+            {
+                continue;
+            }
             let text = std::fs::read_to_string(dir.join(format!("{name}.vtt"))).unwrap();
             let source = parse_vtt(&text, origin).unwrap();
             let engine = Arc::new(OneShot {
@@ -141,6 +150,7 @@ async fn compare_models_on_golden_set() {
             results.push(json!({
                 "model": model,
                 "thinking": thinking,
+                "raw": raw,
                 "file": name,
                 "source_lines": source.len(),
                 "wall_ms": wall_ms,
