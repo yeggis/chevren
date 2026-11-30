@@ -152,7 +152,7 @@ chain_gap_ms = 500      # gaps shorter than this are closed (cues made contiguou
 
 ### Whisper (videos without captions)
 
-When a video has no usable captions, chevren listens to the audio itself with a local Whisper model and translates what it hears. With only YouTube's automatic captions, those start first (fast) and Whisper replaces the later parts as its windows finish; the subtitle on screen is never swapped mid-sentence. A local audio or video file works too (`chevren talk.mp3`): the file is the only source, and it needs `ffmpeg` (and `ffprobe` for the length).
+When a video has no usable captions, chevren listens to the audio itself with a local Whisper model and translates what it hears. With only YouTube's automatic captions, those start first (fast) and Whisper replaces the later parts as its windows finish. Only the few caption lines about to show (and not yet covered by Whisper) are translated, so no requests are spent on lines Whisper would replace; the subtitle on screen is never swapped mid-sentence. A local audio or video file works too (`chevren talk.mp3`): the file is the only source, and it needs `ffmpeg` (and `ffprobe` for the length).
 
 ```toml
 [whisper]

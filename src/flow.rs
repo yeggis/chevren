@@ -157,6 +157,16 @@ impl Publisher {
         out
     }
 
+    /// Whether a Whisper window already replaced what shows at `ms`.
+    pub fn whisper_covers(&self, ms: u64) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .ranges
+            .iter()
+            .any(|(a, b)| ms >= *a && ms < *b)
+    }
+
     /// Names what this run's merge state is made with (saved in `.cues.json`).
     pub fn set_key(&self, key: ResumeKey) {
         self.state.lock().unwrap().key = Some(key);
@@ -746,6 +756,138 @@ pub async fn translate_auto_runs(
     total
 }
 
+/// How far past the playhead an uncovered caption line may start and still
+/// be translated now: a request takes a few seconds, so the line is ready
+/// when the playhead gets there.
+const AUTO_LEAD_MS: u64 = 5_000;
+
+/// Auto captions in a run that has Whisper too: they only fill the time until
+/// Whisper's translated windows replace them, so a line is translated only
+/// when it is about to show and no Whisper window covers it yet (one small
+/// batch at the playhead, again after a seek or when the playhead runs out
+/// of translated lines). Once Whisper has finished (`whisper_done`), lines
+/// still uncovered (Whisper stopped early or heard nothing there) are
+/// translated in regular batches, so the captions stay complete.
+pub async fn translate_auto_lazy(
+    runs: &[Vec<Cue>],
+    chain: &EngineChain,
+    cfg: &Config,
+    publisher: &Publisher,
+    playhead: Option<watch::Receiver<u64>>,
+    whisper_done: &CancelToken,
+) -> PipelineOutput {
+    let mut total = PipelineOutput {
+        cues: Vec::new(),
+        untranslated: 0,
+        stopped: false,
+        held: 0,
+    };
+    // Lines already sent (translated or not): never sent twice.
+    let mut sent: Vec<Vec<bool>> = runs.iter().map(|r| vec![false; r.len()]).collect();
+    // The next request's first line `(run, index)` and its length, if any.
+    let next = |sent: &[Vec<bool>], from: Option<(u64, u64)>, max: usize| {
+        let open =
+            |r: usize, i: usize| !sent[r][i] && !publisher.whisper_covers(runs[r][i].start_ms);
+        for (r, run) in runs.iter().enumerate() {
+            for (i, cue) in run.iter().enumerate() {
+                if !open(r, i) {
+                    continue;
+                }
+                if let Some((ph, lead)) = from {
+                    if cue.end_ms <= ph {
+                        continue;
+                    }
+                    if cue.start_ms > ph.saturating_add(lead) {
+                        return None;
+                    }
+                }
+                let mut n = 1;
+                while n < max && i + n < runs[r].len() && open(r, i + n) {
+                    n += 1;
+                }
+                return Some((r, i, n));
+            }
+        }
+        None
+    };
+    let mut ph_rx = playhead;
+    let mut tail = false;
+    // The first request is small (a quick first subtitle), later ones are
+    // regular batches.
+    let mut any_sent = false;
+    loop {
+        if publisher.cancel.is_cancelled() {
+            return total;
+        }
+        if !tail && whisper_done.is_cancelled() {
+            tail = true;
+        }
+        let pick = if tail {
+            next(&sent, None, cfg.batch_lines.max(1))
+        } else {
+            let ph = ph_rx.as_mut().map(|r| *r.borrow_and_update());
+            ph.and_then(|ph| {
+                next(
+                    &sent,
+                    Some((ph, AUTO_LEAD_MS)),
+                    cfg.first_batch_lines.max(1),
+                )
+            })
+        };
+        let Some((r, i, n)) = pick else {
+            if tail {
+                return total;
+            }
+            tokio::select! {
+                _ = publisher.cancel.cancelled() => {}
+                _ = whisper_done.cancelled() => {}
+                _ = async {
+                    match &mut ph_rx {
+                        Some(rx) => {
+                            if rx.changed().await.is_err() {
+                                std::future::pending::<()>().await;
+                            }
+                        }
+                        None => std::future::pending().await,
+                    }
+                } => {}
+            }
+            continue;
+        };
+        sent[r][i..i + n].iter_mut().for_each(|s| *s = true);
+        let run = &runs[r];
+        let keep = cfg.context_lines;
+        let prefix: Vec<String> = run[i.saturating_sub(keep)..i]
+            .iter()
+            .map(|c| c.text.clone())
+            .collect();
+        let so_far = total.cues.clone();
+        let small_first = !any_sent;
+        any_sent = true;
+        let o = translate_cues_ctx(
+            &run[i..i + n],
+            &prefix,
+            false,
+            small_first,
+            chain,
+            cfg,
+            |cues| {
+                let mut all = so_far.clone();
+                all.extend_from_slice(cues);
+                publisher.apply_auto(&all);
+                async move { publisher.publish().await }
+            },
+        )
+        .await;
+        total.cues.extend(o.cues);
+        total.untranslated += o.untranslated;
+        if o.stopped {
+            total.stopped = true;
+            return total;
+        }
+    }
+}
+
 /// Translates and publishes a held sentence that no later window continues.
 async fn flush_held(
     held: &mut Vec<Cue>,
@@ -868,18 +1010,17 @@ pub async fn translate_stage(
             }
             continue;
         }
-        // The window at the playhead goes alone and at once; one ahead of it
-        // takes the following queued windows along (up to one batch).
+        // The window at the playhead goes at once, never waiting for more;
+        // it takes the following windows that are already queued along (up
+        // to one batch), like a window ahead of the playhead does.
         let mut take = vec![at];
-        if queue[at].start_ms > ph {
-            let mut lines = queue[at].cues.len();
-            for &i in run.iter().skip(1) {
-                if lines + queue[i].cues.len() > batch {
-                    break;
-                }
-                lines += queue[i].cues.len();
-                take.push(i);
+        let mut lines = queue[at].cues.len();
+        for &i in run.iter().skip(1) {
+            if lines + queue[i].cues.len() > batch {
+                break;
             }
+            lines += queue[i].cues.len();
+            take.push(i);
         }
         let mut parts: Vec<WindowOut> = Vec::with_capacity(take.len());
         let mut order = take.clone();
@@ -1080,6 +1221,31 @@ mod tests {
         translate_stage(rx, chain, &cfg, mode, publisher, None).await
     }
 
+    /// Windows arrive one at a time, each after the previous one is merged
+    /// (nothing is queued, so nothing is translated together).
+    async fn run_stage_seq(
+        wins: Vec<WindowOut>,
+        chain: &EngineChain,
+        publisher: &Publisher,
+    ) -> StageOutcome {
+        let (tx, rx) = mpsc::channel(1);
+        let cfg = Config::default();
+        let feed = async {
+            for (n, w) in wins.into_iter().enumerate() {
+                tx.send(w).await.unwrap();
+                while publisher.windows_done() <= n {
+                    tokio::task::yield_now().await;
+                }
+            }
+            drop(tx);
+        };
+        let (out, ()) = tokio::join!(
+            translate_stage(rx, chain, &cfg, Mode::WhisperOnly, publisher, None),
+            feed
+        );
+        out
+    }
+
     fn texts(p: &Publisher) -> Vec<(u64, u64, String)> {
         p.state
             .lock()
@@ -1103,7 +1269,7 @@ mod tests {
             ),
             win(1, 10_000, 40_000, vec![cue(10_200, 11_000, "and left.")]),
         ];
-        let out = run_stage(wins, &chain, &publisher).await;
+        let out = run_stage_seq(wins, &chain, &publisher).await;
         let seen = j.seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 2);
         // The cut sentence goes out again with the next window, never alone.
@@ -1135,7 +1301,7 @@ mod tests {
             win(0, 0, 10_000, vec![cue(8000, 9500, "first")]),
             win(1, 10_000, 40_000, vec![cue(30_000, 31_000, "second one")]),
         ];
-        run_stage(wins, &chain, &publisher).await;
+        run_stage_seq(wins, &chain, &publisher).await;
         let seen = j.seen.lock().unwrap().clone();
         assert_eq!(seen[0], ["first"]);
         assert_eq!(seen[1], ["first"], "flushed on its own");
@@ -1169,11 +1335,14 @@ mod tests {
             .iter()
             .map(|l| l[0].clone())
             .collect();
-        assert_eq!(first_lines, ["a3", "a0", "a1", "a2"]);
+        // The playhead window goes first; the older ones queued behind each
+        // other share one request.
+        assert_eq!(first_lines, ["a3", "a0"]);
+        assert_eq!(seen_sizes(&j), vec![1, 3]);
         assert_eq!(out.merged, 4);
         // Out-of-order arrival still yields a time-ordered list, nothing lost.
         let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
-        assert_eq!(t, ["tr:a0", "tr:a1", "tr:a2", "tr:a3"]);
+        assert_eq!(t, ["tr:a0+a1+a2", "tr:a3"]);
         assert_eq!(publisher.windows_done(), 4);
     }
 
@@ -1211,12 +1380,12 @@ mod tests {
         };
         let out =
             translate_stage(rx, &chain, &cfg, Mode::WhisperOnly, &publisher, Some(ph_rx)).await;
-        // Window 0 holds the playhead (alone); 1..=4 share one request.
-        assert_eq!(seen_sizes(&j), vec![3, 12]);
+        // Window 0 holds the playhead and takes the queued windows after it
+        // along (one batch). Only the very first request is cut to the small
+        // first batch (8 lines, for a fast first subtitle): 15 lines, 2 requests.
+        assert_eq!(seen_sizes(&j), vec![8, 7]);
         assert_eq!(publisher.windows_done(), 5);
         assert_eq!((out.merged, out.untranslated), (5, 0));
-        let first = j.seen.lock().unwrap()[1][0].clone();
-        assert_eq!(first, "w1l0");
         assert_eq!(texts(&publisher).len(), 2);
     }
 
@@ -1712,6 +1881,124 @@ mod tests {
         assert_eq!(seen, vec![vec!["b"], vec!["d", "e"]]);
         let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
         assert_eq!(t, ["t0", "tr:b", "tr:d+e"]);
+    }
+
+    /// 30 auto lines, 2 s apart.
+    fn auto_run() -> Vec<Cue> {
+        (0..30)
+            .map(|i| auto(i * 2000, i * 2000 + 1500, &format!("l{i}")))
+            .collect()
+    }
+
+    async fn settle() {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn lazy_auto_translates_a_small_batch_at_the_playhead_and_then_waits() {
+        let (j, chain, publisher, _d) = setup(0);
+        let (ph_tx, ph_rx) = watch::channel(0u64);
+        let done = CancelToken::new();
+        let runs = vec![auto_run()];
+        let cfg = Config {
+            max_group_lines: 20,
+            ..Config::default()
+        };
+        let stage = translate_auto_lazy(&runs, &chain, &cfg, &publisher, Some(ph_rx), &done);
+        let drive = async {
+            settle().await;
+            assert_eq!(seen_sizes(&j), vec![8], "one small batch, nothing more");
+            // Still inside the translated lines: no request.
+            ph_tx.send_replace(10_000);
+            settle().await;
+            assert_eq!(seen_sizes(&j), vec![8]);
+            // Whisper took over the playhead region: no request for it.
+            publisher.merge_range(0, 40_000, &[auto(1_000, 2_000, "w")], 0, Some(0), false);
+            ph_tx.send_replace(20_000);
+            settle().await;
+            assert_eq!(seen_sizes(&j), vec![8], "covered by Whisper");
+            done.cancel();
+        };
+        let (out, ()) = tokio::join!(stage, drive);
+        // Whisper is over: the lines nobody covers (40 s on) are filled in, in
+        // one regular batch.
+        assert_eq!(seen_sizes(&j), vec![8, 10]);
+        assert_eq!((out.untranslated, out.stopped), (0, false));
+    }
+
+    #[tokio::test]
+    async fn lazy_auto_follows_a_seek_and_skips_the_lines_before_the_playhead() {
+        let (j, chain, publisher, _d) = setup(0);
+        let (ph_tx, ph_rx) = watch::channel(0u64);
+        let done = CancelToken::new();
+        let runs = vec![auto_run()];
+        let cfg = Config {
+            max_group_lines: 20,
+            ..Config::default()
+        };
+        let stage = translate_auto_lazy(&runs, &chain, &cfg, &publisher, Some(ph_rx), &done);
+        let drive = async {
+            settle().await;
+            ph_tx.send_replace(40_000);
+            settle().await;
+            let seen = j.seen.lock().unwrap().clone();
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[1][0], "l20", "from the line at the playhead");
+            assert_eq!(seen[1].len(), 8);
+            // Whisper stopped for good before it covered anything: the lines
+            // never sent (before the playhead, after the batches) follow, each
+            // stretch of neighbours in one request.
+            done.cancel();
+        };
+        tokio::join!(stage, drive).1;
+        assert_eq!(seen_sizes(&j), vec![8, 8, 12, 2]);
+        let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
+        assert_eq!(t.len(), 4, "{t:?}");
+    }
+
+    #[tokio::test]
+    async fn lazy_auto_without_a_player_waits_for_whisper_and_fills_only_gaps() {
+        let (j, chain, publisher, _d) = setup(0);
+        let done = CancelToken::new();
+        let runs = vec![auto_run()];
+        let cfg = Config {
+            max_group_lines: 20,
+            ..Config::default()
+        };
+        let stage = translate_auto_lazy(&runs, &chain, &cfg, &publisher, None, &done);
+        let drive = async {
+            settle().await;
+            assert!(seen_sizes(&j).is_empty(), "nothing is shown, nothing to do");
+            // Whisper covered the whole video.
+            publisher.merge_range(0, 100_000, &[auto(1_000, 2_000, "w")], 0, Some(0), false);
+            done.cancel();
+        };
+        tokio::join!(stage, drive).1;
+        assert!(seen_sizes(&j).is_empty(), "Whisper covered everything");
+    }
+
+    #[tokio::test]
+    async fn lazy_auto_keeps_to_the_pending_runs_of_a_resumed_run() {
+        let (j, chain, publisher, _d) = setup(0);
+        let done = CancelToken::new();
+        let all = auto_run();
+        // A resumed run: lines 10..14 are left, nothing else.
+        let runs = vec![all[10..14].to_vec()];
+        let cfg = Config {
+            max_group_lines: 20,
+            ..Config::default()
+        };
+        let (_ph_tx, ph_rx) = watch::channel(0u64);
+        let stage = translate_auto_lazy(&runs, &chain, &cfg, &publisher, Some(ph_rx), &done);
+        let drive = async {
+            settle().await;
+            done.cancel();
+        };
+        tokio::join!(stage, drive).1;
+        let seen = j.seen.lock().unwrap().clone();
+        assert_eq!(seen, vec![vec!["l10", "l11", "l12", "l13"]]);
     }
 
     #[tokio::test]

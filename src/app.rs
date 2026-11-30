@@ -19,7 +19,7 @@ use crate::config::{Config, ConfigError, SubtitleStyle, WhisperConfig};
 use crate::cue::{Cue, Origin};
 use crate::flow::{
     AbortOnDrop, AsrParams, FIRST_WINDOW_MS, Mode, Publisher, asr_stage, retranslate_pending,
-    translate_auto_runs, translate_stage,
+    translate_auto_lazy, translate_auto_runs, translate_stage,
 };
 use crate::merge::{SourcePlan, plan_sources};
 use crate::messages;
@@ -532,18 +532,22 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         }
     }
 
+    // Cancelled once the Whisper stages are over (whatever they ended with).
+    let whisper_done = CancelToken::new();
     let auto_fut = async {
-        match &source {
-            Some(src) => Some(match &pending_runs {
-                Some(runs) => translate_auto_runs(runs, chain, &cfg, publisher).await,
-                None => {
-                    translate_auto_runs(std::slice::from_ref(src), chain, &cfg, publisher).await
-                }
-            }),
-            None => None,
-        }
+        let runs: Vec<Vec<Cue>> = match (&source, &pending_runs) {
+            (Some(_), Some(runs)) => runs.clone(),
+            (Some(src), None) => vec![src.clone()],
+            (None, _) => return None,
+        };
+        Some(if mode == Some(Mode::AutoThenWhisper) {
+            // Whisper replaces these captions: translate only what shows.
+            translate_auto_lazy(&runs, chain, &cfg, publisher, ph_rx.clone(), &whisper_done).await
+        } else {
+            translate_auto_runs(&runs, chain, &cfg, publisher).await
+        })
     };
-    let whisper_fut = async {
+    let whisper_inner = async {
         let wmode = mode?;
         let (_guard, load) = loader?;
         let audio = match as_local_file(input) {
@@ -588,6 +592,11 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         let (asr, mut tr, left) = tokio::join!(asr, tr, again);
         tr.untranslated += left;
         Some((asr, tr))
+    };
+    let whisper_fut = async {
+        let r = whisper_inner.await;
+        whisper_done.cancel();
+        r
     };
     let (auto_out, wh) = tokio::join!(auto_fut, whisper_fut);
 
@@ -686,6 +695,27 @@ mod tests {
                 .map(|(i, l)| serde_json::json!({"ids": [i + 1], "text": format!("tr:{}", l["text"].as_str().unwrap())}))
                 .collect();
             Ok(serde_json::json!({ "groups": out, "open_tail": false }).to_string())
+        }
+    }
+
+    /// Echoes like [`Echo`] and records the lines of every request.
+    struct Recorder(Arc<Mutex<Vec<Vec<String>>>>);
+
+    #[async_trait::async_trait]
+    impl Engine for Recorder {
+        async fn complete(&self, m: &str, k: &str, prompt: &str) -> Result<String, EngineError> {
+            let v: serde_json::Value =
+                serde_json::from_str(prompt.rsplit("Input:\n").next().unwrap()).unwrap();
+            let lines = v["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["text"].as_str().unwrap().to_string())
+                .collect();
+            self.0.lock().unwrap().push(lines);
+            Echo(Arc::new(AtomicUsize::new(0)))
+                .complete(m, k, prompt)
+                .await
         }
     }
 
@@ -1211,9 +1241,11 @@ mod tests {
         let r = run("u", RunOptions::default(), &f.deps).await.unwrap();
         assert!(r.first_sub_after.is_some());
         assert!(f.deps.cache.is_complete("vid1", "tr"));
-        // The first thing on screen came from the auto captions.
+        // The first thing on screen came from the auto captions: from the
+        // line at the playhead on (the ones before it are never shown).
         let snaps = snaps.lock().unwrap();
-        assert!(snaps[0].contains("tr:line 0"), "{}", snaps[0]);
+        assert!(snaps[0].contains("tr:line 2"), "{}", snaps[0]);
+        assert!(!snaps[0].contains("tr:line 0"), "{}", snaps[0]);
         assert!(!snaps[0].contains("w0"));
         let cf = cues_file(&f);
         let on_screen = cf
@@ -1475,6 +1507,52 @@ mod tests {
         assert_eq!(offsets(&calls)[2], 97_000);
         let cf = cues_file(&f);
         assert_eq!(cf.windows_done, vec![0, 1, 2, 3, 4]);
+    }
+
+    /// A scripted 10-minute session: auto captions (300 lines) and Whisper
+    /// windows, the playhead moves, one seek. Whisper output replaces the
+    /// auto captions, so translating the whole auto track up front is waste:
+    /// only what is shown before Whisper covers it may be requested.
+    #[tokio::test]
+    async fn auto_then_whisper_session_requests_only_what_is_shown() {
+        let mut f = fx(auto_info(), 300, true, false);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        f.deps.chain = Some(EngineChain::new(vec![Slot {
+            engine: Arc::new(Recorder(seen.clone())),
+            model: "m".into(),
+            key: "k".into(),
+        }]));
+        let calls = with_whisper(&mut f, 600_000, 5);
+        whisper_cfg(&f, 30, 30);
+        with_player(&mut f, usize::MAX);
+        let s = driven_playhead(&mut f);
+        let driver = async {
+            until_calls(&calls, 2).await;
+            s.0.send_replace(20_000);
+            until_calls(&calls, 3).await;
+            do_seek(&s, 300_000);
+            until_calls(&calls, 5).await;
+            s.0.send_replace(600_500);
+        };
+        let both = async { tokio::join!(run("u", RunOptions::default(), &f.deps), driver).0 };
+        tokio::time::timeout(Duration::from_secs(60), both)
+            .await
+            .expect("run completes")
+            .unwrap();
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        // Before: the whole track went out up front, 4 requests (8 + 120 +
+        // 120 + 52 lines) next to the 21 Whisper ones (25 in all).
+        let seen = seen.lock().unwrap();
+        let auto: Vec<_> = seen.iter().filter(|l| l[0].starts_with("line")).collect();
+        let whisper = seen.len() - auto.len();
+        assert_eq!(whisper, 21, "Whisper windows are translated as before");
+        // Start, the playhead moving on to 20 s, and the seek to 5 min.
+        assert_eq!(auto.len(), 3, "{auto:?}");
+        assert!(auto.iter().all(|l| l.len() <= 8), "{auto:?}");
+        assert_eq!(
+            auto[2][0], "line 150",
+            "after the seek the lines from there"
+        );
     }
 
     #[tokio::test]

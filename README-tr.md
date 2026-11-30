@@ -152,7 +152,7 @@ chain_gap_ms = 500      # bundan kısa boşluklar kapatılır (altyazılar biti�
 
 ### Whisper (altyazısız videolar)
 
-Videoda kullanılabilir altyazı yoksa chevren sesi yerel bir Whisper modeliyle kendisi dinler ve duyduğunu çevirir. Yalnızca YouTube'un otomatik altyazısı varsa önce o başlar (hızlı), Whisper pencereleri bittikçe sonraki bölümleri onunla değiştirir; ekrandaki altyazı cümle ortasında değişmez. Yerel ses ya da video dosyası da olur (`chevren konusma.mp3`): tek kaynak dosyadır, `ffmpeg` (süre için `ffprobe`) gerekir.
+Videoda kullanılabilir altyazı yoksa chevren sesi yerel bir Whisper modeliyle kendisi dinler ve duyduğunu çevirir. Yalnızca YouTube'un otomatik altyazısı varsa önce o başlar (hızlı), Whisper pencereleri bittikçe sonraki bölümleri onunla değiştirir. Yalnızca ekrana gelmek üzere olan ve Whisper'ın henüz kapsamadığı birkaç altyazı satırı çevrilir; Whisper'ın değiştireceği satırlara istek harcanmaz; ekrandaki altyazı cümle ortasında değişmez. Yerel ses ya da video dosyası da olur (`chevren konusma.mp3`): tek kaynak dosyadır, `ffmpeg` (süre için `ffprobe`) gerekir.
 
 ```toml
 [whisper]

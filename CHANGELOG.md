@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
+- Fewer translation requests with auto captions plus Whisper: the auto captions are no longer all translated up front (Whisper replaces most of them). Only a small batch at the playhead (and again after a seek, or when the playhead runs past the translated lines) is translated, and nothing where a Whisper window already covers; lines nobody covers are filled in once Whisper has finished or stopped, so the captions stay complete. In a scripted 10 min session (300 caption lines) the whole-track requests (4: 8 + 120 + 120 + 52 lines) became 3 small ones.
+- Whisper windows: the window at the playhead now takes the following windows that are already queued (up to one batch) instead of going out alone; it still never waits for more windows.
 - `openai_compat` engines send `thinking` as `reasoning_effort` (e.g. `"none"` for local thinking models); an empty reply now counts as a failed request instead of a protocol error.
 - Gemini: if a model answers 400 to the reply schema, the request is repeated once without it and that model skips the schema from then on.
 - A 5xx, network or timeout error is retried once on the same model/key after 2 s before the next one is tried (4xx other than 429 is not retried).
