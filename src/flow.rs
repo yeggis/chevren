@@ -761,6 +761,11 @@ pub async fn translate_auto_runs(
 /// when the playhead gets there.
 const AUTO_LEAD_MS: u64 = 5_000;
 
+/// A request starting this far after the previous one's last line follows a
+/// seek (playing on starts about at that line): it is small again, someone
+/// waits for it.
+const SEEK_GAP_MS: u64 = 10_000;
+
 /// Auto captions in a run that has Whisper too: they only fill the time until
 /// Whisper's translated windows replace them, so a line is translated only
 /// when it is about to show and no Whisper window covers it yet (one small
@@ -812,9 +817,12 @@ pub async fn translate_auto_lazy(
     };
     let mut ph_rx = playhead;
     let mut tail = false;
-    // The first request is small (a quick first subtitle), later ones are
-    // regular batches.
+    // The first request, and the first one after a seek (it starts before the
+    // last one sent or well after its end), are small: someone waits
+    // for that subtitle. Every other one is a regular batch, which stops at the
+    // first line Whisper already covers.
     let mut any_sent = false;
+    let mut last_span: Option<(u64, u64)> = None;
     loop {
         if publisher.cancel.is_cancelled() {
             return total;
@@ -826,13 +834,7 @@ pub async fn translate_auto_lazy(
             next(&sent, None, cfg.batch_lines.max(1))
         } else {
             let ph = ph_rx.as_mut().map(|r| *r.borrow_and_update());
-            ph.and_then(|ph| {
-                next(
-                    &sent,
-                    Some((ph, AUTO_LEAD_MS)),
-                    cfg.first_batch_lines.max(1),
-                )
-            })
+            ph.and_then(|ph| next(&sent, Some((ph, AUTO_LEAD_MS)), cfg.batch_lines.max(1)))
         };
         let Some((r, i, n)) = pick else {
             if tail {
@@ -854,6 +856,14 @@ pub async fn translate_auto_lazy(
             }
             continue;
         };
+        let at = runs[r][i].start_ms;
+        let seeked = last_span.is_none_or(|(a, b)| at < a || at > b.saturating_add(SEEK_GAP_MS));
+        let n = if !tail && seeked {
+            n.min(cfg.first_batch_lines.max(1))
+        } else {
+            n
+        };
+        last_span = Some((at, runs[r][i + n - 1].end_ms));
         sent[r][i..i + n].iter_mut().for_each(|s| *s = true);
         let run = &runs[r];
         let keep = cfg.context_lines;

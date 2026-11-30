@@ -1548,11 +1548,58 @@ mod tests {
         assert_eq!(whisper, 21, "Whisper windows are translated as before");
         // Start, the playhead moving on to 20 s, and the seek to 5 min.
         assert_eq!(auto.len(), 3, "{auto:?}");
-        assert!(auto.iter().all(|l| l.len() <= 8), "{auto:?}");
+        assert_eq!(auto[0].len(), 8, "the first request is small");
+        assert_eq!(
+            auto.last().unwrap().len(),
+            8,
+            "the first one after a seek too"
+        );
         assert_eq!(
             auto[2][0], "line 150",
             "after the seek the lines from there"
         );
+    }
+
+    /// Whisper so slow it never covers the playhead: the caption lines are
+    /// translated in regular batches as the playhead reaches them (not in
+    /// small ones), and none is left out.
+    #[tokio::test(start_paused = true)]
+    async fn auto_then_whisper_with_a_whisper_that_never_covers_keeps_batches_regular() {
+        let mut f = fx(auto_info(), 300, true, false);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        f.deps.chain = Some(EngineChain::new(vec![Slot {
+            engine: Arc::new(Recorder(seen.clone())),
+            model: "m".into(),
+            key: "k".into(),
+        }]));
+        // Whisper takes a minute per window: it never merges one.
+        let calls = with_whisper(&mut f, 600_000, 60_000);
+        whisper_cfg(&f, 30, 30);
+        with_player(&mut f, usize::MAX);
+        let s = driven_playhead(&mut f);
+        let driver = async {
+            until_calls(&calls, 1).await;
+            // The playhead walks through the video.
+            for ms in (0..=600_000u64).step_by(20_000) {
+                s.0.send_replace(ms);
+                for _ in 0..20 {
+                    tokio::task::yield_now().await;
+                }
+            }
+        };
+        let both = async { tokio::join!(run("u", RunOptions::default(), &f.deps), driver).0 };
+        let r = both.await.unwrap();
+        assert_eq!(r.untranslated, 0);
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+        let seen = seen.lock().unwrap();
+        let auto: Vec<_> = seen.iter().filter(|l| l[0].starts_with("line")).collect();
+        // The old whole-track count was 4 (8 + 120 + 120 + 52 lines).
+        assert!(auto.len() <= 4, "{} requests", auto.len());
+        assert_eq!(auto[0].len(), 8);
+        // Lines the playhead walked past are never requested: Whisper's
+        // windows (they finish later, in virtual time) replace them.
+        let lines: usize = auto.iter().map(|l| l.len()).sum();
+        assert!(lines <= 300);
     }
 
     #[tokio::test]
