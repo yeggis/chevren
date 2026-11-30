@@ -3,7 +3,7 @@
 //! The model is loaded once; inference runs on the blocking thread pool.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use whisper_rs::{
@@ -13,7 +13,13 @@ use whisper_rs::{
 use super::{AsrError, Segment, Transcriber, onset};
 
 pub struct WhisperTranscriber {
-    ctx: Arc<WhisperContext>,
+    // Keeps the model alive for as long as `state` (whisper-rs holds an Arc too).
+    _ctx: Arc<WhisperContext>,
+    /// One state for the whole run: its GPU compute buffers are allocated here,
+    /// once. Creating a state per window re-allocated them while other programs
+    /// (a local LLM) took the VRAM, and ggml segfaults when that allocation fails.
+    /// Windows are transcribed one after another, so the lock is never contended.
+    state: Arc<Mutex<WhisperState>>,
 }
 
 impl WhisperTranscriber {
@@ -27,7 +33,14 @@ impl WhisperTranscriber {
         params.use_gpu(use_gpu);
         let ctx = WhisperContext::new_with_params(path, params)
             .map_err(|e| AsrError::ModelLoad(e.to_string()))?;
-        Ok(Self { ctx: Arc::new(ctx) })
+        let ctx = Arc::new(ctx);
+        let state = ctx
+            .create_state()
+            .map_err(|e| AsrError::ModelLoad(crate::messages::err_whisper_state(&e.to_string())))?;
+        Ok(Self {
+            _ctx: ctx,
+            state: Arc::new(Mutex::new(state)),
+        })
     }
 }
 
@@ -55,18 +68,17 @@ const MAX_SEGMENT_CHARS: i32 = 84;
 const SAMPLE_RATE: u32 = 16_000;
 
 fn run(
-    ctx: &WhisperContext,
+    state: &mut WhisperState,
     pcm: &[f32],
     offset_ms: u64,
     lang: &str,
 ) -> Result<Vec<Segment>, AsrError> {
-    let mut state: WhisperState = ctx
-        .create_state()
-        .map_err(|e| AsrError::Inference(e.to_string()))?;
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_language(Some(lang));
     params.set_detect_language(false);
     params.set_translate(false);
+    // The state is reused: no text of the previous window may leak in as a prompt.
+    params.set_no_context(true);
     params.set_print_special(false);
     params.set_print_progress(false);
     params.set_print_realtime(false);
@@ -126,12 +138,17 @@ impl Transcriber for WhisperTranscriber {
         offset_ms: u64,
         lang: &str,
     ) -> Result<Vec<Segment>, AsrError> {
-        let ctx = Arc::clone(&self.ctx);
+        let state = Arc::clone(&self.state);
         let pcm = pcm.to_vec();
         let lang = lang.to_string();
-        tokio::task::spawn_blocking(move || run(&ctx, &pcm, offset_ms, &lang))
-            .await
-            .map_err(|e| AsrError::Inference(format!("inference task failed: {e}")))?
+        tokio::task::spawn_blocking(move || {
+            let mut state = state
+                .lock()
+                .map_err(|_| AsrError::Inference("whisper state lock poisoned".into()))?;
+            run(&mut state, &pcm, offset_ms, &lang)
+        })
+        .await
+        .map_err(|e| AsrError::Inference(format!("inference task failed: {e}")))?
     }
 }
 
@@ -144,6 +161,12 @@ mod tests {
         assert_eq!(abs_ms(0, 30_000), 30_000);
         assert_eq!(abs_ms(150, 30_000), 31_500);
         assert_eq!(abs_ms(-5, 1_000), 1_000);
+    }
+
+    #[test]
+    fn state_failure_message_is_turkish_and_keeps_detail() {
+        let m = crate::messages::err_whisper_state("boom");
+        assert!(m.contains("boom") && m.contains("use_gpu = false"));
     }
 
     #[test]
@@ -210,6 +233,10 @@ mod tests {
         }
         assert!(!segs.is_empty(), "no segments");
         assert!(segs[0].start_ms >= 10_000, "timestamps must be absolute");
+        // The state is reused: a second window gives the same text, no leaked context.
+        let again = t.transcribe(&pcm, 0, "en").await.unwrap();
+        let text = |v: &[Segment]| v.iter().map(|s| s.text.clone()).collect::<String>();
+        assert_eq!(text(&segs), text(&again), "state reuse changed the result");
         let all = segs
             .iter()
             .map(|s| s.text.to_lowercase())

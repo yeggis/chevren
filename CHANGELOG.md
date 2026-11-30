@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- Whisper no longer crashes (segfault in ggml) when another program, e.g. a local Ollama model, takes the GPU memory during a run: the Whisper state (its GPU compute buffers) is created once at model load and reused for every window instead of being re-allocated per window. If that one allocation fails, chevren says so in Turkish and suggests `use_gpu = false` instead of crashing.
 - `SIGTERM`, `SIGINT` and `SIGHUP` (Ctrl-C on Windows) no longer leave mpv running: the run is dropped like on an early error, so mpv (and the audio/engine children) are killed and the mpv socket and glass-shader file are removed. The cache keeps the partial track and is never marked finished; exit code 143 / 130 / 129 (Windows 130). Killing chevren with `SIGKILL` still cannot clean up.
 
 ### Changed

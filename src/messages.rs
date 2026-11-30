@@ -253,6 +253,12 @@ pub fn model_progress(name: &str, done: u64, total: u64) -> String {
 pub fn warn_whisper_unavailable(detail: &str) -> String {
     format!("chevren: Whisper kullanılamadı ({detail}); yalnız otomatik altyazı çevriliyor")
 }
+/// Whisper could not reserve its working memory (GPU memory taken by another program).
+pub fn err_whisper_state(detail: &str) -> String {
+    format!(
+        "Whisper çalışma belleği ayrılamadı ({detail}); ekran kartı belleği başka programlarca dolu olabilir, `use_gpu = false` dene"
+    )
+}
 pub fn warn_whisper_stopped(detail: &str) -> String {
     format!("chevren: Whisper durdu: {detail}")
 }
