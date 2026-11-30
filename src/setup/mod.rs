@@ -4,6 +4,14 @@
 
 use std::path::{Path, PathBuf};
 
+// Platform code is gated once, here: the whole module, never its items.
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod platform;
+#[cfg(not(target_os = "linux"))]
+#[path = "unsupported.rs"]
+mod platform;
+
 pub const DESKTOP_FILE: &str = "chevren-url.desktop";
 pub const SERVICE_FILE: &str = "chevren-watch.service";
 
@@ -101,109 +109,9 @@ pub fn in_path(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
-    use super::*;
-    use crate::messages;
-    use std::process::Command;
-
-    fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
-        let out = Command::new(cmd)
-            .args(args)
-            .output()
-            .map_err(|e| messages::err_setup_cmd(cmd, &e.to_string()))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(messages::err_setup_cmd(
-                cmd,
-                String::from_utf8_lossy(&out.stderr).trim(),
-            ))
-        }
-    }
-
-    fn io(e: std::io::Error) -> String {
-        format!("dosya hatası: {e}")
-    }
-
-    pub fn setup_url(remove: bool) -> Result<(), String> {
-        let dir = desktop_dir().ok_or(messages::ERR_SETUP_NO_HOME)?;
-        if remove {
-            let had = remove_file(&dir, DESKTOP_FILE).map_err(io)?;
-            if in_path("update-desktop-database") {
-                let _ = run("update-desktop-database", &[&dir.to_string_lossy()]);
-            }
-            let msg = if had {
-                messages::INFO_SETUP_URL_REMOVED
-            } else {
-                messages::INFO_SETUP_URL_NOT_FOUND
-            };
-            println!("{msg}");
-            return Ok(());
-        }
-        if !in_path("xdg-mime") {
-            return Err(messages::err_setup_cmd("xdg-mime", "bulunamadı"));
-        }
-        let exe = std::env::current_exe().map_err(io)?;
-        let p = write_file(&dir, DESKTOP_FILE, &desktop_entry(&exe)?).map_err(io)?;
-        println!("{}: {}", messages::INFO_SETUP_WROTE, p.display());
-        if in_path("update-desktop-database") {
-            run("update-desktop-database", &[&dir.to_string_lossy()])?;
-            println!("{}", messages::INFO_SETUP_DB_UPDATED);
-        }
-        run(
-            "xdg-mime",
-            &["default", DESKTOP_FILE, "x-scheme-handler/chevren"],
-        )?;
-        println!("{}", messages::INFO_SETUP_MIME_SET);
-        println!("{}", messages::INFO_SETUP_URL_DONE);
-        Ok(())
-    }
-
-    pub fn setup_watch(remove: bool) -> Result<(), String> {
-        let dir = service_dir().ok_or(messages::ERR_SETUP_NO_HOME)?;
-        if !in_path("systemctl") {
-            return Err(messages::err_setup_cmd("systemctl", "bulunamadı"));
-        }
-        if remove {
-            let _ = run("systemctl", &["--user", "disable", "--now", SERVICE_FILE]);
-            let had = remove_file(&dir, SERVICE_FILE).map_err(io)?;
-            let _ = run("systemctl", &["--user", "daemon-reload"]);
-            println!(
-                "{}",
-                if had {
-                    messages::INFO_SETUP_WATCH_REMOVED
-                } else {
-                    messages::INFO_SETUP_WATCH_NOT_FOUND
-                }
-            );
-            return Ok(());
-        }
-        let exe = std::env::current_exe().map_err(io)?;
-        let p = write_file(&dir, SERVICE_FILE, &service_unit(&exe)?).map_err(io)?;
-        println!("{}: {}", messages::INFO_SETUP_WROTE, p.display());
-        run("systemctl", &["--user", "daemon-reload"])?;
-        run("systemctl", &["--user", "enable", "--now", SERVICE_FILE])?;
-        println!("{}", messages::INFO_SETUP_WATCH_DONE);
-        Ok(())
-    }
-}
-
 /// Runs `chevren setup [--watch] [--remove]`.
 pub fn run_setup(watch: bool, remove: bool) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    {
-        if watch {
-            linux::setup_watch(remove)
-        } else {
-            linux::setup_url(remove)
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (watch, remove);
-        Err(crate::messages::ERR_SETUP_UNSUPPORTED.to_string())
-    }
+    platform::run_setup(watch, remove)
 }
 
 #[cfg(test)]

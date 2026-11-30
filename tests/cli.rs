@@ -1,6 +1,4 @@
 use assert_cmd::Command;
-#[cfg(target_os = "linux")]
-use predicates::prelude::*;
 
 fn chevren() -> Command {
     Command::cargo_bin("chevren").unwrap()
@@ -20,6 +18,7 @@ fn version_prints_name_and_version() {
 #[cfg(target_os = "linux")]
 mod xdg_redirected {
     use super::*;
+    use predicates::prelude::*;
 
     #[test]
     fn cache_list_on_empty_cache_succeeds() {

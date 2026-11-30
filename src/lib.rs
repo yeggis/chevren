@@ -11,6 +11,7 @@ pub mod merge;
 pub mod messages;
 pub mod pipeline;
 pub mod player;
+pub mod private_file;
 pub mod resume;
 pub mod schedule;
 pub mod setup;

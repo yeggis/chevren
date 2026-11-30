@@ -194,7 +194,6 @@ impl Deps {
 }
 
 /// Follows mpv's `time-pos` over a second IPC connection.
-#[cfg(unix)]
 fn real_playhead(socket: &Path, start_ms: u64, closed: CancelToken, lost: CancelToken) -> Playhead {
     let (tx, rx) = tokio::sync::watch::channel(start_ms);
     let (seek_tx, seek) = tokio::sync::watch::channel(crate::schedule::SeekSignal::default());
@@ -210,21 +209,6 @@ fn real_playhead(socket: &Path, start_ms: u64, closed: CancelToken, lost: Cancel
         rx,
         seek: Some(seek),
         _guard: Some(AbortOnDrop(h)),
-    }
-}
-
-#[cfg(not(unix))]
-fn real_playhead(
-    _socket: &Path,
-    _start_ms: u64,
-    _closed: CancelToken,
-    lost: CancelToken,
-) -> Playhead {
-    lost.cancel();
-    Playhead {
-        rx: tokio::sync::watch::channel(0u64).1,
-        seek: None,
-        _guard: None,
     }
 }
 

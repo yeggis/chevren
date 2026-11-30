@@ -11,16 +11,21 @@
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "linux")]
-use crate::link::watch_url;
 use crate::link::{Debounce, clipboard_video_id};
 use crate::messages;
 
+// Platform code is gated once, here: the whole module, never its items.
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod platform;
+#[cfg(not(target_os = "linux"))]
+#[path = "unsupported.rs"]
+mod platform;
+
+pub use platform::run_watch;
+
 /// Same video is asked about at most once in this time.
 pub const OFFER_TTL: Duration = Duration::from_secs(600);
-/// A pending notification that nobody answers is given up after this long.
-#[cfg(target_os = "linux")]
-const NOTIFY_WAIT_LIMIT: Duration = Duration::from_secs(300);
 /// The hook reads at most this many bytes of the clipboard.
 const HOOK_READ_LIMIT: u64 = 4096;
 
@@ -92,111 +97,6 @@ pub fn action_is_open(stdout: &str) -> bool {
     stdout.trim() == "open"
 }
 
-#[cfg(target_os = "linux")]
-pub async fn run_watch(
-    title_of: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
-) -> Result<(), String> {
-    use crate::setup::in_path;
-    use std::process::Stdio;
-    use tokio::io::{AsyncBufReadExt, BufReader};
-
-    if !in_path("wl-paste") {
-        return Err(messages::err_watch_missing(
-            "wl-paste",
-            messages::HINT_WL_PASTE,
-        ));
-    }
-    if !in_path("notify-send") {
-        return Err(messages::err_watch_missing(
-            "notify-send",
-            messages::HINT_NOTIFY_SEND,
-        ));
-    }
-    let exe = std::env::current_exe().map_err(|e| format!("dosya hatası: {e}"))?;
-    let mut child = tokio::process::Command::new("wl-paste")
-        .args(["--type", "text", "--watch"])
-        .arg(&exe)
-        .arg("watch-hook")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| messages::err_setup_cmd("wl-paste", &e.to_string()))?;
-    let stdout = child.stdout.take().ok_or("wl-paste çıktısı alınamadı")?;
-    let mut lines = BufReader::new(stdout).lines();
-    let mut debounce = Debounce::new(OFFER_TTL);
-    let title_of = std::sync::Arc::new(title_of);
-    eprintln!("{}", messages::INFO_WATCH_STARTED);
-    loop {
-        let line = lines
-            .next_line()
-            .await
-            .map_err(|e| format!("dosya hatası: {e}"))?;
-        let Some(line) = line else { break };
-        let Some(id) = offer_for_line(&line, &mut debounce, Instant::now()) else {
-            continue;
-        };
-        let name = title_of(&id).unwrap_or_else(|| id.clone());
-        tokio::spawn(offer(exe.clone(), id, name));
-    }
-    let status = child.wait().await.map_err(|e| e.to_string())?;
-    Err(messages::err_setup_cmd(
-        "wl-paste",
-        &format!("beklenmedik şekilde kapandı ({status})"),
-    ))
-}
-
-/// Runs `cmd` and returns its stdout, or `None` when it fails to start, exits
-/// without success or is still running after `limit`. On timeout (or when the
-/// future is dropped, e.g. at shutdown) the child is killed, never leaked.
-#[cfg(target_os = "linux")]
-async fn stdout_within(mut cmd: tokio::process::Command, limit: Duration) -> Option<String> {
-    use std::process::Stdio;
-    let child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .ok()?;
-    let out = tokio::time::timeout(limit, child.wait_with_output())
-        .await
-        .ok()?
-        .ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-#[cfg(target_os = "linux")]
-async fn offer(exe: std::path::PathBuf, id: String, name: String) {
-    use std::process::Stdio;
-    let mut notify = tokio::process::Command::new("notify-send");
-    notify.args(notify_args(&messages::watch_question(&name)));
-    let Some(out) = stdout_within(notify, NOTIFY_WAIT_LIMIT).await else {
-        return;
-    };
-    if !action_is_open(&out) {
-        return;
-    }
-    let mut cmd = tokio::process::Command::new(exe);
-    cmd.arg(watch_url(&id))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    cmd.process_group(0);
-    // Not kill_on_drop: the run outlives this watcher. Waiting here reaps it.
-    if let Ok(mut child) = cmd.spawn() {
-        let _ = child.wait().await;
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-pub async fn run_watch(
-    _title_of: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
-) -> Result<(), String> {
-    Err(messages::ERR_WATCH_UNSUPPORTED.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,23 +165,6 @@ mod tests {
         assert!(q[..dash].iter().all(|x| x.starts_with("--")));
         assert_eq!(q.len() - dash, 3);
         assert!(q.last().unwrap().starts_with("-evil &lt;i&gt;"));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn stdout_within_returns_output_and_kills_on_timeout() {
-        let mut ok = tokio::process::Command::new("sh");
-        ok.args(["-c", "echo open"]);
-        let got = stdout_within(ok, Duration::from_secs(5)).await;
-        assert_eq!(got.as_deref(), Some("open\n"));
-        let mut slow = tokio::process::Command::new("sh");
-        slow.args(["-c", "sleep 30"]);
-        let t = Instant::now();
-        assert_eq!(stdout_within(slow, Duration::from_millis(100)).await, None);
-        assert!(t.elapsed() < Duration::from_secs(5));
-        let mut missing = tokio::process::Command::new("/nonexistent/cmd");
-        missing.arg("x");
-        assert_eq!(stdout_within(missing, Duration::from_secs(1)).await, None);
     }
 
     #[test]

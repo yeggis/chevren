@@ -274,40 +274,49 @@ mod tests {
         assert!(l.cache.join("a.srt").exists(), "nothing removed on refusal");
     }
 
-    #[test]
-    fn mimeapps_is_rewritten_atomically_and_symlinks_survive() {
-        let t = tempfile::tempdir().unwrap();
-        let l = locs(t.path());
-        let real = t.path().join("dotfiles/mimeapps.list");
-        put(&real, 0);
-        std::fs::write(
-            &real,
-            "x-scheme-handler/chevren=a.desktop
-k=v
-",
-        )
-        .unwrap();
-        std::fs::create_dir_all(l.mimeapps.parent().unwrap()).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&real, &l.mimeapps).unwrap();
-        #[cfg(not(unix))]
-        std::fs::copy(&real, &l.mimeapps).unwrap();
-        let (_, mime) = execute(&l, &[]).unwrap();
+    fn mimeapps_rewritten(l: &Locations, real: &Path) {
+        let (_, mime) = execute(l, &[]).unwrap();
         assert!(mime);
-        let target = if cfg!(unix) { &real } else { &l.mimeapps };
-        assert_eq!(std::fs::read_to_string(target).unwrap(), "k=v\n");
-        #[cfg(unix)]
-        assert!(
-            std::fs::symlink_metadata(&l.mimeapps)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert_eq!(std::fs::read_to_string(real).unwrap(), "k=v\n");
         let leftovers: Vec<_> = std::fs::read_dir(real.parent().unwrap())
             .unwrap()
             .flatten()
             .collect();
         assert_eq!(leftovers.len(), 1, "no temp file left");
+    }
+
+    const MIME_BEFORE: &str = "x-scheme-handler/chevren=a.desktop\nk=v\n";
+
+    #[test]
+    fn mimeapps_is_rewritten_atomically() {
+        let t = tempfile::tempdir().unwrap();
+        let l = locs(t.path());
+        std::fs::create_dir_all(l.mimeapps.parent().unwrap()).unwrap();
+        std::fs::write(&l.mimeapps, MIME_BEFORE).unwrap();
+        mimeapps_rewritten(&l, &l.mimeapps);
+    }
+
+    #[cfg(unix)]
+    mod unix {
+        use super::*;
+
+        #[test]
+        fn mimeapps_symlinks_survive_the_rewrite() {
+            let t = tempfile::tempdir().unwrap();
+            let l = locs(t.path());
+            let real = t.path().join("dotfiles/mimeapps.list");
+            put(&real, 0);
+            std::fs::write(&real, MIME_BEFORE).unwrap();
+            std::fs::create_dir_all(l.mimeapps.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&real, &l.mimeapps).unwrap();
+            mimeapps_rewritten(&l, &real);
+            assert!(
+                std::fs::symlink_metadata(&l.mimeapps)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+        }
     }
 
     #[test]

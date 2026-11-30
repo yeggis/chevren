@@ -559,7 +559,7 @@ impl Config {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            write_private(path, messages::DEFAULT_CONFIG)?;
+            crate::private_file::write_private(path, messages::DEFAULT_CONFIG)?;
             return Ok(Config::default());
         }
         let text = std::fs::read_to_string(path)?;
@@ -583,19 +583,6 @@ impl Config {
             Ok(())
         }
     }
-}
-
-/// Writes a new file readable only by the owner on Unix (it may hold API keys).
-fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path)?.write_all(contents.as_bytes())
 }
 
 #[cfg(test)]
@@ -965,16 +952,5 @@ api_keys = ["K"]
         let cfg: Config = toml::from_str("[layout]\nmax_chars_per_line = 35\n").unwrap();
         assert_eq!(cfg.layout.max_chars_per_line, 35);
         assert_eq!(cfg.layout.max_lines, 2);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn created_config_file_is_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        Config::load_or_init(&path).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
     }
 }
