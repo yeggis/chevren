@@ -10,7 +10,7 @@ use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
 };
 
-use super::{AsrError, Segment, Transcriber};
+use super::{AsrError, Segment, Transcriber, onset};
 
 pub struct WhisperTranscriber {
     ctx: Arc<WhisperContext>,
@@ -51,6 +51,9 @@ fn abs_ms(centis: i64, offset_ms: u64) -> u64 {
 /// Longest segment (characters) before whisper.cpp splits it at a word.
 const MAX_SEGMENT_CHARS: i32 = 84;
 
+/// Whisper input is always 16 kHz mono.
+const SAMPLE_RATE: u32 = 16_000;
+
 fn run(
     ctx: &WhisperContext,
     pcm: &[f32],
@@ -78,6 +81,7 @@ fn run(
         .full(params, pcm)
         .map_err(|e| AsrError::Inference(e.to_string()))?;
 
+    let floor = onset::noise_floor(pcm, SAMPLE_RATE);
     let mut out = Vec::new();
     for seg in state.as_iter() {
         let text = seg
@@ -89,20 +93,24 @@ fn run(
             continue;
         }
         // The segment start is often the window start even after leading
-        // silence; the first spoken token knows better.
-        let first_t0 = (0..seg.n_tokens())
+        // silence; spoken tokens know better (the first may repeat the start).
+        let t0s: Vec<i64> = (0..seg.n_tokens())
             .filter_map(|i| seg.get_token(i))
-            .find(|t| {
+            .filter(|t| {
                 t.to_str()
                     .is_ok_and(|s| !s.trim().is_empty() && !s.starts_with(['[', '<']))
             })
-            .map(|t| t.token_data().t0);
-        let seg_start = first_t0
-            .filter(|t0| *t0 > seg.start_timestamp() && *t0 < seg.end_timestamp())
-            .unwrap_or_else(|| seg.start_timestamp());
+            .take(2)
+            .map(|t| t.token_data().t0)
+            .collect();
+        let seg_start = onset::token_start(&t0s, seg.start_timestamp(), seg.end_timestamp());
+        let start = abs_ms(seg_start, offset_ms);
+        let end = abs_ms(seg.end_timestamp(), offset_ms);
+        let (start, end) = onset::trim_to_voiced(start, end, pcm, offset_ms, SAMPLE_RATE, floor);
+        let start = onset::reading_speed_start(start, end, &text);
         out.push(Segment {
-            start_ms: abs_ms(seg_start, offset_ms),
-            end_ms: abs_ms(seg.end_timestamp(), offset_ms),
+            start_ms: start,
+            end_ms: end,
             text,
             no_speech_prob: seg.no_speech_probability(),
         });

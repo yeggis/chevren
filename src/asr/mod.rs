@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod model;
+pub mod onset;
 pub mod whisper;
 
 use async_trait::async_trait;
