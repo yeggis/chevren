@@ -27,9 +27,13 @@ const PROTOCOL_RETRIES: usize = 1;
 const TRANSIENT_BACKOFF: Duration = Duration::from_secs(2);
 /// A batch that keeps failing is halved at most this many times in a row.
 const MAX_SPLIT_DEPTH: usize = 1;
-/// Most requests that may end in a protocol failure (or a partial reply) for
-/// one original batch; then what is left stays in the source language.
-const MAX_PROTOCOL_REQUESTS: usize = 6;
+/// Hard cap on the engine calls made for one original batch (retries after a
+/// bad reply, partial-reply follow-ups, halves, and successful requests all
+/// count). Not counted: the single 5xx/network retry per slot visit and the
+/// retry after a per-minute 429 wait. So the exact bound is
+/// `MAX_BATCH_REQUESTS` counted calls plus at most one uncounted retry per
+/// counted call; beyond the cap, what is left stays in the source language.
+const MAX_BATCH_REQUESTS: usize = 6;
 /// Longest wait after a per-minute 429.
 const MAX_429_WAIT: Duration = Duration::from_secs(60);
 /// Wait after a 429 that names no delay.
@@ -112,17 +116,18 @@ pub struct EngineChain {
 /// Bookkeeping shared by every request made for one original batch.
 #[derive(Default)]
 struct Budget {
-    protocol_failures: AtomicUsize,
+    requests: AtomicUsize,
 }
 
 impl Budget {
     fn spent(&self) -> bool {
-        self.protocol_failures.load(Ordering::SeqCst) >= MAX_PROTOCOL_REQUESTS
+        self.requests.load(Ordering::SeqCst) >= MAX_BATCH_REQUESTS
     }
 
-    /// Records one failed/partial request; true while more may be sent.
-    fn fail(&self) -> bool {
-        self.protocol_failures.fetch_add(1, Ordering::SeqCst) + 1 < MAX_PROTOCOL_REQUESTS
+    /// Takes one counted request; false when the cap is reached.
+    fn take(&self) -> bool {
+        let n = self.requests.fetch_add(1, Ordering::SeqCst);
+        n < MAX_BATCH_REQUESTS
     }
 }
 
@@ -326,8 +331,12 @@ impl EngineChain {
     fn set_dead(&self, i: usize, how: Dead) {
         let all_dead = {
             let mut d = self.dead.lock().unwrap_or_else(|e| e.into_inner());
-            d[i] = how;
-            d.iter().all(|x| *x != Dead::No)
+            // A permanent death is never softened into a timed one.
+            if d[i] != Dead::Forever {
+                d[i] = how;
+            }
+            // Only when nothing can come back is the user told.
+            d.iter().all(|x| *x == Dead::Forever)
         };
         // The last slot just died: tell the user once; Whisper keeps going
         // and the rest can be translated by a later run.
@@ -456,7 +465,13 @@ impl EngineChain {
             let rt = &self.rt[i];
             let mut try_no = 0;
             let mut transient_retried = false;
+            // False for the retries that do not count against the budget.
+            let mut counted = true;
             loop {
+                if counted && !budget.take() {
+                    return Outcome::Exhausted;
+                }
+                counted = true;
                 if !self.acquire(i, &slot.model).await {
                     return Outcome::Exhausted;
                 }
@@ -477,6 +492,7 @@ impl EngineChain {
                                 if !self.wait_after_429(&slot.model, delay).await {
                                     return Outcome::Exhausted;
                                 }
+                                counted = false;
                                 continue;
                             }
                             EngineError::RateLimited => {
@@ -490,6 +506,7 @@ impl EngineChain {
                                 if !self.wait_after_429(&slot.model, None).await {
                                     return Outcome::Exhausted;
                                 }
+                                counted = false;
                                 continue;
                             }
                             EngineError::RateLimitedDay => {
@@ -507,6 +524,15 @@ impl EngineChain {
                                 if !self.pause(TRANSIENT_BACKOFF).await {
                                     return Outcome::Exhausted;
                                 }
+                                // The wait may have outlived the slot.
+                                if self.is_dead(i) {
+                                    break;
+                                }
+                                if self.day_spent(i) {
+                                    self.mark_dead(i);
+                                    break;
+                                }
+                                counted = false;
                                 continue;
                             }
                             _ => {}
@@ -519,7 +545,6 @@ impl EngineChain {
                             rt.unknown_429.store(0, Ordering::SeqCst);
                             let k = reply.groups.last().map_or(0, |g| g.last + 1);
                             if k < expected {
-                                budget.fail();
                                 debug_log(
                                     &slot.model,
                                     expected,
@@ -541,9 +566,6 @@ impl EngineChain {
                             rt.minute_429.store(0, Ordering::SeqCst);
                             rt.unknown_429.store(0, Ordering::SeqCst);
                             protocol_failed = true;
-                            if !budget.fail() {
-                                return Outcome::Exhausted;
-                            }
                             if try_no >= PROTOCOL_RETRIES {
                                 // Same slot again would not help: next slot.
                                 break;
@@ -1464,5 +1486,78 @@ mod tests {
         assert_eq!(sizes, vec![4, 4, 2, 2, 2, 2]);
         assert!(out.groups.iter().all(|g| !g.translated));
         assert_eq!(out.groups.len(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timed_death_never_softens_a_permanent_one() {
+        let f = fake(|_, _, lines| Ok(reply(lines)));
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
+        chain.mark_dead(0);
+        chain.mark_dead_for_minute(0);
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        assert!(chain.is_dead(0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn exhaustion_is_announced_only_when_every_slot_is_permanently_dead() {
+        let f = fake(|_, _, lines| Ok(reply(lines)));
+        let chain = EngineChain::new(vec![slot(&f, "m1", "k"), slot(&f, "m2", "k")]);
+        chain.mark_dead_for_minute(0);
+        chain.mark_dead_for_minute(1);
+        assert_eq!(chain.announce_count(), 0, "both only minute-dead");
+        chain.mark_dead(0);
+        assert_eq!(chain.announce_count(), 0, "one still comes back");
+        chain.mark_dead(1);
+        assert_eq!(chain.announce_count(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn server_error_retry_is_skipped_when_the_daily_budget_is_now_spent() {
+        let dir = tempfile::tempdir().unwrap();
+        let usage = dir.path().join("usage.json");
+        let f = fake(|m, _, lines| {
+            if m == "m1" {
+                Err(EngineError::Http(503))
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m1", "k"), slot(&f, "m2", "k")])
+            .with_limits(&[limit(None, Some(1)), limit(None, None)])
+            .with_usage_file(Some(usage));
+        let out = chain.translate(&req(&["a"])).await;
+        let models: Vec<String> = calls(&f).into_iter().map(|c| c.0).collect();
+        // The first request used m1's whole day: no retry on it.
+        assert_eq!(models, vec!["m1", "m2"]);
+        assert_eq!(out.groups, vec![g(0, 0, "tr:a", true)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mixed_success_and_failure_never_exceeds_the_batch_cap() {
+        // Every reply keeps only the first line (a success each time).
+        let f = fake(|_, _, lines| Ok(reply_groups(&lines[..1], &[1], false)));
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
+        let src: Vec<String> = (0..10).map(|i| format!("l{i}")).collect();
+        let out = chain
+            .translate(&req(&src.iter().map(|s| s.as_str()).collect::<Vec<_>>()))
+            .await;
+        assert_eq!(calls(&f).len(), MAX_BATCH_REQUESTS);
+        assert_eq!(out.groups.len(), 10, "every line is covered");
+        let translated = out.groups.iter().filter(|g| g.translated).count();
+        assert_eq!(translated, MAX_BATCH_REQUESTS);
+        assert!(
+            out.groups[MAX_BATCH_REQUESTS..]
+                .iter()
+                .all(|g| !g.translated)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn server_error_retries_are_the_only_requests_beyond_the_cap() {
+        // Always 503 on two slots: each slot visit = 1 counted + 1 retry.
+        let f = fake(|_, _, _| Err(EngineError::Http(503)));
+        let chain = EngineChain::new(vec![slot(&f, "m1", "k"), slot(&f, "m2", "k")]);
+        chain.translate(&req(&["a", "b"])).await;
+        assert_eq!(calls(&f).len(), 4);
     }
 }

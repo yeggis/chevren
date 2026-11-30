@@ -1,5 +1,7 @@
 //! Google Gemini `generateContent` adapter.
 
+use std::collections::HashSet;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -12,6 +14,8 @@ pub struct GeminiEngine {
     base: String,
     client: reqwest::Client,
     thinking: Option<String>,
+    /// Models that answered 400 to a request with `responseSchema`.
+    no_schema: Mutex<HashSet<String>>,
 }
 
 impl GeminiEngine {
@@ -21,6 +25,7 @@ impl GeminiEngine {
             base: base.trim_end_matches('/').to_string(),
             client: build_client(timeout),
             thinking: None,
+            no_schema: Mutex::new(HashSet::new()),
         }
     }
 
@@ -57,15 +62,48 @@ fn reply_schema() -> Value {
 #[async_trait::async_trait]
 impl Engine for GeminiEngine {
     async fn complete(&self, model: &str, key: &str, prompt: &str) -> Result<String, EngineError> {
+        let skip = self
+            .no_schema
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(model);
+        if skip {
+            return self.send(model, key, prompt, false).await;
+        }
+        match self.send(model, key, prompt, true).await {
+            // The model may not accept a schema: once without it, and
+            // remember that for the rest of the process.
+            Err(EngineError::Http(400)) => {
+                self.no_schema
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(model.to_string());
+                self.send(model, key, prompt, false).await
+            }
+            other => other,
+        }
+    }
+}
+
+impl GeminiEngine {
+    async fn send(
+        &self,
+        model: &str,
+        key: &str,
+        prompt: &str,
+        schema: bool,
+    ) -> Result<String, EngineError> {
         let url = format!("{}/v1beta/models/{}:generateContent", self.base, model);
         let mut body = json!({
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "responseSchema": reply_schema(),
                 "temperature": 0.3
             }
         });
+        if schema {
+            body["generationConfig"]["responseSchema"] = reply_schema();
+        }
         if let Some(level) = &self.thinking {
             body["generationConfig"]["thinkingConfig"] = json!({ "thinkingLevel": level });
         }
@@ -141,6 +179,39 @@ mod tests {
         assert_eq!(group["properties"]["ids"]["items"]["type"], "INTEGER");
         assert_eq!(group["properties"]["text"]["type"], "STRING");
         assert_eq!(schema["properties"]["open_tail"]["type"], "BOOLEAN");
+    }
+
+    #[tokio::test]
+    async fn bad_request_retries_once_without_schema_and_remembers() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({
+                "generationConfig": {"responseSchema": {"type": "OBJECT"}}
+            })))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(ok_text()))
+            .mount(&server)
+            .await;
+        let engine = GeminiEngine::new(Some(server.uri()), TEST_TIMEOUT);
+        assert_eq!(engine.complete("m1", "k", "p").await.unwrap(), "x");
+        assert_eq!(engine.complete("m1", "k", "p").await.unwrap(), "x");
+        let reqs = server.received_requests().await.unwrap();
+        let has: Vec<bool> = reqs
+            .iter()
+            .map(|r| {
+                let b: Value = serde_json::from_slice(&r.body).unwrap();
+                b["generationConfig"].get("responseSchema").is_some()
+            })
+            .collect();
+        // First call: with schema (400), then without; second call: straight
+        // without. Another model still tries the schema.
+        assert_eq!(has, vec![true, false, false]);
+        engine.complete("m2", "k", "p").await.unwrap();
+        let n = server.received_requests().await.unwrap().len();
+        assert_eq!(n, 5, "m2 still tried the schema first (400, then plain)");
     }
 
     #[tokio::test]

@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
+- Gemini: if a model answers 400 to the reply schema, the request is repeated once without it and that model skips the schema from then on.
 - A 5xx, network or timeout error is retried once on the same model/key after 2 s before the next one is tried (4xx other than 429 is not retried).
 - A model/key given up after three per-minute 429s is usable again once the minute has passed; only a spent daily quota keeps it out for the day.
 - A systematically bad reply format no longer explodes into hundreds of requests: a bad reply is retried once, then the next model/key is tried, the batch is halved at most once, and at most 6 such requests are spent per batch; the rest stays in the source language (was ~4 requests per line).
@@ -41,6 +42,7 @@ chevren v2 is a ground-up rewrite. v1 (Python plus a browser extension) stays av
 - Debugging aid: `CHEVREN_DEBUG=1` prints model, line count, time and outcome for every engine call.
 
 ### Changed
+- Gemini: if a model answers 400 to the reply schema, the request is repeated once without it and that model skips the schema from then on.
 - A 5xx, network or timeout error is retried once on the same model/key after 2 s before the next one is tried (4xx other than 429 is not retried).
 - A model/key given up after three per-minute 429s is usable again once the minute has passed; only a spent daily quota keeps it out for the day.
 - A systematically bad reply format no longer explodes into hundreds of requests: a bad reply is retried once, then the next model/key is tried, the batch is halved at most once, and at most 6 such requests are spent per batch; the rest stays in the source language (was ~4 requests per line).

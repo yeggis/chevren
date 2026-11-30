@@ -263,11 +263,44 @@ pub fn parse_reply_partial(
 /// Repairs the one kind of damage seen in practice: a key whose closing quote
 /// is missing (`"ids:[1]` for `"ids":[1]`).
 fn repair_keys(raw: &str) -> String {
-    let mut s = raw.to_string();
-    for key in ["ids", "id", "text"] {
-        s = s.replace(&format!("\"{key}:"), &format!("\"{key}\":"));
+    const KEYS: [&str; 3] = ["ids", "id", "text"];
+    let mut out = String::with_capacity(raw.len() + 4);
+    let (mut in_str, mut esc) = (false, false);
+    // Last significant char outside strings (`{` or `,` = a key may start).
+    let mut prev = ' ';
+    let mut i = 0;
+    while i < raw.len() {
+        let rest = &raw[i..];
+        let c = rest.chars().next().unwrap();
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+                prev = '"';
+            }
+        } else if c == '"' {
+            // Only at a key position, never inside a string value.
+            if matches!(prev, '{' | ',')
+                && let Some(k) = KEYS
+                    .iter()
+                    .find(|k| rest[1..].starts_with(&format!("{k}:")))
+            {
+                out.push_str(&format!("\"{k}\":"));
+                i += 1 + k.len() + 1;
+                prev = ':';
+                continue;
+            }
+            in_str = true;
+        } else if !c.is_whitespace() {
+            prev = c;
+        }
+        out.push(c);
+        i += c.len_utf8();
     }
-    s
+    out
 }
 
 /// Complete `{"ids":[..],"text":".."}` objects of the `groups` array, in
@@ -566,5 +599,17 @@ mod tests {
         assert!(parse_reply_partial("garbage", 2, 4).is_err());
         assert!(parse_reply_partial(r#"{"groups":[{"ids":[2],"text":"a"}]}"#, 2, 4).is_err());
         assert!(parse_reply_partial(r#"{"groups":[]}"#, 2, 4).is_err());
+    }
+
+    #[test]
+    fn repair_leaves_string_values_alone() {
+        let raw = r#"{"groups":[{"ids":[1],"text":"he said \"text:\" and {\"ids:[2]"},{"ids:[2],"text":"b"}]}"#;
+        let r = parse_reply_partial(raw, 2, 4).unwrap();
+        assert_eq!(r.groups.len(), 2);
+        assert_eq!(r.groups[0].text, "he said \"text:\" and {\"ids:[2]");
+        assert_eq!(
+            repair_keys(r#"{"text":"a, "text:b"}"#),
+            r#"{"text":"a, "text:b"}"#
+        );
     }
 }
