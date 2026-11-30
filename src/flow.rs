@@ -1577,6 +1577,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn whisper_replaces_auto_captions_the_playhead_already_jumped_past() {
+        // The user seeked ahead at once; window 0 finishes with the playhead
+        // at 20 s. The auto captions of 0-10 s were never on screen, so they
+        // must not survive as "past" (they were wrong: [Music] over speech).
+        let (_j, chain, publisher, _d) = setup(0);
+        publisher.apply_auto(&[auto(400, 7_400, "wrong"), auto(8_000, 12_870, "wrong2")]);
+        let (_tx, ph) = watch::channel(20_000u64);
+        let (tx, rx) = mpsc::channel(8);
+        tx.send(win(0, 0, 10_000, vec![cue(520, 1_860, "Hello")]))
+            .await
+            .unwrap();
+        drop(tx);
+        let cfg = Config::default();
+        translate_stage(
+            rx,
+            &chain,
+            &cfg,
+            Mode::AutoThenWhisper,
+            &publisher,
+            Some(ph),
+        )
+        .await;
+        let t: Vec<String> = texts(&publisher).into_iter().map(|c| c.2).collect();
+        assert_eq!(t, ["tr:Hello"], "{:?}", texts(&publisher));
+    }
+
+    #[tokio::test]
     async fn a_window_without_segments_leaves_auto_captions_alone() {
         let (_j, chain, publisher, _d) = setup(0);
         publisher.apply_auto(&[auto(1_000, 2_000, "auto")]);

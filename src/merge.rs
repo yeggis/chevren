@@ -66,12 +66,17 @@ pub fn merge_window(
     win_end_ms: u64,
     now_ms: u64,
 ) -> Vec<Cue> {
-    let mut floor = now_ms;
+    // The playhead only protects what it is on in this window. A window it
+    // already jumped past (or has not reached) was never on screen: no cue of
+    // it is "past", so Whisper replaces all of it (seeking back must not find
+    // wrong auto captions there).
+    let seen = now_ms >= win_start_ms && now_ms < win_end_ms;
+    let mut floor = if now_ms >= win_end_ms { 0 } else { now_ms };
     // (cue, inserted)
     let mut out: Vec<(Cue, bool)> = Vec::new();
     for c in current {
-        let on_screen = c.start_ms <= now_ms && now_ms < c.end_ms;
-        let past = c.end_ms <= now_ms;
+        let on_screen = seen && c.start_ms <= now_ms && now_ms < c.end_ms;
+        let past = seen && c.end_ms <= now_ms;
         let in_window = c.start_ms >= win_start_ms && c.start_ms < win_end_ms;
         if on_screen {
             floor = floor.max(c.end_ms);
@@ -190,6 +195,21 @@ mod tests {
         assert_eq!(texts(&r), ["past", "onscreen", "w1", "w2", "outside"]);
         assert_eq!(r[1].origin, Origin::Auto);
         assert_eq!(r[2].origin, Origin::Whisper);
+    }
+
+    #[test]
+    fn window_the_playhead_jumped_past_is_replaced_whole() {
+        // Seek ahead, then window 0 finishes with `now` at 20 s: nothing of it
+        // was on screen, so no auto cue of the window counts as "past".
+        let cur = vec![
+            a(400, 7400, "x"),
+            a(8000, 12_870, "y"),
+            a(10_500, 11_000, "z"),
+        ];
+        let wh = vec![w(520, 1860, "hello"), w(4940, 8480, "greek")];
+        let r = merge_window(&cur, &wh, 0, 10_000, 20_000);
+        assert_eq!(texts(&r), ["hello", "greek", "z"]);
+        assert_eq!(r[0].origin, Origin::Whisper);
     }
 
     #[test]
