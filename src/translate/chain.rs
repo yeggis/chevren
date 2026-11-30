@@ -19,7 +19,7 @@ use super::engine::{Engine, EngineError, request_timeout};
 use super::gemini::GeminiEngine;
 use super::limit::{DAY_SPENT, Ledger, MinuteGate, SlotLimit, key_hash};
 use super::openai::OpenAiCompatEngine;
-use super::protocol::{BatchRequest, Reply, build_prompt, parse_reply};
+use super::protocol::{BatchRequest, Reply, build_prompt, parse_reply_partial};
 
 /// Extra attempts on the same slot after a protocol error.
 const PROTOCOL_RETRIES: usize = 1;
@@ -94,6 +94,8 @@ pub struct EngineChain {
 
 enum Outcome {
     Done(Reply),
+    /// The reply was usable only for its first lines; the rest is still open.
+    Partial(Reply),
     /// Walk ended with no usable slot left.
     Exhausted,
     /// A slot kept returning protocol errors; try splitting.
@@ -231,49 +233,24 @@ impl EngineChain {
                 return t;
             }
             match self.attempt(req).await {
-                Outcome::Done(reply) => Translation {
-                    groups: reply
-                        .groups
-                        .into_iter()
-                        .map(|g| TranslatedGroup {
-                            first: g.first,
-                            last: g.last,
-                            text: g.text,
-                            translated: true,
-                        })
-                        .collect(),
-                    open_tail: reply.open_tail,
-                },
+                Outcome::Done(reply) => to_translation(reply),
+                Outcome::Partial(reply) => {
+                    // Keep the lines that came back right; ask once more for
+                    // the rest only (with the kept lines as context).
+                    let k = reply.groups.last().map_or(0, |g| g.last + 1);
+                    let mut out = to_translation(reply);
+                    out.open_tail = false;
+                    let tail = self.translate_boxed(&sub_request(req, k, n)).await;
+                    append_rebased(&mut out, tail, k);
+                    out
+                }
                 Outcome::Exhausted => source_fallback(&req.lines),
                 Outcome::Split if n < 2 => source_fallback(&req.lines),
                 Outcome::Split => {
                     let mid = n / 2;
-                    let first = BatchRequest {
-                        lines: req.lines[..mid].to_vec(),
-                        durations_ms: req.durations_ms[..mid.min(req.durations_ms.len())].to_vec(),
-                        ..req.clone()
-                    };
-                    let keep = req.context.len().max(1);
-                    let mut ctx = req.context.clone();
-                    ctx.extend(first.lines.iter().cloned());
-                    let ctx = ctx[ctx.len().saturating_sub(keep)..].to_vec();
-                    let second = BatchRequest {
-                        context: ctx,
-                        lines: req.lines[mid..].to_vec(),
-                        durations_ms: req.durations_ms[mid.min(req.durations_ms.len())..].to_vec(),
-                        ..req.clone()
-                    };
-                    let mut out = self.translate_boxed(&first).await;
-                    let tail = self.translate_boxed(&second).await;
-                    out.groups
-                        .extend(tail.groups.into_iter().map(|g| TranslatedGroup {
-                            first: g.first + mid,
-                            last: g.last + mid,
-                            ..g
-                        }));
-                    // Only the second half's flag counts; the first half's
-                    // sentence continues into the second half anyway.
-                    out.open_tail = tail.open_tail;
+                    let mut out = self.translate_boxed(&sub_request(req, 0, mid)).await;
+                    let tail = self.translate_boxed(&sub_request(req, mid, n)).await;
+                    append_rebased(&mut out, tail, mid);
                     out
                 }
             }
@@ -457,11 +434,21 @@ impl EngineChain {
                         }
                         break;
                     }
-                    Ok(raw) => match parse_reply(&raw, expected, req.max_group_lines) {
+                    Ok(raw) => match parse_reply_partial(&raw, expected, req.max_group_lines) {
                         Ok(reply) => {
-                            debug_log(&slot.model, expected, t0, "ok");
                             rt.minute_429.store(0, Ordering::SeqCst);
                             rt.unknown_429.store(0, Ordering::SeqCst);
+                            let k = reply.groups.last().map_or(0, |g| g.last + 1);
+                            if k < expected {
+                                debug_log(
+                                    &slot.model,
+                                    expected,
+                                    t0,
+                                    &format!("partial reply, {k} lines kept"),
+                                );
+                                return Outcome::Partial(reply);
+                            }
+                            debug_log(&slot.model, expected, t0, "ok");
                             return Outcome::Done(reply);
                         }
                         Err(e) => {
@@ -516,6 +503,50 @@ fn debug_log(model: &str, lines: usize, t0: std::time::Instant, outcome: &str) {
             t0.elapsed().as_millis()
         );
     }
+}
+
+fn to_translation(reply: Reply) -> Translation {
+    Translation {
+        groups: reply
+            .groups
+            .into_iter()
+            .map(|g| TranslatedGroup {
+                first: g.first,
+                last: g.last,
+                text: g.text,
+                translated: true,
+            })
+            .collect(),
+        open_tail: reply.open_tail,
+    }
+}
+
+/// Lines `from..to` of `req` as a request of their own; the context is
+/// extended with the lines before `from` (keeping its length).
+fn sub_request(req: &BatchRequest, from: usize, to: usize) -> BatchRequest {
+    let d = req.durations_ms.len();
+    let mut ctx = req.context.clone();
+    ctx.extend(req.lines[..from].iter().cloned());
+    let keep = req.context.len().max(1);
+    let ctx = ctx[ctx.len().saturating_sub(keep)..].to_vec();
+    BatchRequest {
+        context: if from == 0 { req.context.clone() } else { ctx },
+        lines: req.lines[from..to].to_vec(),
+        durations_ms: req.durations_ms[from.min(d)..to.min(d)].to_vec(),
+        ..req.clone()
+    }
+}
+
+/// Appends `tail` (indices relative to its own start) shifted by `offset`.
+/// Only the tail's `open_tail` counts: the head's sentence continues into it.
+fn append_rebased(out: &mut Translation, tail: Translation, offset: usize) {
+    out.groups
+        .extend(tail.groups.into_iter().map(|g| TranslatedGroup {
+            first: g.first + offset,
+            last: g.last + offset,
+            ..g
+        }));
+    out.open_tail = tail.open_tail;
 }
 
 fn source_fallback(lines: &[String]) -> Translation {
@@ -717,7 +748,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mismatch_splits_batch_and_keeps_alignment() {
+    async fn short_reply_keeps_its_lines_and_asks_once_for_the_rest() {
         let f = fake(|_, _, lines| {
             if lines.len() == 4 {
                 Ok(reply(&lines[..3]))
@@ -736,8 +767,9 @@ mod tests {
                 g(3, 3, "tr:d", true)
             ]
         );
+        // 3 of 4 lines kept; one follow-up for the last line, no retry.
         let sizes: Vec<usize> = calls(&f).into_iter().map(|c| c.2).collect();
-        assert_eq!(sizes, vec![4, 4, 2, 2]);
+        assert_eq!(sizes, vec![4, 1]);
     }
 
     #[tokio::test]
@@ -823,8 +855,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bad_grouping_retries_then_splits_and_rebases_indices() {
-        // Full batch: overlapping ids. Halves: one two-line group each.
+    async fn bad_grouping_keeps_valid_prefix_and_rebases_indices() {
+        // Full batch: overlapping ids (the first group is fine). The rest: one group.
         let f = fake(|_, _, lines| {
             if lines.len() == 4 {
                 Ok(r#"{"groups":[{"ids":[1,2],"text":"x"},{"ids":[2,3,4],"text":"y"}]}"#.into())
@@ -836,12 +868,45 @@ mod tests {
         let out = chain.translate(&req(&["a", "b", "c", "d"])).await;
         assert_eq!(
             out.groups,
-            vec![g(0, 1, "tr:a b", true), g(2, 3, "tr:c d", true)]
+            vec![g(0, 1, "x", true), g(2, 3, "tr:c d", true)]
         );
-        // First half's open_tail (false) ignored; second half's (true) counts.
+        // The kept head's open_tail (false) is ignored; the follow-up's counts.
         assert!(out.open_tail);
+        // Ids 1-2 were fine and kept; only "c d" is asked again.
         let sizes: Vec<usize> = calls(&f).into_iter().map(|c| c.2).collect();
-        assert_eq!(sizes, vec![4, 4, 2, 2]);
+        assert_eq!(sizes, vec![4, 2]);
+    }
+
+    #[tokio::test]
+    async fn damaged_reply_is_salvaged_and_the_rest_requested_with_context() {
+        let seen = Arc::new(Mutex::new(Vec::<(usize, Vec<String>)>::new()));
+        let seen2 = seen.clone();
+        let f = fake(move |_, _, lines| {
+            if lines.len() == 4 {
+                // `id` alias plus a key that lost its quote, then truncation.
+                Ok(
+                    r#"{"groups":[{"id":[1],"text":"A"},{"ids:[2],"text":"B"},{"ids":[3],"te"#
+                        .into(),
+                )
+            } else {
+                seen2.lock().unwrap().push((lines.len(), lines.to_vec()));
+                Ok(reply(lines))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
+        let out = chain.translate(&req(&["a", "b", "c", "d"])).await;
+        assert_eq!(
+            out.groups,
+            vec![
+                g(0, 0, "A", true),
+                g(1, 1, "B", true),
+                g(2, 2, "tr:c", true),
+                g(3, 3, "tr:d", true)
+            ]
+        );
+        let sizes: Vec<usize> = calls(&f).into_iter().map(|c| c.2).collect();
+        assert_eq!(sizes, vec![4, 2], "one follow-up for the remaining lines");
+        assert_eq!(seen.lock().unwrap()[0].1, vec!["c", "d"]);
     }
 
     #[tokio::test]

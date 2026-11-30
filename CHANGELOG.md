@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Fewer wasted translation requests: a reply that is damaged or covers only part of the batch (the model writing `id` for `ids`, a missing quote, a cut-off reply) keeps its valid leading groups, and only the remaining lines are requested again (once) instead of re-sending or halving the whole batch.
+
 ### Added
 - `chevren usage` (alias `kota`, `--json`): per-model requests today, RPM/RPD limits, remaining requests and the quota reset time in local time; a daily-quota 429 marks the model full. Every request is now counted in `request-usage.json`, even for models without a configured daily limit.
 - Unfinished runs resume from `<lang>.cues.json` (format version 2: per-cue `translated` flag and a resume key). Finished Whisper windows are not transcribed again, translated lines are kept, and lines left in the source language are translated on the next run.

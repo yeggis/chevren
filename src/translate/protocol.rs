@@ -97,8 +97,10 @@ struct RawReply {
     open_tail: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct RawGroup {
+    /// Some models write `"id"` for `"ids"`.
+    #[serde(alias = "id")]
     ids: Vec<u64>,
     text: String,
 }
@@ -147,12 +149,31 @@ pub fn parse_reply(
         .next()
         .ok_or_else(|| ProtocolError::InvalidJson("no JSON object found".into()))?
         .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
+    let (groups, next) = build_groups(reply.groups, max_group_lines)?;
+    if next != expected as u64 + 1 {
+        return Err(bad(format!(
+            "groups cover {} lines, expected {expected}",
+            next - 1
+        )));
+    }
+    Ok(Reply {
+        groups,
+        open_tail: reply.open_tail,
+    })
+}
+
+/// Validates ordered, contiguous groups starting at id 1; returns them (empty
+/// fillers absorbed) and the next expected id.
+fn build_groups(
+    raw_groups: Vec<RawGroup>,
+    max_group_lines: usize,
+) -> Result<(Vec<ReplyGroup>, u64), ProtocolError> {
     // The prompt asks for `max_group_lines`; models overshoot by a line or two
     // on run-on speech, which is still a valid partition, so allow a margin.
     let max = max_group_lines.max(1) + GROUP_SLACK;
     let mut next = 1u64;
-    let mut groups = Vec::with_capacity(reply.groups.len());
-    for g in reply.groups {
+    let mut groups = Vec::with_capacity(raw_groups.len());
+    for g in raw_groups {
         let Some(&first) = g.ids.first() else {
             return Err(bad("group with no ids"));
         };
@@ -204,20 +225,79 @@ pub fn parse_reply(
     if merged.is_empty() {
         return Err(bad("empty group text"));
     }
-    let groups = merged;
-    if groups.iter().any(|g| g.last - g.first + 1 > max) {
+    if merged.iter().any(|g| g.last - g.first + 1 > max) {
         return Err(bad(format!("group exceeds {max} lines")));
     }
-    if next != expected as u64 + 1 {
-        return Err(bad(format!(
-            "groups cover {} lines, expected {expected}",
-            next - 1
-        )));
+    Ok((merged, next))
+}
+
+/// Like [`parse_reply`], but a reply that is broken or covers too few lines
+/// still yields its longest valid prefix of complete groups (contiguous from
+/// line 0, ordered). The result may cover fewer than `expected` lines; its
+/// `open_tail` is then false. Errors only when not even one group survives.
+pub fn parse_reply_partial(
+    raw: &str,
+    expected: usize,
+    max_group_lines: usize,
+) -> Result<Reply, ProtocolError> {
+    let err = match parse_reply(raw, expected, max_group_lines) {
+        Ok(r) => return Ok(r),
+        Err(e) => e,
+    };
+    let mut found = scan_groups(raw);
+    // Extra groups past `expected` cannot be trusted; only prefixes count.
+    while !found.is_empty() {
+        if let Ok((groups, next)) = build_groups(found.clone(), max_group_lines)
+            && next <= expected as u64 + 1
+        {
+            return Ok(Reply {
+                groups,
+                open_tail: false,
+            });
+        }
+        found.pop();
     }
-    Ok(Reply {
-        groups,
-        open_tail: reply.open_tail,
-    })
+    Err(err)
+}
+
+/// Repairs the one kind of damage seen in practice: a key whose closing quote
+/// is missing (`"ids:[1]` for `"ids":[1]`).
+fn repair_keys(raw: &str) -> String {
+    let mut s = raw.to_string();
+    for key in ["ids", "id", "text"] {
+        s = s.replace(&format!("\"{key}:"), &format!("\"{key}\":"));
+    }
+    s
+}
+
+/// Complete `{"ids":[..],"text":".."}` objects of the `groups` array, in
+/// order, up to the first one that is broken.
+fn scan_groups(raw: &str) -> Vec<RawGroup> {
+    let fixed = repair_keys(raw);
+    let Some(g) = fixed.find("\"groups\"") else {
+        return Vec::new();
+    };
+    let Some(arr) = fixed[g..].find('[') else {
+        return Vec::new();
+    };
+    let mut rest = &fixed[g + arr + 1..];
+    let mut out = Vec::new();
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+        if !rest.starts_with('{') {
+            break;
+        }
+        let mut de = serde_json::Deserializer::from_str(rest).into_iter::<RawGroup>();
+        match de.next() {
+            Some(Ok(group)) => {
+                let used = de.byte_offset();
+                out.push(group);
+                rest = &rest[used..];
+            }
+            _ => break,
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -416,5 +496,75 @@ mod tests {
             parse_reply(r#"{"lines":[]}"#, 1, 4),
             Err(ProtocolError::InvalidJson(_))
         ));
+    }
+
+    #[test]
+    fn parse_reply_accepts_id_for_ids() {
+        let r = parse_reply(r#"{"groups":[{"id":[1,2],"text":"a"}]}"#, 2, 4).unwrap();
+        assert_eq!((r.groups[0].first, r.groups[0].last), (0, 1));
+    }
+
+    fn covered(r: &Reply) -> usize {
+        r.groups.last().map_or(0, |g| g.last + 1)
+    }
+
+    #[test]
+    fn partial_equals_strict_on_a_good_reply() {
+        let raw = r#"{"groups":[{"ids":[1],"text":"a"},{"ids":[2],"text":"b"}],"open_tail":true}"#;
+        assert_eq!(
+            parse_reply_partial(raw, 2, 4).unwrap(),
+            parse_reply(raw, 2, 4).unwrap()
+        );
+    }
+
+    #[test]
+    fn partial_keeps_groups_before_a_missing_quote() {
+        // Real damage: `"ids:[3]` lost its closing quote.
+        let raw = r#"{"groups":[{"ids":[1],"text":"a"},{"ids":[2],"text":"b"},{"ids:[3],"text":"c"},{"ids":[4],"text":"d"}]}"#;
+        let r = parse_reply_partial(raw, 4, 4).unwrap();
+        assert_eq!(covered(&r), 4, "the damaged key is repaired");
+        assert_eq!(r.groups.len(), 4);
+    }
+
+    #[test]
+    fn partial_keeps_prefix_of_truncated_reply() {
+        let raw = r#"{"groups":[{"ids":[1,2],"text":"a"},{"ids":[3],"text":"b"},{"ids":[4],"te"#;
+        let r = parse_reply_partial(raw, 6, 4).unwrap();
+        assert_eq!(covered(&r), 3);
+        assert_eq!(r.groups.len(), 2);
+        assert!(!r.open_tail);
+    }
+
+    #[test]
+    fn partial_stops_at_unrepairable_group() {
+        let raw =
+            r#"{"groups":[{"ids":[1],"text":"a"},{"ids":[2],"text":b},{"ids":[3],"text":"c"}]}"#;
+        let r = parse_reply_partial(raw, 3, 4).unwrap();
+        assert_eq!(covered(&r), 1, "later groups are not used past a hole");
+    }
+
+    #[test]
+    fn partial_keeps_valid_prefix_of_misaligned_reply() {
+        // Gap after group 2: ids 1-2 stay, the rest is dropped.
+        let raw = r#"{"groups":[{"ids":[1,2],"text":"a"},{"ids":[4],"text":"b"}]}"#;
+        let r = parse_reply_partial(raw, 4, 4).unwrap();
+        assert_eq!((covered(&r), r.groups.len()), (2, 1));
+        // Reply covering too few lines keeps what it has.
+        let short = r#"{"groups":[{"ids":[1],"text":"a"},{"ids":[2],"text":"b"}]}"#;
+        assert_eq!(covered(&parse_reply_partial(short, 4, 4).unwrap()), 2);
+    }
+
+    #[test]
+    fn partial_never_covers_past_expected() {
+        let raw = r#"{"groups":[{"ids":[1],"text":"a"},{"ids":[2,3],"text":"b"}]}"#;
+        let r = parse_reply_partial(raw, 2, 4).unwrap();
+        assert_eq!(covered(&r), 1);
+    }
+
+    #[test]
+    fn partial_errors_when_nothing_is_usable() {
+        assert!(parse_reply_partial("garbage", 2, 4).is_err());
+        assert!(parse_reply_partial(r#"{"groups":[{"ids":[2],"text":"a"}]}"#, 2, 4).is_err());
+        assert!(parse_reply_partial(r#"{"groups":[]}"#, 2, 4).is_err());
     }
 }

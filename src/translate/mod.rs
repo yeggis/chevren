@@ -11,4 +11,6 @@ pub use chain::{EngineChain, Slot, TranslatedGroup, Translation};
 pub use engine::{Engine, EngineError};
 pub use gemini::GeminiEngine;
 pub use openai::OpenAiCompatEngine;
-pub use protocol::{BatchRequest, ProtocolError, build_prompt, language_name, parse_reply};
+pub use protocol::{
+    BatchRequest, ProtocolError, build_prompt, language_name, parse_reply, parse_reply_partial,
+};
