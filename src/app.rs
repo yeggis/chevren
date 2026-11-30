@@ -1305,10 +1305,15 @@ mod tests {
         assert_eq!(log.lock().unwrap().last().map(String::as_str), Some("wait"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn player_closing_mid_run_stops_both_stages_and_is_not_complete() {
         let mut f = fx(info(&[]), 3, true, false);
-        let calls = with_whisper(&mut f, 70_000, 0);
+        // Each window takes one (virtual) second, so window 1 reaches the
+        // translate stage only after window 0 was published ("add"). With
+        // instant windows the stage could take both in one batch: a single
+        // publish, the player is never asked a second time, never "closes",
+        // and the run correctly keeps waiting for the playhead.
+        let calls = with_whisper(&mut f, 70_000, 1_000);
         // Windows after 20 s wait for the playhead (stuck at 0), so a run
         // that ignores the closed player would hang here.
         whisper_cfg(&f, 30, 20);
@@ -1345,7 +1350,7 @@ mod tests {
         assert!(dropped.load(Ordering::SeqCst), "playhead task leaked");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn playhead_closing_signal_stops_a_waiting_run() {
         // mpv closed while the run waits for the look-ahead: no publish
         // happens, only the observer's `closed` signal can end the run.
