@@ -330,12 +330,15 @@ pub fn shader_params(
     ]
 }
 
-fn append_cmd(kv: String) -> String {
-    command_json(&["change-list", "glsl-shader-opts", "append", &kv], 0)
+/// One `glsl-shader-opts` change. Every option change makes mpv reset the
+/// renderer state (about 7 ms each, measured), so the box is always set with
+/// a single command: one reset, and never a half-updated rectangle.
+fn set_opts_cmd(kv: String) -> String {
+    command_json(&["set_property", "glsl-shader-opts", &kv], 0)
 }
 
-/// IPC command lines that show the box for `text`, or switch it off for
-/// empty text.
+/// IPC command lines (one) that show the box for `text`, or switch it off
+/// for empty text.
 pub fn box_commands(
     text: &str,
     style: &SubtitleStyle,
@@ -343,12 +346,13 @@ pub fn box_commands(
     frame: Frame,
 ) -> Vec<String> {
     if text.trim().is_empty() {
-        return vec![append_cmd("active=0".into())];
+        return vec![set_opts_cmd("active=0".into())];
     }
-    shader_params(text, style, measure, frame)
+    let kv: Vec<String> = shader_params(text, style, measure, frame)
         .into_iter()
-        .map(|(k, v)| append_cmd(format!("{k}={v}")))
-        .collect()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    vec![set_opts_cmd(kv.join(","))]
 }
 
 /// mpv's own `sub-outline-size` default (px of the 720 space).
@@ -573,11 +577,10 @@ pub fn parse_passes_reply(line: &str) -> Option<serde_json::Value> {
 /// What the box observer does with a `sub-text` change.
 #[derive(Debug, PartialEq, Eq)]
 pub enum BlurAction {
-    /// Show the box for this text (and cancel any pending switch-off).
+    /// Show the box for this text.
     Apply,
-    /// Text went empty while the box is on: switch off after the delay,
-    /// unless new text arrives first.
-    ArmOff,
+    /// Text went empty while the box is on: switch it off with the text.
+    Off,
     /// Nothing to do.
     Ignore,
 }
@@ -587,7 +590,7 @@ pub fn blur_action(text: &str, active: bool) -> BlurAction {
     if !text.trim().is_empty() {
         BlurAction::Apply
     } else if active {
-        BlurAction::ArmOff
+        BlurAction::Off
     } else {
         BlurAction::Ignore
     }
@@ -1333,13 +1336,11 @@ mod tests {
     }
 
     #[test]
-    fn box_commands_use_change_list_append_for_every_param() {
+    fn box_commands_set_every_param_in_one_command() {
         let s = Preset::Glass.base();
         let on = box_commands("a\nb", &s, &est(), fr());
-        assert_eq!(on.len(), 12);
-        for c in &on {
-            assert!(c.contains("\"change-list\",\"glsl-shader-opts\",\"append\",\""));
-        }
+        assert_eq!(on.len(), 1);
+        assert!(on[0].contains("\"set_property\",\"glsl-shader-opts\",\""));
         let joined = on.concat();
         for k in [
             "box_x0=",

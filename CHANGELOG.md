@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- The glass subtitle box lagged behind the text: it was set with 12 separate mpv commands (each one resets the renderer, about 7 ms, so the box took ~85 ms and passed through half-updated shapes) and, when the text ended, it stayed on for another 250 ms. It is now set with one command and switched off at the moment the text goes (measured in real mpv: text change to finished box update ~85 ms to ~7 ms; box removal 250 ms to ~7 ms).
 - A run ended by `SIGTERM` / `SIGINT` / `SIGHUP` said "kesildi: oynatıcı kapatıldı" even with `--no-play` (no player at all); it now says a termination signal was received. Closing mpv itself is not a signal and ends a run normally.
 - Auto captions plus Whisper: when you seek ahead right after opening and Whisper finishes an earlier window while the playhead is elsewhere, that window's auto captions were kept as "already past" and Whisper's text was thrown away, so seeking back showed wrong captions (video y9UtF3B53fE, 0-12 s). The playhead now only protects the window it is in; a window it jumped past or has not reached is replaced whole.
 - Auto captions: sound-only caption lines (`[Music]`, `[Applause]`, `♪`) are dropped before translation. Grouped with the speech that follows them, they pulled the subtitle's start to the tag's time, so the Turkish text showed seconds early over other speech (video y9UtF3B53fE: text of 5-10 s shown from 0.4 s).

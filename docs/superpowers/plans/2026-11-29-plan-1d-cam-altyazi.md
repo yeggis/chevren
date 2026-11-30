@@ -9,7 +9,7 @@
 - Kutuyu mpv değil **bizim GLSL gölgelendiricimiz** çizer: yuvarlak köşeli dikdörtgen (SDF maske) içinde arka plan bulanıklığı + renk tonu + ince açık kenar çizgisi. Metni libass kutusuz çizer (hafif gölge).
 - Kutu boyutu metinden ölçülür: ekrandaki altyazı metni (`sub-text`, satırlar `\n` ile) aynı yazı tipiyle Rust'ta ölçülür (`fontdue` veya `ab_glyph`; yazı tipi dosyası Linux'ta `fc-match -f '%{file}' <font>` ile bulunur; bulunamazsa ortalama karakter genişliği tahmini). Kutu genişliği = en geniş satır + yatay iç boşluk; yükseklik = satır sayısı × satır yüksekliği + dikey iç boşluk.
 - Koordinatlar video oranı cinsinden (`--sub-use-margins=no`). Font pikseli = `font_size / 720 × video yüksekliği`. Video genişlik/yükseklik IPC'den bir kez okunur (`video-params/w`, `video-params/h` veya `dwidth/dheight`).
-- Parametreler DYNAMIC (`box_x0, box_x1, box_y0, box_y1, radius, blur, tint_r/g/b/a, border_a, active`); `change-list glsl-shader-opts append`. Kapanış 250 ms gecikmeli (Plan 1c debounce korunur). Kutu konumu değişince ani sıçrama yok: art arda altyazılarda kutu boyutu yeni metne göre bir sonraki karede güncellenir (animasyon yok).
+- Parametreler DYNAMIC (`box_x0, box_x1, box_y0, box_y1, radius, blur, tint_r/g/b/a, border_a, active`); tek `set_property glsl-shader-opts` komutu (her seçenek değişimi mpv işleyicisini sıfırlar). Kapanış metinle birlikte, gecikmesiz (250 ms debounce kaldırıldı). Kutu konumu değişince ani sıçrama yok: art arda altyazılarda kutu boyutu yeni metne göre bir sonraki karede güncellenir (animasyon yok).
 - `vo=gpu-next` yoksa veya gölgelendirici yüklenemezse: mpv `background-box` (köşeli) yedeği + tek uyarı.
 
 ## Hazır stiller (`[subtitle] preset`)

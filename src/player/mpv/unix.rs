@@ -153,10 +153,6 @@ const PASSES_FIRST_CHECK: Duration = Duration::from_millis(1500);
 const PASSES_RECHECK: Duration = Duration::from_millis(1500);
 const PASSES_TRIES: u32 = 4;
 
-/// The box is switched off only after the subtitle text has stayed empty
-/// this long, so a cue-to-cue switch does not flash it.
-const BLUR_OFF_DELAY: Duration = Duration::from_millis(250);
-
 /// Properties the observer watches (mpv observer ids 1-4).
 const OBSERVE: [&str; 4] = ["sub-text", "osd-dimensions", "current-vo", "video-params"];
 
@@ -238,7 +234,6 @@ async fn run_blur_observer_live(
     let mut active = false;
     let mut text = String::new();
     let mut osd: Option<Frame> = None;
-    let mut off_at: Option<tokio::time::Instant> = None;
     let mut passes_at: Option<tokio::time::Instant> = None;
     let mut passes_tries = 0u32;
     let mut passes_armed = false;
@@ -275,20 +270,6 @@ async fn run_blur_observer_live(
                             break;
                         }
                     }
-                }
-                continue;
-            }
-            () = async {
-                match off_at {
-                    Some(t) => tokio::time::sleep_until(t).await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                off_at = None;
-                active = false;
-                let cmds = box_commands("", &style, &measure, frame(osd)).concat();
-                if wr.write_all(cmds.as_bytes()).await.is_err() {
-                    break;
                 }
                 continue;
             }
@@ -335,14 +316,12 @@ async fn run_blur_observer_live(
                                 passes_armed = true;
                                 passes_at = Some(tokio::time::Instant::now() + PASSES_FIRST_CHECK);
                             }
-                            off_at = None;
                             active = true;
                             resend = true;
                         }
-                        BlurAction::ArmOff => {
-                            if off_at.is_none() {
-                                off_at = Some(tokio::time::Instant::now() + BLUR_OFF_DELAY);
-                            }
+                        BlurAction::Off => {
+                            active = false;
+                            resend = true;
                         }
                         BlurAction::Ignore => {}
                     }
@@ -652,7 +631,7 @@ mod tests {
                       {\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"\"}\n";
             r.get_mut().write_all(ev.as_bytes()).await.unwrap();
             let mut got = Vec::new();
-            for _ in 0..13 {
+            for _ in 0..2 {
                 let mut l = String::new();
                 r.read_line(&mut l).await.unwrap();
                 got.push(l);
@@ -665,14 +644,14 @@ mod tests {
             "/s.glsl".into(),
         ));
         let got = server.await.unwrap();
-        assert!(got[0].contains("box_x0=") && got[3].contains("box_y1="));
-        assert!(got[11].contains("active=1"));
-        assert!(got[12].contains("active=0"));
+        assert!(got[0].contains("box_x0=") && got[0].contains("box_y1="));
+        assert!(got[0].contains("active=1"));
+        assert!(got[1].contains("active=0") && !got[1].contains("box_x0="));
         task.abort();
     }
 
     #[tokio::test]
-    async fn blur_observer_does_not_switch_off_between_adjacent_cues() {
+    async fn blur_observer_switches_off_the_instant_the_text_goes() {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("m.sock");
         let listener = UnixListener::bind(&sock).unwrap();
@@ -688,15 +667,12 @@ mod tests {
                     "{{\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"{t}\"}}\n"
                 )
             };
-            // a, brief blank, b: no active=0 may be sent in between.
+            // a, blank, b: the box goes off with the text and comes back with b.
             for t in ["a", "", "b"] {
                 r.get_mut().write_all(ev(t).as_bytes()).await.unwrap();
-                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            // Then a real gap: exactly one active=0 follows the delay.
-            r.get_mut().write_all(ev("").as_bytes()).await.unwrap();
             let mut got = Vec::new();
-            for _ in 0..25 {
+            for _ in 0..3 {
                 let mut l = String::new();
                 r.read_line(&mut l).await.unwrap();
                 got.push(l);
@@ -709,10 +685,9 @@ mod tests {
             "/s.glsl".into(),
         ));
         let got = server.await.unwrap();
-        let off: Vec<usize> = (0..got.len())
-            .filter(|&i| got[i].contains("active=0"))
-            .collect();
-        assert_eq!(off, vec![24], "{got:?}");
+        assert!(got[0].contains("active=1") && got[0].contains("box_x0="));
+        assert!(got[1].contains("active=0") && !got[1].contains("box_x0="));
+        assert!(got[2].contains("active=1") && got[2].contains("box_x0="));
         task.abort();
     }
 
@@ -783,7 +758,7 @@ mod tests {
                 "{\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"hi\"}\n";
             r.get_mut().write_all(t.as_bytes()).await.unwrap();
             // The 12 box parameters, then (after the first check) the query.
-            for _ in 0..12 {
+            for _ in 0..1 {
                 let mut l = String::new();
                 r.read_line(&mut l).await.unwrap();
             }
@@ -820,7 +795,7 @@ mod tests {
             let t =
                 "{\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"hi\"}\n";
             r.get_mut().write_all(t.as_bytes()).await.unwrap();
-            for _ in 0..12 {
+            for _ in 0..1 {
                 let mut l = String::new();
                 r.read_line(&mut l).await.unwrap();
             }
@@ -916,7 +891,7 @@ mod tests {
             r.get_mut().write_all(t.as_bytes()).await.unwrap();
             r.get_mut().write_all(d.as_bytes()).await.unwrap();
             let mut got = Vec::new();
-            for _ in 0..24 {
+            for _ in 0..2 {
                 let mut l = String::new();
                 r.read_line(&mut l).await.unwrap();
                 got.push(l);
@@ -930,8 +905,8 @@ mod tests {
         ));
         let got = server.await.unwrap();
         // Two full parameter batches, the second for the real frame.
-        assert!(got[0].contains("box_x0=") && got[12].contains("box_x0="));
-        assert_ne!(got[0], got[12]);
+        assert!(got[0].contains("box_x0=") && got[1].contains("box_x0="));
+        assert_ne!(got[0], got[1]);
         task.abort();
     }
 
@@ -939,8 +914,8 @@ mod tests {
     fn blur_action_state_machine() {
         assert_eq!(blur_action("hi", false), BlurAction::Apply);
         assert_eq!(blur_action("hi", true), BlurAction::Apply);
-        assert_eq!(blur_action("", true), BlurAction::ArmOff);
-        assert_eq!(blur_action("  \n", true), BlurAction::ArmOff);
+        assert_eq!(blur_action("", true), BlurAction::Off);
+        assert_eq!(blur_action("  \n", true), BlurAction::Off);
         assert_eq!(blur_action("", false), BlurAction::Ignore);
     }
 
@@ -1137,9 +1112,9 @@ mod tests {
             r.get_mut().write_all(t.as_bytes()).await.unwrap();
             r.get_mut().write_all(d.as_bytes()).await.unwrap();
             // Batch for the assumed frame, then the real one.
-            let before = read_n(&mut r, 24).await;
+            let before = read_n(&mut r, 2).await;
             ready_tx.send(()).unwrap();
-            let after = read_n(&mut r, 12).await;
+            let after = read_n(&mut r, 1).await;
             (before, after)
         });
         let style = SubtitleStyle::default();
@@ -1153,9 +1128,9 @@ mod tests {
         let y1 = |v: &[String]| -> f32 {
             let l = v.iter().find(|l| l.contains("box_y1=")).unwrap();
             let n = l.split("box_y1=").nth(1).unwrap();
-            n.split('"').next().unwrap().parse().unwrap()
+            n.split([',', '"']).next().unwrap().parse().unwrap()
         };
-        assert!(y1(&after) < y1(&before[12..]), "{after:?}");
+        assert!(y1(&after) < y1(&before[1..]), "{after:?}");
         task.abort();
     }
 
