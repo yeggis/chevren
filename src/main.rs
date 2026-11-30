@@ -247,7 +247,8 @@ fn usage_command(json: bool) -> ExitCode {
     let ledger = Ledger::new(Some(
         Cache::default_root().join(chevren::translate::chain::USAGE_FILE),
     ));
-    let report = chevren::usage::build_report(&cfg.engines, &ledger, now_unix());
+    let mut report = chevren::usage::build_report(&cfg.engines, &ledger, now_unix());
+    chevren::usage::attach_quality(&mut report, &cfg.source_lang, &cfg.target_lang);
     if json {
         println!("{}", chevren::usage::to_json(&report));
     } else {

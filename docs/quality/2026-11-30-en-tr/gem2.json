@@ -1,0 +1,1336 @@
+[
+  {
+    "events": [
+      {
+        "end_ms": 225006,
+        "start_ms": 221511,
+        "text": "(Gülüşmeler)",
+        "untranslated": false
+      },
+      {
+        "end_ms": 227680,
+        "start_ms": 225006,
+        "text": "Geçenlerde harika bir hikaye\nduydum -- anlatmayı çok severim --",
+        "untranslated": false
+      },
+      {
+        "end_ms": 230075,
+        "start_ms": 227680,
+        "text": "resim dersindeki küçük bir kızla ilgili.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 232274,
+        "start_ms": 230075,
+        "text": "Altı yaşındaydı\nve arkada oturup resim yapıyordu.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 235058,
+        "start_ms": 232274,
+        "text": "Öğretmeni bu kızın neredeyse hiç\nders dinlemediğini söylüyordu,",
+        "untranslated": false
+      },
+      {
+        "end_ms": 236868,
+        "start_ms": 235058,
+        "text": "ancak bu resim dersinde dinliyordu.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 238232,
+        "start_ms": 236868,
+        "text": "Öğretmen adeta büyülenmişti.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 241045,
+        "start_ms": 238232,
+        "text": "Yanına gidip \"Ne çiziyorsun?\" diye sordu.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 243536,
+        "start_ms": 241045,
+        "text": "Kız da \"Tanrı'nın resmini çiziyorum\" dedi.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 247984,
+        "start_ms": 244642,
+        "text": "Öğretmen ise \"Ama hiç kimse Tanrı'nın\nne olduğunu bilmez ki\" dedi.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 250096,
+        "start_ms": 247984,
+        "text": "Kız da cevaben \"Birazdan bilirler\" dedi.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 256878,
+        "start_ms": 250096,
+        "text": "(Gülüşmeler)",
+        "untranslated": false
+      },
+      {
+        "end_ms": 264413,
+        "start_ms": 261662,
+        "text": "Oğlum İngiltere'deyken dört yaşındaydı --",
+        "untranslated": false
+      },
+      {
+        "end_ms": 266628,
+        "start_ms": 264413,
+        "text": "aslında doğrusunu söylemek\ngerekirse her yerde dört yaşındaydı.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 268404,
+        "start_ms": 266628,
+        "text": "(Gülüşmeler)",
+        "untranslated": false
+      },
+      {
+        "end_ms": 271815,
+        "start_ms": 268404,
+        "text": "Kesin konuşmak gerekirse,\nnereye gittiyse o yıl dört yaşındaydı.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 274477,
+        "start_ms": 271815,
+        "text": "Noel oyunundaydı,\nhikayeyi hatırlıyor musunuz?",
+        "untranslated": false
+      },
+      {
+        "end_ms": 275720,
+        "start_ms": 274477,
+        "text": "(Gülüşmeler)",
+        "untranslated": false
+      },
+      {
+        "end_ms": 277571,
+        "start_ms": 275720,
+        "text": "Hayır, oldukça büyük bir olaydı.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 279876,
+        "start_ms": 277571,
+        "text": "Mel Gibson devam filmini çekti,\nbelki görmüşsünüzdür.",
+        "untranslated": false
+      }
+    ],
+    "file": "channel",
+    "groups": [
+      {
+        "source_end_ms": 224982,
+        "source_start_ms": 221511,
+        "source_text": "(Laughter)",
+        "translated_text": "(Gülüşmeler)"
+      },
+      {
+        "source_end_ms": 227656,
+        "source_start_ms": 225006,
+        "source_text": "I heard a great story recently --\nI love telling it --",
+        "translated_text": "Geçenlerde harika bir hikaye duydum -- anlatmayı çok severim --"
+      },
+      {
+        "source_end_ms": 230051,
+        "source_start_ms": 227680,
+        "source_text": "of a little girl\nwho was in a drawing lesson.",
+        "translated_text": "resim dersindeki küçük bir kızla ilgili."
+      },
+      {
+        "source_end_ms": 232250,
+        "source_start_ms": 230075,
+        "source_text": "She was six, and she was\nat the back, drawing,",
+        "translated_text": "Altı yaşındaydı ve arkada oturup resim yapıyordu."
+      },
+      {
+        "source_end_ms": 235034,
+        "source_start_ms": 232274,
+        "source_text": "and the teacher said this girl\nhardly ever paid attention,",
+        "translated_text": "Öğretmeni bu kızın neredeyse hiç ders dinlemediğini söylüyordu,"
+      },
+      {
+        "source_end_ms": 236844,
+        "source_start_ms": 235058,
+        "source_text": "and in this drawing lesson, she did.",
+        "translated_text": "ancak bu resim dersinde dinliyordu."
+      },
+      {
+        "source_end_ms": 238208,
+        "source_start_ms": 236868,
+        "source_text": "The teacher was fascinated.",
+        "translated_text": "Öğretmen adeta büyülenmişti."
+      },
+      {
+        "source_end_ms": 241021,
+        "source_start_ms": 238232,
+        "source_text": "She went over to her,\nand she said, \"What are you drawing?\"",
+        "translated_text": "Yanına gidip \"Ne çiziyorsun?\" diye sordu."
+      },
+      {
+        "source_end_ms": 243536,
+        "source_start_ms": 241045,
+        "source_text": "And the girl said,\n\"I'm drawing a picture of God.\"",
+        "translated_text": "Kız da \"Tanrı'nın resmini çiziyorum\" dedi."
+      },
+      {
+        "source_end_ms": 247960,
+        "source_start_ms": 244642,
+        "source_text": "And the teacher said, \"But nobody\nknows what God looks like.\"",
+        "translated_text": "Öğretmen ise \"Ama hiç kimse Tanrı'nın ne olduğunu bilmez ki\" dedi."
+      },
+      {
+        "source_end_ms": 250072,
+        "source_start_ms": 247984,
+        "source_text": "And the girl said,\n\"They will in a minute.\"",
+        "translated_text": "Kız da cevaben \"Birazdan bilirler\" dedi."
+      },
+      {
+        "source_end_ms": 256878,
+        "source_start_ms": 250096,
+        "source_text": "(Laughter)",
+        "translated_text": "(Gülüşmeler)"
+      },
+      {
+        "source_end_ms": 264389,
+        "source_start_ms": 261662,
+        "source_text": "When my son was four in England --",
+        "translated_text": "Oğlum İngiltere'deyken dört yaşındaydı --"
+      },
+      {
+        "source_end_ms": 266604,
+        "source_start_ms": 264413,
+        "source_text": "actually, he was four\neverywhere, to be honest.",
+        "translated_text": "aslında doğrusunu söylemek gerekirse her yerde dört yaşındaydı."
+      },
+      {
+        "source_end_ms": 268380,
+        "source_start_ms": 266628,
+        "source_text": "(Laughter)",
+        "translated_text": "(Gülüşmeler)"
+      },
+      {
+        "source_end_ms": 271791,
+        "source_start_ms": 268404,
+        "source_text": "If we're being strict about it,\nwherever he went, he was four that year.",
+        "translated_text": "Kesin konuşmak gerekirse, nereye gittiyse o yıl dört yaşındaydı."
+      },
+      {
+        "source_end_ms": 274453,
+        "source_start_ms": 271815,
+        "source_text": "He was in the Nativity play.\nDo you remember the story?",
+        "translated_text": "Noel oyunundaydı, hikayeyi hatırlıyor musunuz?"
+      },
+      {
+        "source_end_ms": 275696,
+        "source_start_ms": 274477,
+        "source_text": "(Laughter)",
+        "translated_text": "(Gülüşmeler)"
+      },
+      {
+        "source_end_ms": 277547,
+        "source_start_ms": 275720,
+        "source_text": "No, it was big, it was a big story.",
+        "translated_text": "Hayır, oldukça büyük bir olaydı."
+      },
+      {
+        "source_end_ms": 279876,
+        "source_start_ms": 277571,
+        "source_text": "Mel Gibson did the sequel,\nyou may have seen it.",
+        "translated_text": "Mel Gibson devam filmini çekti, belki görmüşsünüzdür."
+      }
+    ],
+    "model": "gemini-3.5-flash-lite",
+    "raw": "{\"groups\":[{\"ids\":[1],\"text\":\"(Gülüşmeler)\"},{\"ids\":[2],\"text\":\"Geçenlerde harika bir hikaye duydum -- anlatmayı çok severim --\"},{\"ids\":[3],\"text\":\"resim dersindeki küçük bir kızla ilgili.\"},{\"ids\":[4],\"text\":\"Altı yaşındaydı ve arkada oturup resim yapıyordu.\"},{\"ids\":[5],\"text\":\"Öğretmeni bu kızın neredeyse hiç ders dinlemediğini söylüyordu,\"},{\"ids\":[6],\"text\":\"ancak bu resim dersinde dinliyordu.\"},{\"ids\":[7],\"text\":\"Öğretmen adeta büyülenmişti.\"},{\"ids\":[8],\"text\":\"Yanına gidip \\\"Ne çiziyorsun?\\\" diye sordu.\"},{\"ids\":[9],\"text\":\"Kız da \\\"Tanrı'nın resmini çiziyorum\\\" dedi.\"},{\"ids\":[10],\"text\":\"Öğretmen ise \\\"Ama hiç kimse Tanrı'nın ne olduğunu bilmez ki\\\" dedi.\"},{\"ids\":[11],\"text\":\"Kız da cevaben \\\"Birazdan bilirler\\\" dedi.\"},{\"ids\":[12],\"text\":\"(Gülüşmeler)\"},{\"ids\":[13],\"text\":\"Oğlum İngiltere'deyken dört yaşındaydı --\"},{\"ids\":[14],\"text\":\"aslında doğrusunu söylemek gerekirse her yerde dört yaşındaydı.\"},{\"ids\":[15],\"text\":\"(Gülüşmeler)\"},{\"ids\":[16],\"text\":\"Kesin konuşmak gerekirse, nereye gittiyse o yıl dört yaşındaydı.\"},{\"ids\":[17],\"text\":\"Noel oyunundaydı, hikayeyi hatırlıyor musunuz?\"},{\"ids\":[18],\"text\":\"(Gülüşmeler)\"},{\"ids\":[19],\"text\":\"Hayır, oldukça büyük bir olaydı.\"},{\"ids\":[20],\"text\":\"Mel Gibson devam filmini çekti, belki görmüşsünüzdür.\"}],\"open_tail\":false}",
+    "real_calls": 1,
+    "requests": 1,
+    "source_lines": 20,
+    "thinking": null,
+    "untranslated": 0,
+    "wall_ms": 1912
+  },
+  {
+    "events": [
+      {
+        "end_ms": 338080,
+        "start_ms": 334240,
+        "text": "Efsanevi Alfie Cunningham henüz 16 yaşında",
+        "untranslated": false
+      },
+      {
+        "end_ms": 345080,
+        "start_ms": 338080,
+        "text": "ama çırak olarak işe başlıyor,\nhiç gerek yok gerilmeye, kim geriliyormuş?",
+        "untranslated": false
+      },
+      {
+        "end_ms": 349456,
+        "start_ms": 345240,
+        "text": "Dul annesinin doyurması\ngereken altı çocuğu vardı,",
+        "untranslated": false
+      },
+      {
+        "end_ms": 352240,
+        "start_ms": 349456,
+        "text": "Alfie evin erkekleri arasındaydı.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 360600,
+        "start_ms": 356479,
+        "text": "33 yaşındaki Arty Frost tersanede",
+        "untranslated": false
+      },
+      {
+        "end_ms": 367600,
+        "start_ms": 360600,
+        "text": "yükseliyordu, usta başı montör olmuştu,",
+        "untranslated": false
+      },
+      {
+        "end_ms": 372840,
+        "start_ms": 369283,
+        "text": "statü değişimi işte.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 376840,
+        "start_ms": 372840,
+        "text": "25 yaşındaki Tommy Miller\nise gemi marangozuuydu,",
+        "untranslated": false
+      },
+      {
+        "end_ms": 380479,
+        "start_ms": 376840,
+        "text": "\"Çocuklarım güvende olsun yeter\" diyordu.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 385960,
+        "start_ms": 380479,
+        "text": "Kafanı da unuturdun yerinde olmasa.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 391639,
+        "start_ms": 385960,
+        "text": "Tersane zor bir yerdi, altı günlük çalışma",
+        "untranslated": false
+      },
+      {
+        "end_ms": 394960,
+        "start_ms": 391639,
+        "text": "haftasında eve\nancak bir sterlin giriyordu,",
+        "untranslated": false
+      },
+      {
+        "end_ms": 400740,
+        "start_ms": 394960,
+        "text": "geç kalanlar dışarıda kilitli kalıyordu.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 407560,
+        "start_ms": 400740,
+        "text": "Disiplini sağlamak usta başının işiydi.",
+        "untranslated": false
+      }
+    ],
+    "file": "auto",
+    "groups": [
+      {
+        "source_end_ms": 345240,
+        "source_start_ms": 334240,
+        "source_text": "Legend Alfie Cunningham just 16 but starting as an apprentice there's no need to be nervous Alie who's nervous his widowed mother had six",
+        "translated_text": "Efsanevi Alfie Cunningham henüz 16 yaşında ama çırak olarak işe başlıyor, hiç gerek yok gerilmeye, kim geriliyormuş?"
+      },
+      {
+        "source_end_ms": 352240,
+        "source_start_ms": 345240,
+        "source_text": "mouths to feed Alfie was man of the",
+        "translated_text": "Dul annesinin doyurması gereken altı çocuğu vardı, Alfie evin erkekleri arasındaydı."
+      },
+      {
+        "source_end_ms": 372840,
+        "source_start_ms": 356479,
+        "source_text": "house Arty Frost 33 years old was moving up in the yard that hat why Foreman fitter a change of status",
+        "translated_text": "33 yaşındaki Arty Frost tersanede yükseliyordu, usta başı montör olmuştu, statü değişimi işte."
+      },
+      {
+        "source_end_ms": 380479,
+        "source_start_ms": 372840,
+        "source_text": "War see you Tommy Miller age 25 was his ship's Carpenter I'll see his boys all right Tommy your",
+        "translated_text": "25 yaşındaki Tommy Miller ise gemi marangozuuydu, \"Çocuklarım güvende olsun yeter\" diyordu."
+      },
+      {
+        "source_end_ms": 385960,
+        "source_start_ms": 380479,
+        "source_text": "peace you forget your head if it wasn't screwed on",
+        "translated_text": "Kafanı da unuturdun yerinde olmasa."
+      },
+      {
+        "source_end_ms": 400740,
+        "source_start_ms": 385960,
+        "source_text": "hi the yard was a hard place the six day week brought as little as a pound to take home late arrivals were locked out you're sorry",
+        "translated_text": "Tersane zor bir yerdi, altı günlük çalışma haftasında eve ancak bir sterlin giriyordu, geç kalanlar dışarıda kilitli kalıyordu."
+      },
+      {
+        "source_end_ms": 407560,
+        "source_start_ms": 400740,
+        "source_text": "[Music] L discipline was the Foreman's job",
+        "translated_text": "Disiplini sağlamak usta başının işiydi."
+      }
+    ],
+    "model": "gemini-3.5-flash-lite",
+    "raw": "{\"groups\":[{\"ids\":[1,2,3,4],\"text\":\"Efsanevi Alfie Cunningham henüz 16 yaşında ama çırak olarak işe başlıyor, hiç gerek yok gerilmeye, kim geriliyormuş?\"},{\"ids\":[5],\"text\":\"Dul annesinin doyurması gereken altı çocuğu vardı, Alfie evin erkekleri arasındaydı.\"},{\"ids\":[6,7,8,9],\"text\":\"33 yaşındaki Arty Frost tersanede yükseliyordu, usta başı montör olmuştu, statü değişimi işte.\"},{\"ids\":[10,11,12],\"text\":\"25 yaşındaki Tommy Miller ise gemi marangozuuydu, \\\"Çocuklarım güvende olsun yeter\\\" diyordu.\"},{\"ids\":[13,14],\"text\":\"Kafanı da unuturdun yerinde olmasa.\"},{\"ids\":[15,16,17,18],\"text\":\"Tersane zor bir yerdi, altı günlük çalışma haftasında eve ancak bir sterlin giriyordu, geç kalanlar dışarıda kilitli kalıyordu.\"},{\"ids\":[19,20],\"text\":\"Disiplini sağlamak usta başının işiydi.\"}],\"open_tail\":false}",
+    "real_calls": 1,
+    "requests": 1,
+    "source_lines": 20,
+    "thinking": null,
+    "untranslated": 0,
+    "wall_ms": 1408
+  },
+  {
+    "events": [
+      {
+        "end_ms": 737940,
+        "start_ms": 733240,
+        "text": "So whenever I go somewhere to speak, the\nfirst thing I ask my host to do is to take",
+        "untranslated": true
+      },
+      {
+        "end_ms": 738200,
+        "start_ms": 737940,
+        "text": "me to",
+        "untranslated": true
+      },
+      {
+        "end_ms": 742710,
+        "start_ms": 738200,
+        "text": "the place where I'll be speaking so that\nif there are any weirdnesses, I'll be able",
+        "untranslated": true
+      },
+      {
+        "end_ms": 745120,
+        "start_ms": 742710,
+        "text": "to",
+        "untranslated": true
+      },
+      {
+        "end_ms": 746860,
+        "start_ms": 745120,
+        "text": "deal with it.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 749340,
+        "start_ms": 746860,
+        "text": "Sometimes it might\nrequire some intervention.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 753760,
+        "start_ms": 749340,
+        "text": "Sometimes it just might require me\nto understand what the challenges are.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 759200,
+        "start_ms": 753760,
+        "text": "So when I came here this morning,\nI did what I typically do.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 760920,
+        "start_ms": 760000,
+        "text": "I imagined that all the seats were filled",
+        "untranslated": true
+      },
+      {
+        "end_ms": 764340,
+        "start_ms": 760920,
+        "text": "with disinterested farm animals.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 766820,
+        "start_ms": 764340,
+        "text": "That way I knew\nthat no matter how bad it was,",
+        "untranslated": true
+      },
+      {
+        "end_ms": 768120,
+        "start_ms": 766820,
+        "text": "it wouldn't be as bad as that.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 775120,
+        "start_ms": 768120,
+        "text": "So finally,\nit should be reasonably populated.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 789360,
+        "start_ms": 786060,
+        "text": "It should be the case\nthat if there were 10 people in this hall,",
+        "untranslated": true
+      },
+      {
+        "end_ms": 791490,
+        "start_ms": 790000,
+        "text": "everyone would be\nwondering what's going on",
+        "untranslated": true
+      },
+      {
+        "end_ms": 794210,
+        "start_ms": 791490,
+        "text": "that's so much more interesting\nthat nobody's here.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 797690,
+        "start_ms": 794210,
+        "text": "So you want to get a right\nsize place that doesn't have",
+        "untranslated": true
+      },
+      {
+        "end_ms": 800930,
+        "start_ms": 797690,
+        "text": "to be packed,\nbut it has to be more than half full.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 804510,
+        "start_ms": 800930,
+        "text": "So those are some thoughts\nabout time and place.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 809470,
+        "start_ms": 804510,
+        "text": "Next thing I want to talk\nabout is the subject of boards",
+        "untranslated": true
+      }
+    ],
+    "file": "whisper",
+    "groups": [],
+    "model": "gemini-3.5-flash-lite",
+    "raw": "{\"groups\":[{\"ids\":[1,2,3,4,5],\"text\":\"Bu yüzden konuşma yapmak için bir yere gittiğimde ev sahibimden beni konuşacağım yere götürmesini isterim ki bir tuhaflık olursa üstesinden gelebileyim.\"},{\"ids\":[6],\"text\":\"Bazen bu biraz müdahale gerektirebilir.\"},{\"ids\":[7],\"text\":\"Bazen de sadece zorlukların ne olduğunu anlamamı gerektirebilir.\"},{\"ids\":[8],\"text\":\"Dolayısıyla bu sabah buraya geldiğimde her zamanki yaptığımı yaptım.\"},{\"ids\":[9,10],\"text\":\"Bütün koltukların ilgisiz çiftlik hayvanlarıyla dolu olduğunu hayal ettim.\"},{\"ids\":[11,12],\"text\":\"Bu sayede ne kadar kötü olursa olsun o kadar kötü olmayacağını biliyordum.\"},{\"ids\":[13],\"text\":\"Nihayetinde burası makul ölçüde dolu olmalı.\"},{\"ids\":[14,15,16],\"text\":\"Şu an bu salonda 10 kişi olsaydı herkes kimsenin burada olmayacağı kadar ilginç ne olduğunu merak ediyor olurdu.\"},{\"ids\":[17,18],\"text\":\"Yani tıkış tıkış olması gerekmeyen ama yarıdan fazlası dolu olan doğru boyutta bir yer seçmelisiniz.\"},{\"ids\":[19],\"text\":\"Zaman ve mekan hakkındaki bazı düşüncelerim bunlar.\"},{\"ids:[20],\"text\":\"Bahsetmek istediğim bir sonraki konu kurullar.\"}], \"open_tail\": true}",
+    "real_calls": 1,
+    "requests": 2,
+    "source_lines": 20,
+    "thinking": null,
+    "untranslated": 20,
+    "wall_ms": 1492
+  },
+  {
+    "events": [
+      {
+        "end_ms": 225006,
+        "start_ms": 221511,
+        "text": "(Laughter)",
+        "untranslated": true
+      },
+      {
+        "end_ms": 227680,
+        "start_ms": 225006,
+        "text": "I heard a great story\nrecently -- I love telling it --",
+        "untranslated": true
+      },
+      {
+        "end_ms": 230075,
+        "start_ms": 227680,
+        "text": "of a little girl who\nwas in a drawing lesson.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 232274,
+        "start_ms": 230075,
+        "text": "She was six,\nand she was at the back, drawing,",
+        "untranslated": true
+      },
+      {
+        "end_ms": 235058,
+        "start_ms": 232274,
+        "text": "and the teacher said this girl\nhardly ever paid attention,",
+        "untranslated": true
+      },
+      {
+        "end_ms": 236868,
+        "start_ms": 235058,
+        "text": "and in this drawing lesson, she did.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 238232,
+        "start_ms": 236868,
+        "text": "The teacher was fascinated.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 241045,
+        "start_ms": 238232,
+        "text": "She went over to her,\nand she said, \"What are you drawing?\"",
+        "untranslated": true
+      },
+      {
+        "end_ms": 243536,
+        "start_ms": 241045,
+        "text": "And the girl said,\n\"I'm drawing a picture of God.\"",
+        "untranslated": true
+      },
+      {
+        "end_ms": 247984,
+        "start_ms": 244642,
+        "text": "And the teacher said,\n\"But nobody knows what God looks like.\"",
+        "untranslated": true
+      },
+      {
+        "end_ms": 250096,
+        "start_ms": 247984,
+        "text": "And the girl said,\n\"They will in a minute.\"",
+        "untranslated": true
+      },
+      {
+        "end_ms": 256878,
+        "start_ms": 250096,
+        "text": "(Laughter)",
+        "untranslated": true
+      },
+      {
+        "end_ms": 264413,
+        "start_ms": 261662,
+        "text": "When my son was four in England --",
+        "untranslated": true
+      },
+      {
+        "end_ms": 266628,
+        "start_ms": 264413,
+        "text": "actually, he was four\neverywhere, to be honest.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 268404,
+        "start_ms": 266628,
+        "text": "(Laughter)",
+        "untranslated": true
+      },
+      {
+        "end_ms": 271815,
+        "start_ms": 268404,
+        "text": "If we're being strict about it,\nwherever he went, he was four that year.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 274477,
+        "start_ms": 271815,
+        "text": "He was in the Nativity play.\nDo you remember the story?",
+        "untranslated": true
+      },
+      {
+        "end_ms": 275720,
+        "start_ms": 274477,
+        "text": "(Laughter)",
+        "untranslated": true
+      },
+      {
+        "end_ms": 277571,
+        "start_ms": 275720,
+        "text": "No, it was big, it was a big story.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 279876,
+        "start_ms": 277571,
+        "text": "Mel Gibson did the sequel,\nyou may have seen it.",
+        "untranslated": true
+      }
+    ],
+    "file": "channel",
+    "groups": [],
+    "model": "gemini-3.6-flash",
+    "raw": "ERROR: Http(503)",
+    "real_calls": 1,
+    "requests": 1,
+    "source_lines": 20,
+    "thinking": "low",
+    "untranslated": 20,
+    "wall_ms": 38477
+  },
+  {
+    "events": [
+      {
+        "end_ms": 338080,
+        "start_ms": 334240,
+        "text": "Legend Alfie Cunningham just 16 but",
+        "untranslated": true
+      },
+      {
+        "end_ms": 340280,
+        "start_ms": 338080,
+        "text": "starting as an apprentice there's no",
+        "untranslated": true
+      },
+      {
+        "end_ms": 342960,
+        "start_ms": 340280,
+        "text": "need to be nervous Alie who's",
+        "untranslated": true
+      },
+      {
+        "end_ms": 345240,
+        "start_ms": 342960,
+        "text": "nervous his widowed mother had six",
+        "untranslated": true
+      },
+      {
+        "end_ms": 352240,
+        "start_ms": 345240,
+        "text": "mouths to feed Alfie was man of the",
+        "untranslated": true
+      },
+      {
+        "end_ms": 360600,
+        "start_ms": 356479,
+        "text": "house Arty Frost 33 years old was moving",
+        "untranslated": true
+      },
+      {
+        "end_ms": 364199,
+        "start_ms": 360600,
+        "text": "up in the yard that",
+        "untranslated": true
+      },
+      {
+        "end_ms": 367680,
+        "start_ms": 364199,
+        "text": "hat why Foreman fitter a change of",
+        "untranslated": true
+      },
+      {
+        "end_ms": 372840,
+        "start_ms": 367680,
+        "text": "status",
+        "untranslated": true
+      },
+      {
+        "end_ms": 376840,
+        "start_ms": 372840,
+        "text": "War see you Tommy Miller age 25 was his",
+        "untranslated": true
+      },
+      {
+        "end_ms": 378680,
+        "start_ms": 376840,
+        "text": "ship's Carpenter I'll see his boys all",
+        "untranslated": true
+      },
+      {
+        "end_ms": 380479,
+        "start_ms": 378680,
+        "text": "right Tommy your",
+        "untranslated": true
+      },
+      {
+        "end_ms": 382720,
+        "start_ms": 380479,
+        "text": "peace you forget your head if it wasn't",
+        "untranslated": true
+      },
+      {
+        "end_ms": 385960,
+        "start_ms": 382720,
+        "text": "screwed on",
+        "untranslated": true
+      },
+      {
+        "end_ms": 389680,
+        "start_ms": 385960,
+        "text": "hi the yard was a hard place the six day",
+        "untranslated": true
+      },
+      {
+        "end_ms": 391639,
+        "start_ms": 389680,
+        "text": "week brought as little as a pound to",
+        "untranslated": true
+      },
+      {
+        "end_ms": 394960,
+        "start_ms": 391639,
+        "text": "take home late arrivals were locked",
+        "untranslated": true
+      },
+      {
+        "end_ms": 400740,
+        "start_ms": 394960,
+        "text": "out you're sorry",
+        "untranslated": true
+      },
+      {
+        "end_ms": 403800,
+        "start_ms": 400740,
+        "text": "[Music]",
+        "untranslated": true
+      },
+      {
+        "end_ms": 407560,
+        "start_ms": 403800,
+        "text": "L discipline was the Foreman's job",
+        "untranslated": true
+      }
+    ],
+    "file": "auto",
+    "groups": [],
+    "model": "gemini-3.6-flash",
+    "raw": "ERROR: Http(503)",
+    "real_calls": 1,
+    "requests": 1,
+    "source_lines": 20,
+    "thinking": "low",
+    "untranslated": 20,
+    "wall_ms": 24949
+  },
+  {
+    "events": [
+      {
+        "end_ms": 737940,
+        "start_ms": 733240,
+        "text": "So whenever I go somewhere to speak, the\nfirst thing I ask my host to do is to take",
+        "untranslated": true
+      },
+      {
+        "end_ms": 738200,
+        "start_ms": 737940,
+        "text": "me to",
+        "untranslated": true
+      },
+      {
+        "end_ms": 742710,
+        "start_ms": 738200,
+        "text": "the place where I'll be speaking so that\nif there are any weirdnesses, I'll be able",
+        "untranslated": true
+      },
+      {
+        "end_ms": 745120,
+        "start_ms": 742710,
+        "text": "to",
+        "untranslated": true
+      },
+      {
+        "end_ms": 746860,
+        "start_ms": 745120,
+        "text": "deal with it.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 749340,
+        "start_ms": 746860,
+        "text": "Sometimes it might\nrequire some intervention.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 753760,
+        "start_ms": 749340,
+        "text": "Sometimes it just might require me\nto understand what the challenges are.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 759200,
+        "start_ms": 753760,
+        "text": "So when I came here this morning,\nI did what I typically do.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 760920,
+        "start_ms": 760000,
+        "text": "I imagined that all the seats were filled",
+        "untranslated": true
+      },
+      {
+        "end_ms": 764340,
+        "start_ms": 760920,
+        "text": "with disinterested farm animals.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 766820,
+        "start_ms": 764340,
+        "text": "That way I knew\nthat no matter how bad it was,",
+        "untranslated": true
+      },
+      {
+        "end_ms": 768120,
+        "start_ms": 766820,
+        "text": "it wouldn't be as bad as that.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 775120,
+        "start_ms": 768120,
+        "text": "So finally,\nit should be reasonably populated.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 789360,
+        "start_ms": 786060,
+        "text": "It should be the case\nthat if there were 10 people in this hall,",
+        "untranslated": true
+      },
+      {
+        "end_ms": 791490,
+        "start_ms": 790000,
+        "text": "everyone would be\nwondering what's going on",
+        "untranslated": true
+      },
+      {
+        "end_ms": 794210,
+        "start_ms": 791490,
+        "text": "that's so much more interesting\nthat nobody's here.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 797690,
+        "start_ms": 794210,
+        "text": "So you want to get a right\nsize place that doesn't have",
+        "untranslated": true
+      },
+      {
+        "end_ms": 800930,
+        "start_ms": 797690,
+        "text": "to be packed,\nbut it has to be more than half full.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 804510,
+        "start_ms": 800930,
+        "text": "So those are some thoughts\nabout time and place.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 809470,
+        "start_ms": 804510,
+        "text": "Next thing I want to talk\nabout is the subject of boards",
+        "untranslated": true
+      }
+    ],
+    "file": "whisper",
+    "groups": [],
+    "model": "gemini-3.6-flash",
+    "raw": "ERROR: Http(503)",
+    "real_calls": 1,
+    "requests": 1,
+    "source_lines": 20,
+    "thinking": "low",
+    "untranslated": 20,
+    "wall_ms": 4434
+  },
+  {
+    "events": [
+      {
+        "end_ms": 225006,
+        "start_ms": 221511,
+        "text": "(Laughter)",
+        "untranslated": true
+      },
+      {
+        "end_ms": 227680,
+        "start_ms": 225006,
+        "text": "I heard a great story\nrecently -- I love telling it --",
+        "untranslated": true
+      },
+      {
+        "end_ms": 230075,
+        "start_ms": 227680,
+        "text": "of a little girl who\nwas in a drawing lesson.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 232274,
+        "start_ms": 230075,
+        "text": "She was six,\nand she was at the back, drawing,",
+        "untranslated": true
+      },
+      {
+        "end_ms": 235058,
+        "start_ms": 232274,
+        "text": "and the teacher said this girl\nhardly ever paid attention,",
+        "untranslated": true
+      },
+      {
+        "end_ms": 236868,
+        "start_ms": 235058,
+        "text": "and in this drawing lesson, she did.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 238232,
+        "start_ms": 236868,
+        "text": "The teacher was fascinated.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 241045,
+        "start_ms": 238232,
+        "text": "She went over to her,\nand she said, \"What are you drawing?\"",
+        "untranslated": true
+      },
+      {
+        "end_ms": 243536,
+        "start_ms": 241045,
+        "text": "And the girl said,\n\"I'm drawing a picture of God.\"",
+        "untranslated": true
+      },
+      {
+        "end_ms": 247984,
+        "start_ms": 244642,
+        "text": "And the teacher said,\n\"But nobody knows what God looks like.\"",
+        "untranslated": true
+      },
+      {
+        "end_ms": 250096,
+        "start_ms": 247984,
+        "text": "And the girl said,\n\"They will in a minute.\"",
+        "untranslated": true
+      },
+      {
+        "end_ms": 256878,
+        "start_ms": 250096,
+        "text": "(Laughter)",
+        "untranslated": true
+      },
+      {
+        "end_ms": 264413,
+        "start_ms": 261662,
+        "text": "When my son was four in England --",
+        "untranslated": true
+      },
+      {
+        "end_ms": 266628,
+        "start_ms": 264413,
+        "text": "actually, he was four\neverywhere, to be honest.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 268404,
+        "start_ms": 266628,
+        "text": "(Laughter)",
+        "untranslated": true
+      },
+      {
+        "end_ms": 271815,
+        "start_ms": 268404,
+        "text": "If we're being strict about it,\nwherever he went, he was four that year.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 274477,
+        "start_ms": 271815,
+        "text": "He was in the Nativity play.\nDo you remember the story?",
+        "untranslated": true
+      },
+      {
+        "end_ms": 275720,
+        "start_ms": 274477,
+        "text": "(Laughter)",
+        "untranslated": true
+      },
+      {
+        "end_ms": 277571,
+        "start_ms": 275720,
+        "text": "No, it was big, it was a big story.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 279876,
+        "start_ms": 277571,
+        "text": "Mel Gibson did the sequel,\nyou may have seen it.",
+        "untranslated": true
+      }
+    ],
+    "file": "channel",
+    "groups": [],
+    "model": "gemini-3.8-flash",
+    "raw": "ERROR: Network(\"error sending request\")",
+    "real_calls": 1,
+    "requests": 1,
+    "source_lines": 20,
+    "thinking": "low",
+    "untranslated": 20,
+    "wall_ms": 40002
+  },
+  {
+    "events": [
+      {
+        "end_ms": 338080,
+        "start_ms": 334240,
+        "text": "Legend Alfie Cunningham just 16 but",
+        "untranslated": true
+      },
+      {
+        "end_ms": 340280,
+        "start_ms": 338080,
+        "text": "starting as an apprentice there's no",
+        "untranslated": true
+      },
+      {
+        "end_ms": 342960,
+        "start_ms": 340280,
+        "text": "need to be nervous Alie who's",
+        "untranslated": true
+      },
+      {
+        "end_ms": 345240,
+        "start_ms": 342960,
+        "text": "nervous his widowed mother had six",
+        "untranslated": true
+      },
+      {
+        "end_ms": 352240,
+        "start_ms": 345240,
+        "text": "mouths to feed Alfie was man of the",
+        "untranslated": true
+      },
+      {
+        "end_ms": 360600,
+        "start_ms": 356479,
+        "text": "house Arty Frost 33 years old was moving",
+        "untranslated": true
+      },
+      {
+        "end_ms": 364199,
+        "start_ms": 360600,
+        "text": "up in the yard that",
+        "untranslated": true
+      },
+      {
+        "end_ms": 367680,
+        "start_ms": 364199,
+        "text": "hat why Foreman fitter a change of",
+        "untranslated": true
+      },
+      {
+        "end_ms": 372840,
+        "start_ms": 367680,
+        "text": "status",
+        "untranslated": true
+      },
+      {
+        "end_ms": 376840,
+        "start_ms": 372840,
+        "text": "War see you Tommy Miller age 25 was his",
+        "untranslated": true
+      },
+      {
+        "end_ms": 378680,
+        "start_ms": 376840,
+        "text": "ship's Carpenter I'll see his boys all",
+        "untranslated": true
+      },
+      {
+        "end_ms": 380479,
+        "start_ms": 378680,
+        "text": "right Tommy your",
+        "untranslated": true
+      },
+      {
+        "end_ms": 382720,
+        "start_ms": 380479,
+        "text": "peace you forget your head if it wasn't",
+        "untranslated": true
+      },
+      {
+        "end_ms": 385960,
+        "start_ms": 382720,
+        "text": "screwed on",
+        "untranslated": true
+      },
+      {
+        "end_ms": 389680,
+        "start_ms": 385960,
+        "text": "hi the yard was a hard place the six day",
+        "untranslated": true
+      },
+      {
+        "end_ms": 391639,
+        "start_ms": 389680,
+        "text": "week brought as little as a pound to",
+        "untranslated": true
+      },
+      {
+        "end_ms": 394960,
+        "start_ms": 391639,
+        "text": "take home late arrivals were locked",
+        "untranslated": true
+      },
+      {
+        "end_ms": 400740,
+        "start_ms": 394960,
+        "text": "out you're sorry",
+        "untranslated": true
+      },
+      {
+        "end_ms": 403800,
+        "start_ms": 400740,
+        "text": "[Music]",
+        "untranslated": true
+      },
+      {
+        "end_ms": 407560,
+        "start_ms": 403800,
+        "text": "L discipline was the Foreman's job",
+        "untranslated": true
+      }
+    ],
+    "file": "auto",
+    "groups": [],
+    "model": "gemini-3.8-flash",
+    "raw": "ERROR: Network(\"error sending request\")",
+    "real_calls": 1,
+    "requests": 1,
+    "source_lines": 20,
+    "thinking": "low",
+    "untranslated": 20,
+    "wall_ms": 40002
+  },
+  {
+    "events": [
+      {
+        "end_ms": 737940,
+        "start_ms": 733240,
+        "text": "So whenever I go somewhere to speak, the\nfirst thing I ask my host to do is to take",
+        "untranslated": true
+      },
+      {
+        "end_ms": 738200,
+        "start_ms": 737940,
+        "text": "me to",
+        "untranslated": true
+      },
+      {
+        "end_ms": 742710,
+        "start_ms": 738200,
+        "text": "the place where I'll be speaking so that\nif there are any weirdnesses, I'll be able",
+        "untranslated": true
+      },
+      {
+        "end_ms": 745120,
+        "start_ms": 742710,
+        "text": "to",
+        "untranslated": true
+      },
+      {
+        "end_ms": 746860,
+        "start_ms": 745120,
+        "text": "deal with it.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 749340,
+        "start_ms": 746860,
+        "text": "Sometimes it might\nrequire some intervention.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 753760,
+        "start_ms": 749340,
+        "text": "Sometimes it just might require me\nto understand what the challenges are.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 759200,
+        "start_ms": 753760,
+        "text": "So when I came here this morning,\nI did what I typically do.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 760920,
+        "start_ms": 760000,
+        "text": "I imagined that all the seats were filled",
+        "untranslated": true
+      },
+      {
+        "end_ms": 764340,
+        "start_ms": 760920,
+        "text": "with disinterested farm animals.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 766820,
+        "start_ms": 764340,
+        "text": "That way I knew\nthat no matter how bad it was,",
+        "untranslated": true
+      },
+      {
+        "end_ms": 768120,
+        "start_ms": 766820,
+        "text": "it wouldn't be as bad as that.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 775120,
+        "start_ms": 768120,
+        "text": "So finally,\nit should be reasonably populated.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 789360,
+        "start_ms": 786060,
+        "text": "It should be the case\nthat if there were 10 people in this hall,",
+        "untranslated": true
+      },
+      {
+        "end_ms": 791490,
+        "start_ms": 790000,
+        "text": "everyone would be\nwondering what's going on",
+        "untranslated": true
+      },
+      {
+        "end_ms": 794210,
+        "start_ms": 791490,
+        "text": "that's so much more interesting\nthat nobody's here.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 797690,
+        "start_ms": 794210,
+        "text": "So you want to get a right\nsize place that doesn't have",
+        "untranslated": true
+      },
+      {
+        "end_ms": 800930,
+        "start_ms": 797690,
+        "text": "to be packed,\nbut it has to be more than half full.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 804510,
+        "start_ms": 800930,
+        "text": "So those are some thoughts\nabout time and place.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 809470,
+        "start_ms": 804510,
+        "text": "Next thing I want to talk\nabout is the subject of boards",
+        "untranslated": true
+      }
+    ],
+    "file": "whisper",
+    "groups": [],
+    "model": "gemini-3.8-flash",
+    "raw": "ERROR: Http(503)",
+    "real_calls": 1,
+    "requests": 1,
+    "source_lines": 20,
+    "thinking": "low",
+    "untranslated": 20,
+    "wall_ms": 3852
+  }
+]

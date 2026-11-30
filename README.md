@@ -252,6 +252,20 @@ chevren model path                  # print the default model's file path
 
 Models are stored in chevren's data directory under `models/`.
 
+## Translation quality
+
+Measured EN→TR quality of the translation models (2026-11-30): 60 lines from 3 videos, outputs shuffled and labelled, scored blind by two Claude judges (Opus and Sonnet; both gave identical rankings). Evidence and method: [`docs/quality/2026-11-30-en-tr/`](docs/quality/2026-11-30-en-tr/README.md). `chevren usage` shows the score per model.
+
+| model | overall /10 | rank | format ok | s per 20 lines |
+|---|---|---|---|---|
+| gemini-3.5-flash-lite | 7.9 | 1 | 3/3 | ~1 |
+| gemma4:e4b (Ollama) | 6.4 | 2 | 3/3 | 27–54 |
+| qwen3.5:9b (Ollama) | 5.1 | 3 | 2/3 | 48–71 |
+| aya-expanse:8b (Ollama) | 4.7 | 4 | 2/3 | 26–60 |
+| glm4:9b (Ollama) | 3.4 | 5 | 1/3 | 36–79 |
+
+`gemini-3.6-flash` and `gemini-3.8-flash` could not be measured (HTTP 503 / timeouts that day). The default chain stays flash-lite first (best measured and fastest); `gemma4:e4b` is the recommended local (`openai_compat`/Ollama) engine. Limits: 60 lines, 3 videos, LLM judges rather than humans.
+
 ## Limitations
 
 Whisper timestamps are approximate: a subtitle may start slightly before or after the speech. Seeking forward restarts subtitle generation at the new position (the part you skipped is filled in afterwards). An interrupted run is continued from the cache, but a sentence that was still being held back at the last finished Whisper window may be missing until `--refresh-whisper`. Whisper can invent text in silence or music. The clipboard watcher needs Wayland, and `chevren setup` works on Linux only. See [CHANGELOG.md](CHANGELOG.md) for the full list.

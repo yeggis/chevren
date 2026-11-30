@@ -1,0 +1,83 @@
+{
+ "channel": {
+  "A": {
+   "model": "glm4",
+   "format_ok": false,
+   "empty": false
+  },
+  "B": {
+   "model": "aya",
+   "format_ok": true,
+   "empty": false
+  },
+  "C": {
+   "model": "qwen35",
+   "format_ok": false,
+   "empty": false
+  },
+  "D": {
+   "model": "lite",
+   "format_ok": true,
+   "empty": false
+  },
+  "E": {
+   "model": "gemma4",
+   "format_ok": true,
+   "empty": false
+  }
+ },
+ "auto": {
+  "A": {
+   "model": "gemma4",
+   "format_ok": true,
+   "empty": false
+  },
+  "B": {
+   "model": "glm4",
+   "format_ok": false,
+   "empty": false
+  },
+  "C": {
+   "model": "qwen35",
+   "format_ok": true,
+   "empty": false
+  },
+  "D": {
+   "model": "lite",
+   "format_ok": true,
+   "empty": false
+  },
+  "E": {
+   "model": "aya",
+   "format_ok": false,
+   "empty": false
+  }
+ },
+ "whisper": {
+  "A": {
+   "model": "gemma4",
+   "format_ok": true,
+   "empty": false
+  },
+  "B": {
+   "model": "glm4",
+   "format_ok": true,
+   "empty": false
+  },
+  "C": {
+   "model": "qwen35",
+   "format_ok": true,
+   "empty": false
+  },
+  "D": {
+   "model": "lite",
+   "format_ok": true,
+   "empty": false
+  },
+  "E": {
+   "model": "aya",
+   "format_ok": true,
+   "empty": false
+  }
+ }
+}

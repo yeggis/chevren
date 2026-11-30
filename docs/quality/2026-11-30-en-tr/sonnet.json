@@ -1,0 +1,96 @@
+{"judge":"sonnet","items":[
+{"file":"channel","scores":{
+"A":{"accuracy":5,"fluency":5,"subtitle":5,"errors":[
+{"severity":"major","quote":"harika bir hikaye duyurdum","issue":"'heard' became 'announced'; sentence then garbled ('harika çocuk kızın')"},
+{"severity":"major","quote":"Yule Oyunu'nda","issue":"Nativity play mistranslated"},
+{"severity":"major","quote":"Allah'ın resmini çiziyorum","issue":"inconsistent God rendering (Allah vs Tanrı)"},
+{"severity":"minor","quote":"Anıyorsunuz mu?","issue":"wrong word for 'remember'"},
+{"severity":"minor","quote":"Dikkatli olursak","issue":"'strict' mistranslated"}]},
+"B":{"accuracy":4,"fluency":5,"subtitle":4,"errors":[
+{"severity":"major","quote":"küçük bir kızın... Öğretmeni","issue":"drawing lesson, age six, back of class omitted; sentence left broken"},
+{"severity":"major","quote":"Öğretmen bu kızın çizimine yaklaştığında","issue":"'fascinated' omitted, meaning altered"},
+{"severity":"major","quote":"(missing)","issue":"most (Laughter) cues dropped; 'Mel Gibson' line fine but Nativity play line replaced by 'Nativite oyununda' loanword"},
+{"severity":"minor","quote":"Tanrı'nın resmini çizerim","issue":"wrong tense (present continuous needed)"},
+{"severity":"minor","quote":"Nativite oyununda","issue":"untranslated loanword"}]},
+"C":{"accuracy":6,"fluency":6,"subtitle":6,"errors":[
+{"severity":"major","quote":"Doğum perdesi oyununda","issue":"Nativity play mistranslated"},
+{"severity":"major","quote":"Birkaç dakika içinde bilecekler","issue":"'a minute' changed to a few minutes (punchline weakened)"},
+{"severity":"minor","quote":"Tanrı'nın ne göründüğünü","issue":"ungrammatical 'what God looks like'"},
+{"severity":"minor","quote":"hiç dikkat etmediğini söylüyordu ama bu derste dikkat ediyordu","issue":"awkward tense/structure"},
+{"severity":"minor","quote":"(missing)","issue":"two of four (Laughter) cues dropped"}]},
+"D":{"accuracy":7,"fluency":8,"subtitle":7,"errors":[
+{"severity":"major","quote":"Tanrı'nın ne olduğunu bilmez ki","issue":"'what God looks like' became 'what God is'"},
+{"severity":"minor","quote":"hiç ders dinlemediğini","issue":"'pay attention' narrowed to 'listen to lesson'"},
+{"severity":"minor","quote":"Noel oyunundaydı","issue":"Nativity play rendered as Christmas play; acceptable but loses nuance"},
+{"severity":"minor","quote":"Kesin konuşmak gerekirse","issue":"'if we're being strict' loosely rendered"},
+{"severity":"minor","quote":"oldukça büyük bir olaydı","issue":"'story' became 'event'"}]},
+"E":{"accuracy":6,"fluency":7,"subtitle":6,"errors":[
+{"severity":"major","quote":"Doğum sahnesinde oynuyordu","issue":"Nativity play mistranslated"},
+{"severity":"minor","quote":"hatırlıyor musun? ... görmüş olabilirsin","issue":"informal singular address inconsistent with audience"},
+{"severity":"minor","quote":"Eğer katı olursak","issue":"'strict' rendered literally and awkwardly"},
+{"severity":"minor","quote":"(missing)","issue":"second-last (Laughter) cue and 'the teacher was fascinated' merged/compressed"},
+{"severity":"minor","quote":"Gülme","issue":"unnatural cue wording (Gülüşme/Kahkaha)"}]}
+},"ranking":["D","E","C","A","B"]},
+{"file":"auto","scores":{
+"A":{"accuracy":5,"fluency":5,"subtitle":5,"errors":[
+{"severity":"major","quote":"Sakin ol, kafanı takmazsan, vidalanmamış gibi unutursun","issue":"head-not-screwed-on idiom garbled and invented 'sakin ol'"},
+{"severity":"major","quote":"ustanın isteğiyle alanda statü değiştirdi","issue":"invented 'at foreman's request'; foreman/fitter and promotion garbled"},
+{"severity":"minor","quote":"Geç gelenler dışarı kilitlenirdi, üzülürsün","issue":"'you're sorry' left as stray fragment"},
+{"severity":"minor","quote":"Altı günlük hafta eve bir pound bile getirmiyordu","issue":"'as little as a pound' reversed in tone"},
+{"severity":"minor","quote":"endişelenme","issue":"imperative misreads 'no need to be nervous' narration"}]},
+"B":{"accuracy":3,"fluency":2,"subtitle":2,"errors":[
+{"severity":"major","quote":"altı dudak yiyor evin eri","issue":"nonsensical 'six mouths to feed' and 'man of the house'"},
+{"severity":"major","quote":"bahçeye taşınıyordu hat neden? Şef fitter","issue":"untranslated/garbled, 'yard' as garden, English left"},
+{"severity":"major","quote":"onun kızları","issue":"boys became daughters"},
+{"severity":"major","quote":"kapalıdışı kalırdı","issue":"non-word"},
+{"severity":"minor","quote":"karpenteri","issue":"English loan instead of marangoz"}]},
+"C":{"accuracy":3,"fluency":3,"subtitle":3,"errors":[
+{"severity":"major","quote":"Savaş görüyorsun","issue":"'War see you' mistranslated as war"},
+{"severity":"major","quote":"Gemi ustasıyım, çocuklarımı göreceğim","issue":"speaker/person confusion, invented first person"},
+{"severity":"major","quote":"o şapkalı işçi neden ustabaşı mı? bir demirci mi?","issue":"hat/why/foreman/fitter hallucinated"},
+{"severity":"minor","quote":"Discipline ustabaşının işiydi","issue":"English word left"},
+{"severity":"minor","quote":"üzgün ol","issue":"bad rendering of 'you're sorry'"}]},
+"D":{"accuracy":6,"fluency":8,"subtitle":7,"errors":[
+{"severity":"major","quote":"kim geriliyormuş?","issue":"invented content"},
+{"severity":"major","quote":"Çocuklarım güvende olsun yeter","issue":"invented quote; source line unclear"},
+{"severity":"minor","quote":"usta başı montör olmuştu","issue":"foreman/fitter/status change loosely merged"},
+{"severity":"minor","quote":"marangozuuydu","issue":"typo"},
+{"severity":"minor","quote":"(missing)","issue":"[Music] cue dropped; 'sterlin' for pound is a reasonable choice"}]},
+"E":{"accuracy":4,"fluency":6,"subtitle":5,"errors":[
+{"severity":"major","quote":"hiçbir şeyden korkmuyor","issue":"mistranslates 'no need to be nervous'"},
+{"severity":"major","quote":"usta-çerçeveçi","issue":"foreman fitter garbled; invented 'asking why'"},
+{"severity":"major","quote":"Çocuklarını görmek için sabırsızlanıyordu","issue":"invented meaning"},
+{"severity":"minor","quote":"Avlunun zorlu koşullarında","issue":"rewritten narration, lines condensed and omitted (head screwed on)"},
+{"severity":"minor","quote":"[Müzik]","issue":"misplaced at end of passage"}]}
+},"ranking":["D","A","E","C","B"]},
+{"file":"whisper","scores":{
+"A":{"accuracy":7,"fluency":7,"subtitle":7,"errors":[
+{"severity":"major","quote":"kimsenin olmasından çok daha ilginç olur","issue":"garbled punchline (nobody is here)"},
+{"severity":"minor","quote":"herkesin ne olduğunu merak etmesi gerekir","issue":"'should' mistranslated; 'what's going on' unnatural"},
+{"severity":"minor","quote":"panoların konusu","issue":"'boards' likely board of directors, rendered as notice boards"},
+{"severity":"minor","quote":"Sonuç olarak, makul bir şekilde dolu olmalı","issue":"'So finally' as 'sonuç olarak' stiff"},
+{"severity":"minor","quote":"böylece olası tuhaflıkları halledebilirim","issue":"fine, but lost 'deal with it' wording"}]},
+"B":{"accuracy":4,"fluency":5,"subtitle":4,"errors":[
+{"severity":"major","quote":"konuklarıma öneririm ki","issue":"'ask host to take me' became 'recommend to my guests'"},
+{"severity":"major","quote":"Bütün koltukların dolu olduğunu hayal ettim","issue":"farm animals omitted"},
+{"severity":"major","quote":"kötü olmasa bile o kadar kötü olmayacağını","issue":"logic broken"},
+{"severity":"major","quote":"Bir sonraki konuşacağım konu ","issue":"truncated; subject (boards) missing; right-size-place line omitted"},
+{"severity":"minor","quote":"adil bir şekilde doldurulmalı","issue":"'reasonably populated' mistranslated"}]},
+"C":{"accuracy":7,"fluency":6,"subtitle":6,"errors":[
+{"severity":"major","quote":"ev sahibimden ilk istediğim şey, konuşacağım yere götürmemi","issue":"agent reversed: host takes me"},
+{"severity":"minor","quote":"makul bir şekilde nüfuslu","issue":"awkward literal 'populated'"},
+{"severity":"minor","quote":"herkesin neyin olduğunu merak etmesi, hiç kimse yoksa çok daha ilginçtir","issue":"garbled punchline"},
+{"severity":"minor","quote":"o kadar kötü olmayacağını bildim","issue":"tense/tone off"},
+{"severity":"minor","quote":"Doluluk oranı yüksek ama tamamen dolu olmayan","issue":"adds 'not full' nuance not in source"}]},
+"D":{"accuracy":9,"fluency":9,"subtitle":8,"errors":[
+{"severity":"minor","quote":"dışarıda ne kadar ilginç bir şey olduğunu merak ediyor olurdu","issue":"punchline interpreted with added 'outside'; faithful in spirit"},
+{"severity":"minor","quote":"Dolayısıyla bu sabah","issue":"'So' over-formal"},
+{"severity":"minor","quote":"Zaman ve mekan hakkındaki bazı düşüncelerim bunlardan ibaret","issue":"slightly long for subtitle"}]},
+"E":{"accuracy":4,"fluency":5,"subtitle":5,"errors":[
+{"severity":"major","quote":"Tüm koltukların doldurulduğunu hayal ettim","issue":"farm animals and 'no matter how bad' omitted, meaning lost"},
+{"severity":"major","quote":"Kimsenin burada olmaması çok daha ilginç","issue":"punchline reversed/garbled"},
+{"severity":"major","quote":"Herhangi bir tuhaflık olması durumunda ... ilk olarak istiyorum","issue":"host/ask structure lost; 'whenever I go' omitted"},
+{"severity":"minor","quote":"İstenilen doğru büyüklükteki bir yer","issue":"awkward; 'time and place' summary line dropped"},
+{"severity":"minor","quote":"yönetim kurulları hakkında","issue":"boards interpreted as board of directors (plausible but unsupported)"}]}
+},"ranking":["D","A","C","E","B"]}
+]}

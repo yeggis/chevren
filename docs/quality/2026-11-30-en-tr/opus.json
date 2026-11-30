@@ -1,0 +1,89 @@
+{"judge":"opus","items":[
+{"file":"channel","scores":{
+"A":{"accuracy":5,"fluency":3,"subtitle":4,"errors":[
+{"severity":"major","quote":"Anlatmak benim için harika çocuk kızın bir resim dersindeydi","issue":"garbled, ungrammatical; meaning of lines 2-3 lost"},
+{"severity":"major","quote":"harika bir hikaye duyurdum","issue":"'duyurdum' = announced, should be 'duydum'"},
+{"severity":"major","quote":"O Yule Oyunu'nda oynuyordu","issue":"Nativity play mistranslated as 'Yule'"},
+{"severity":"major","quote":"Anıyorsunuz mu?","issue":"ungrammatical question form (should be 'Hatırlıyor musunuz?')"},
+{"severity":"minor","quote":"\"Allah'ın resmini çiziyorum\" ... Tanrı'nın","issue":"inconsistent Allah/Tanrı; also 'dört yaşında idi', 'görmüştürsünüz', 'Dikkatli olursak' (strict≠careful)"}]},
+"B":{"accuracy":4,"fluency":5,"subtitle":4,"errors":[
+{"severity":"major","quote":"küçük bir kızın... Öğretmeni","issue":"truncated: drawing lesson, age six, sitting at back all omitted"},
+{"severity":"major","quote":"ama bu çizim dersinde...","issue":"sentence cut off ('she did' missing); 'teacher was fascinated' omitted"},
+{"severity":"major","quote":"(Kahkaha) Hayır","issue":"only 1 of 5 (Laughter) cues kept"},
+{"severity":"minor","quote":"Tanrı'nın resmini çizerim","issue":"aorist wrong; should be progressive 'çiziyorum'"},
+{"severity":"minor","quote":"Nativite oyununda","issue":"calque/non-Turkish term"}]},
+"C":{"accuracy":7,"fluency":6,"subtitle":6,"errors":[
+{"severity":"major","quote":"Tanrı'nın ne göründüğünü bilmiyor","issue":"ungrammatical/wrong: 'nasıl göründüğünü'"},
+{"severity":"minor","quote":"bu kızı neredeyse hiç dikkat etmediğini","issue":"case error: 'bu kızın'"},
+{"severity":"minor","quote":"Hikayeyi hatırlıyor musunuz? Hayır","issue":"2 of 5 (Laughter) cues dropped"},
+{"severity":"minor","quote":"Doğum perdesi oyununda","issue":"unnatural rendering of Nativity play"},
+{"severity":"minor","quote":"\"Kimse Tanrı'nın...\" karşılık verdi","issue":"'But' dropped; register mixes colon-dialogue with verbs"}]},
+"D":{"accuracy":8,"fluency":9,"subtitle":8,"errors":[
+{"severity":"minor","quote":"Tanrı'nın ne olduğunu bilmez ki","issue":"'what God looks like' shifted to 'what God is'"},
+{"severity":"minor","quote":"oldukça büyük bir olaydı","issue":"'story' rendered as 'event'; repetition dropped"},
+{"severity":"minor","quote":"Noel oyunundaydı","issue":"acceptable but loses Nativity (birth of Jesus) specificity"}]},
+"E":{"accuracy":8,"fluency":7,"subtitle":7,"errors":[
+{"severity":"minor","quote":"hikayeyi hatırlıyor musun? ... görmüş olabilirsin","issue":"singular 'you' addressing an audience; register inconsistent"},
+{"severity":"minor","quote":"Eğer katı olursak","issue":"calque of 'being strict'; unnatural"},
+{"severity":"minor","quote":"çizim dersinde olan altı yaşındaki, arkada oturan bir kızla","issue":"heavily compressed, awkward stacking"},
+{"severity":"minor","quote":"(Gülme)","issue":"non-standard cue label (Gülüşmeler/Kahkahalar)"}]}},
+"ranking":["D","E","C","A","B"]},
+{"file":"auto","scores":{
+"A":{"accuracy":6,"fluency":5,"subtitle":6,"errors":[
+{"severity":"major","quote":"ustanın isteğiyle alanda statü değiştirdi","issue":"'foreman fitter, a change of status' misread; he became foreman fitter"},
+{"severity":"major","quote":"Sakin ol, kafanı takmazsan, vidalanmamış gibi unutursun","issue":"idiom 'forget your head if it wasn't screwed on' garbled"},
+{"severity":"minor","quote":"çırak olarak başladığı için endişelenme","issue":"causal link invented; 'who's nervous' dropped"},
+{"severity":"minor","quote":"bir pound bile getirmiyordu","issue":"'as little as a pound' ≠ 'not even a pound'"},
+{"severity":"minor","quote":"Bu alan zor bir yerdi","issue":"'yard' (shipyard) rendered as 'alan'"}]},
+"B":{"accuracy":2,"fluency":2,"subtitle":2,"errors":[
+{"severity":"major","quote":"tek başına altı dudak yiyor","issue":"nonsense; 'six mouths to feed' destroyed"},
+{"severity":"major","quote":"hat neden? Şef fitter, statü değişikliği War","issue":"English leftovers 'hat', 'fitter', 'War'"},
+{"severity":"major","quote":"nervöz ... karpenteri ... kapalıdışı","issue":"non-words / anglicisms"},
+{"severity":"major","quote":"onun kızlarını tümüyle göreceğim","issue":"boys→girls, meaning wrong"},
+{"severity":"major","quote":"Alie'ye nervöz olmasına gerek yok çünkü","issue":"run-on, no sentence structure; widowed mother omitted"}]},
+"C":{"accuracy":3,"fluency":3,"subtitle":3,"errors":[
+{"severity":"major","quote":"o şapkalı işçi neden ustabaşı mı? bir demirci mi?","issue":"invented content from ASR noise"},
+{"severity":"major","quote":"Gemi ustasıyım, çocuklarımı göreceğim","issue":"wrong person; Tommy was the ship's carpenter"},
+{"severity":"major","quote":"Savaş görüyorsun","issue":"literal rendering of ASR noise 'War see you'"},
+{"severity":"major","quote":"Discipline ustabaşının işiydi","issue":"English leftover"},
+{"severity":"minor","quote":"Merhaba, bahçe zor bir yerdi ... üzgün ol","issue":"noise 'hi' translated; yard→bahçe; 'you're sorry' wrong"}]},
+"D":{"accuracy":8,"fluency":8,"subtitle":8,"errors":[
+{"severity":"major","quote":"Alfie evin erkekleri arasındaydı","issue":"'was man of the house' → 'among the men of the house'"},
+{"severity":"minor","quote":"gemi marangozuuydu","issue":"typo"},
+{"severity":"minor","quote":"\"Çocuklarım güvende olsun yeter\" diyordu","issue":"'I'll see his boys all right' is someone else's promise; reinterpreted as Tommy's"},
+{"severity":"minor","quote":"hiç gerek yok gerilmeye","issue":"inverted word order, colloquial"}]},
+"E":{"accuracy":4,"fluency":7,"subtitle":5,"errors":[
+{"severity":"major","quote":"Arty Frost, 33 yaşında, evin başında","issue":"'man of the house' moved from Alfie to Arty"},
+{"severity":"major","quote":"Geç kalanlar kilit altında tutulurdu","issue":"locked out → locked in"},
+{"severity":"major","quote":"Çocuklarını görmek için sabırsızlanıyordu","issue":"fabricated"},
+{"severity":"major","quote":"Neden bu değişikliği yaptığını soran bir usta-çerçeveçi","issue":"invented; 'foreman fitter' mistranslated"},
+{"severity":"minor","quote":"hiçbir şeyden korkmuyor ... [Müzik]","issue":"'no need to be nervous' altered; [Müzik] misplaced at end; 'forget your head' omitted"}]}},
+"ranking":["D","A","E","C","B"]},
+{"file":"whisper","scores":{
+"A":{"accuracy":7,"fluency":7,"subtitle":7,"errors":[
+{"severity":"major","quote":"herkesin ne olduğunu merak etmesi gerekir; kimsenin olmasından çok daha ilginç olur","issue":"meaning of the 10-people sentence garbled"},
+{"severity":"minor","quote":"Sonuç olarak, makul bir şekilde dolu olmalı","issue":"subject (the hall) missing, abrupt"},
+{"severity":"minor","quote":"ev sahibimden ilk istediğim şey, ... götürmesi","issue":"slight grammar mismatch ('götürmesidir')"}]},
+"B":{"accuracy":2,"fluency":3,"subtitle":3,"errors":[
+{"severity":"major","quote":"Bütün koltukların dolu olduğunu hayal ettim","issue":"'disinterested farm animals' (the joke) omitted"},
+{"severity":"major","quote":"konuklarıma öneririm ki","issue":"host→guests, ask→suggest"},
+{"severity":"major","quote":"Bir sonraki konuşacağım konu ","issue":"truncated; 'boards' missing; 'right size place' sentence and 'understand the challenges' omitted"},
+{"severity":"major","quote":"Bu şekilde kötü olmasa bile","issue":"'no matter how bad it was' reversed"},
+{"severity":"minor","quote":"çirkinlikler ... adil bir şekilde doldurulmalı","issue":"weirdness→ugliness; reasonably→fairly; double spaces"}]},
+"C":{"accuracy":6,"fluency":5,"subtitle":6,"errors":[
+{"severity":"major","quote":"herkesin neyin olduğunu merak etmesi, hiç kimse yoksa çok daha ilginçtir","issue":"garbled, meaning lost"},
+{"severity":"major","quote":"konuşacağım yere götürmemi","issue":"wrong person: should be 'götürmesi'"},
+{"severity":"minor","quote":"makul bir şekilde nüfuslu","issue":"calque of 'populated'"},
+{"severity":"minor","quote":"kurullar konusudur","issue":"'boards' likely blackboards in a talk on speaking; tautological 'konu ... konusudur'"}]},
+"D":{"accuracy":8,"fluency":9,"subtitle":8,"errors":[
+{"severity":"minor","quote":"Bahsetmek istediğim bir sonraki konu ise kurullar","issue":"'boards' likely (black)boards, not committees"},
+{"severity":"minor","quote":"Bu yüzden ... Dolayısıyla","issue":"discourse 'So' calqued as causal connector"},
+{"severity":"minor","quote":"dışarıda ne kadar ilginç bir şey olduğunu","issue":"'dışarıda' added (reasonable inference)"}]},
+"E":{"accuracy":3,"fluency":5,"subtitle":5,"errors":[
+{"severity":"major","quote":"Tüm koltukların doldurulduğunu hayal ettim. Bu yüzden nihayetinde","issue":"farm animals and 'not as bad as that' omitted; false causal link"},
+{"severity":"major","quote":"kalabalık olmamak zorunda ama yarı dolu olmalı","issue":"'doesn't have to be packed' → 'must not be crowded'; 'more than half' → 'half'"},
+{"severity":"major","quote":"Kimsenin burada olmaması çok daha ilginç","issue":"meaning reversed"},
+{"severity":"minor","quote":"beni götürmelerini ilk olarak istiyorum","issue":"host and 'whenever I go to speak' dropped"},
+{"severity":"minor","quote":"yönetim kurulları hakkında","issue":"boards→boards of directors; time/place summary sentence omitted"}]}},
+"ranking":["D","A","C","E","B"]}
+]}

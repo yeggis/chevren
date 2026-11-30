@@ -1,0 +1,98 @@
+[
+ {
+  "file": "channel",
+  "source_lines": [
+   "(Laughter)",
+   "I heard a great story recently -- I love telling it --",
+   "of a little girl who was in a drawing lesson.",
+   "She was six, and she was at the back, drawing,",
+   "and the teacher said this girl hardly ever paid attention,",
+   "and in this drawing lesson, she did.",
+   "The teacher was fascinated.",
+   "She went over to her, and she said, \"What are you drawing?\"",
+   "And the girl said, \"I'm drawing a picture of God.\"",
+   "And the teacher said, \"But nobody knows what God looks like.\"",
+   "And the girl said, \"They will in a minute.\"",
+   "(Laughter)",
+   "When my son was four in England --",
+   "actually, he was four everywhere, to be honest.",
+   "(Laughter)",
+   "If we're being strict about it, wherever he went, he was four that year.",
+   "He was in the Nativity play. Do you remember the story?",
+   "(Laughter)",
+   "No, it was big, it was a big story.",
+   "Mel Gibson did the sequel, you may have seen it."
+  ],
+  "candidates": {
+   "A": "(Gülüşme) Yakın zamanda harika bir hikaye duyurdum --\nAnlatmak benim için harika çocuk kızın bir resim dersindeydi. Altı yaşında ve sınıfın arkasında oturuyordu, resim çiziyordu, ve öğretmen bu kızın nadiren dikkat verdiğini söyledi, ama bu resim dersinde dikkat verdi. Öğretmen büyülenmişti. Kızın yanına gitti, \"Ne çiziyorsun?\" dedi, Kız da, \"Allah'ın resmini çiziyorum\" dedi. Öğretmen, \"Ama kimse Tanrı'nın nasıl göründüğünü bilmiyor\" dedi, Kız da, \"Bir dakika içinde bilirler\" dedi. (Gülüşme) Oğlum dört yaşında İngiltere'deyken -- gerçekten de her yerde dört yaşındaydı, dürüst olmak gerekirse. (Gülüşme) Dikkatli olursak, nereye giderse gitsin, o yıl dört yaşında idi. O Yule Oyunu'nda oynuyordu. Anıyorsunuz mu? (Gülüşme) Hayır, büyük bir hikayeydi, büyük bir hikaye. Mel Gibson devamını yaptı, belki görmüştürsünüz.",
+   "B": "Son zamanlarda harika bir hikaye duydum - ben onu anlatmayı çok severim - küçük bir kızın... Öğretmeni, bu kızın dikkatini nadiren topladığını söyledi, ama bu çizim dersinde... Öğretmen bu kızın çizimine yaklaştığında, 'Ne çiziyorsun?' diye sordu. Kız, 'Tanrı'nın resmini çizerim' dedi. 'Ama kimse Tanrı'nın nasıl göründüğünü bilmiyor' dedi öğretmen. Kız, 'Bir dakika içinde bilecekler' dedi. İngiltere'de oğlum dört yaşındayken - aslında her yerde, dürüst olmak gerekirse... O yıl her gittiği yerde dört yaşındaydı. Nativite oyununda rol alıyordu. Hikayeyi hatırlıyor musunuz? (Kahkaha) Hayır, çok büyük, büyük bir hikayeydi. Mel Gibson devam filmini yaptı, belki izlediniz.",
+   "C": "(Kahkaha) Son zamanlarda çok güzel bir hikaye duydum ve anlatmayı severim; küçük bir kızın resim dersi aldığından bahsediyorum. Altı yaşındaydı, arkada çiziyordu ve öğretmen bu kızı neredeyse hiç dikkat etmediğini söylüyordu ama bu derste dikkat ediyordu. Öğretmen çok etkilenmişti, ona yaklaştı: \"Ne çiziyorsun?\" diye sordu. Kız da: \"Tanrı'yı çiziyorum,\" dedi. Öğretmen: \"Kimse Tanrı'nın ne göründüğünü bilmiyor,\" karşılık verdi. Kız ise: \"Birkaç dakika içinde bilecekler,\" yanıt verdi. (Kahkaha) Oğlum İngiltere'de dört yaşındaydı; aslında dürüst olacağım, her yerde dört yaşındaydı. Kesinlikle bakarsak o yıl gittiği her yerde dört yaşındaydı. Doğum perdesi oyununda oynuyordu. Hikayeyi hatırlıyor musunuz? Hayır, büyük bir hikayeydi. Mel Gibson devam filmini çekti, belki gördünüz.",
+   "D": "(Gülüşmeler) Geçenlerde harika bir hikaye duydum -- anlatmayı çok severim -- resim dersindeki küçük bir kızla ilgili. Altı yaşındaydı ve arkada oturup resim yapıyordu. Öğretmeni bu kızın neredeyse hiç ders dinlemediğini söylüyordu, ancak bu resim dersinde dinliyordu. Öğretmen adeta büyülenmişti. Yanına gidip \"Ne çiziyorsun?\" diye sordu. Kız da \"Tanrı'nın resmini çiziyorum\" dedi. Öğretmen ise \"Ama hiç kimse Tanrı'nın ne olduğunu bilmez ki\" dedi. Kız da cevaben \"Birazdan bilirler\" dedi. (Gülüşmeler) Oğlum İngiltere'deyken dört yaşındaydı -- aslında doğrusunu söylemek gerekirse her yerde dört yaşındaydı. (Gülüşmeler) Kesin konuşmak gerekirse, nereye gittiyse o yıl dört yaşındaydı. Noel oyunundaydı, hikayeyi hatırlıyor musunuz? (Gülüşmeler) Hayır, oldukça büyük bir olaydı. Mel Gibson devam filmini çekti, belki görmüşsünüzdür.",
+   "E": "(Gülme) Yakın zamanda harika bir hikaye duydum, anlatmayı çok seviyorum. Bu hikaye, çizim dersinde olan altı yaşındaki, arkada oturan bir kızla ilgiliydi. Öğretmen, kızın nadiren dikkat ettiğini söylemişti, ancak bu ders sırasında dikkatini verdi ve öğretmen çok etkilendi. Öğretmen yanına gidip, \"Ne çiziyorsun?\" diye sordu. Kız ise, \"Tanrı'nın resmini çiziyorum,\" dedi. Öğretmen, \"Ama kimse Tanrı'nın nasıl göründüğünü bilmiyor,\" dedi. Kız ise, \"Bir dakika içinde bilecekler,\" diye yanıtladı. (Gülme) Oğlum İngiltere'de dört yaşındayken, aslında dürüst olmak gerekirse, her yerde dört yaşındaydı. (Gülme) Eğer katı olursak, gittiği her yerde o yıl dört yaşındaydı. Doğum sahnesinde oynuyordu, hikayeyi hatırlıyor musun? (Gülme) Hayır, büyük bir hikayeydi. Mel Gibson devam filmini yaptı, görmüş olabilirsin."
+  }
+ },
+ {
+  "file": "auto",
+  "source_lines": [
+   "Legend Alfie Cunningham just 16 but",
+   "starting as an apprentice there's no",
+   "need to be nervous Alie who's",
+   "nervous his widowed mother had six",
+   "mouths to feed Alfie was man of the",
+   "house Arty Frost 33 years old was moving",
+   "up in the yard that",
+   "hat why Foreman fitter a change of",
+   "status",
+   "War see you Tommy Miller age 25 was his",
+   "ship's Carpenter I'll see his boys all",
+   "right Tommy your",
+   "peace you forget your head if it wasn't",
+   "screwed on",
+   "hi the yard was a hard place the six day",
+   "week brought as little as a pound to",
+   "take home late arrivals were locked",
+   "out you're sorry",
+   "[Music]",
+   "L discipline was the Foreman's job"
+  ],
+  "candidates": {
+   "A": "Efsane Alfie Cunningham sadece 16 yaşında ama çırak olarak başladığı için endişelenme. Dul annesi altı ağzı doyurmak zorundaydı. Alfie evin erkeğiydi. 33 yaşındaki Arty Frost, ustanın isteğiyle alanda statü değiştirdi. Tommy Miller, 25 yaşında gemi marangozu. Çocuklarını göreceğim. Tamam Tommy, senin... Sakin ol, kafanı takmazsan, vidalanmamış gibi unutursun. Bu alan zor bir yerdi. Altı günlük hafta eve bir pound bile getirmiyordu. Geç gelenler dışarı kilitlenirdi, üzülürsün. Disiplin ustanın işiydi.",
+   "B": "Efsanevi Alfie Cunningham yalnızca 16 yaşında ve stajyer olarak başlıyor, Alie'ye nervöz olmasına gerek yok çünkü tek başına altı dudak yiyor evin eri Alfie, 33 yaşındaki Arty Frost, bahçeye taşınıyordu hat neden? Şef fitter, statü değişikliği War, seni görürüm Tommy Miller 25 yaşında onun gemisinin karpenteri, onun kızlarını tümüyle göreceğim Tamam Tommy, senin barışın, kafanızı kaybetmeyin hiç takılmadı hafta altı gün boyunca bir pound bile getirmez, gecikmeler kapalıdışı kalırdı, üzülürsün [Müzik] disiplin Şef'in işi",
+   "C": "Efsanevi Alfie Cunningham henüz 16 yaşında ama bir çırak olarak başlayınca endişelenmeye gerek yok, Alie'nin gergin olması, dul annesinin beslemesi gereken altı ağzı vardı. Alfie bir ev adamıydı, Arty Frost ise 33 yaşında ve bahçeye taşınan o şapkalı işçi neden ustabaşı mı? bir demirci mi? Durum değişti. Savaş görüyorsun Tommy Miller, 25 yaşında. Gemi ustasıyım, çocuklarımı göreceğim tamam mı Tommy? Başını unutmak için sormuyorum eğer vida takılı değilse. Merhaba, bahçe zor bir yerdi; haftanın altı günü bile evine bir pound kadar alabiliyordu, geç gelenler dışarıda bırakılırdı, üzgün ol. [Müzik] Discipline ustabaşının işiydi.",
+   "D": "Efsanevi Alfie Cunningham henüz 16 yaşında ama çırak olarak işe başlıyor, hiç gerek yok gerilmeye, kim geriliyormuş? Dul annesinin doyurması gereken altı çocuğu vardı, Alfie evin erkekleri arasındaydı. 33 yaşındaki Arty Frost tersanede yükseliyordu, usta başı montör olmuştu, statü değişimi işte. 25 yaşındaki Tommy Miller ise gemi marangozuuydu, \"Çocuklarım güvende olsun yeter\" diyordu. Kafanı da unuturdun yerinde olmasa. Tersane zor bir yerdi, altı günlük çalışma haftasında eve ancak bir sterlin giriyordu, geç kalanlar dışarıda kilitli kalıyordu. Disiplini sağlamak usta başının işiydi.",
+   "E": "16 yaşında bir efsane olan Alfie Cunningham, çırak olarak işe başlıyor ve hiçbir şeyden korkmuyor. Annesi, altı ağız doyurmak zorunda kalan dul bir kadın.  Arty Frost, 33 yaşında, evin başında ve avluya taşınıyor. Neden bu değişikliği yaptığını soran bir usta-çerçeveçi.  Tommy Miller, 25 yaşında, gemi marangozuydu. Çocuklarını görmek için sabırsızlanıyordu.  Avlunun zorlu koşullarında, haftada altı gün çalışıyorlardı ve sadece bir sterlin kazanıyorlardı.  Geç kalanlar kilit altında tutulurdu. Disiplin, ustanın işiydi. [Müzik] "
+  }
+ },
+ {
+  "file": "whisper",
+  "source_lines": [
+   "So whenever I go somewhere to speak, the first thing I ask my host to do is to take",
+   "me to",
+   "the place where I'll be speaking so that if there are any weirdnesses, I'll be able",
+   "to",
+   "deal with it.",
+   "Sometimes it might require some intervention.",
+   "Sometimes it just might require me to understand what the challenges are.",
+   "So when I came here this morning, I did what I typically do.",
+   "I imagined that all the seats were filled",
+   "with disinterested farm animals.",
+   "That way I knew that no matter how bad it was,",
+   "it wouldn't be as bad as that.",
+   "So finally, it should be reasonably populated.",
+   "It should be the case that if there were 10 people in this hall,",
+   "everyone would be wondering what's going on",
+   "that's so much more interesting that nobody's here.",
+   "So you want to get a right size place that doesn't have",
+   "to be packed, but it has to be more than half full.",
+   "So those are some thoughts about time and place.",
+   "Next thing I want to talk about is the subject of boards"
+  ],
+  "candidates": {
+   "A": "Konuşmaya gittiğim her yerde, ev sahibimden ilk istediğim şey, konuşacağım yere beni götürmesi; böylece olası tuhaflıkları halledebilirim. Bazen müdahale gerektirebilir. Bazen de zorlukların ne olduğunu anlamamı gerektirir. Bu sabah buraya geldiğimde, her zaman yaptığım şeyi yaptım. Tüm koltukların ilgisiz çiftlik hayvanlarıyla dolu olduğunu hayal ettim. Böylece, ne kadar kötü olursa olsun, bunun o kadar kötü olmayacağını biliyordum. Sonuç olarak, makul bir şekilde dolu olmalı. Bu salonda 10 kişi olsaydı, herkesin ne olduğunu merak etmesi gerekir; kimsenin olmasından çok daha ilginç olur. Yani, kalabalık olmak zorunda olmayan ama yarısından fazlası dolu olması gereken doğru büyüklükte bir yer istiyorsunuz. İşte zaman ve yer hakkında bazı düşüncelerim. Bundan sonra konuşmak istediğim şey panoların konusu.",
+   "B": "Her zaman bir yere konuşmak için gittiğimde,  konuşacağım yeri görmek için  konuklarıma öneririm ki  çirkinlikler olursa  bunu halledebileceğim. Bazen müdahale gerekebilir. Bu sabah buraya geldiğimde,  tipik olarak yaptığım şeyi yaptım. Bütün koltukların dolu olduğunu hayal ettim. Bu şekilde kötü olmasa bile  o kadar kötü olmayacağını biliyordum. Sonunda,  adil bir şekilde doldurulmalı. Bu salonda 10 kişi varsa  herkes neler olup bittiğini sorgulayacak. Bu çok daha ilginç  kimse burada olmadığı için. Bu, zaman ve yer hakkında bazı düşünceler. Bir sonraki konuşacağım konu ",
+   "C": "Herhangi bir yere konuşmak için gittiğimde, ev sahibimden ilk istediğim şey, konuşacağım yere götürmemi; böylece garip durumlar olursa onlarla baş edebilirim. Bazen müdahale gerektirebilir. Bazen de sadece zorlukları anlamam gerekebilir. Bu sabah buraya geldiğimde yaptığım tipik şeyi yaptım; tüm koltukların ilgisiz çiftlik hayvanlarıyla dolu olduğunu hayal ettim ki, ne kadar kötü olursa olsun, o kadar kötü olmayacağını bildim. Sonuç olarak, makul bir şekilde nüfuslu olması gerekir. Bu salonda 10 kişi varsa herkesin neyin olduğunu merak etmesi, hiç kimse yoksa çok daha ilginçtir. Doluluk oranı yüksek ama tamamen dolu olmayan, uygun boyutta bir yer bulmak istersiniz; yani yarısından fazlası dolu olmalı. Bu, zaman ve yer hakkında bazı düşünceler. Sonraki konuşacağım konu, kurullar konusudur.",
+   "D": "Bu yüzden konuşma yapmak için bir yere gittiğimde ev sahibimden ilk ricam, konuşacağım yeri önceden bana göstermesidir; böylece olası tuhaflıklarla başa çıkabilirim. Bazen bu durum müdahale gerektirebilir. Bazen de sadece zorlukların ne olduğunu anlamamı gerektirebilir. Dolayısıyla bu sabah buraya geldiğimde her zamanki yaptığımı yaptım. Bütün koltukların ilgisiz çiftlik hayvanlarıyla dolu olduğunu hayal ettim. Bu sayede durum ne kadar kötü olursa olsun bundan daha kötü olamayacağını biliyordum. Nihayetinde burası makul düzeyde dolu olmalı. Bu salonda 10 kişi olsaydı, herkes burada kimsecikler olmadığına göre dışarıda ne kadar ilginç bir şey olduğunu merak ediyor olurdu. Yani tıkış tıkış olması gerekmeyen ama yarıdan fazlası dolu olan doğru boyutta bir yer bulmak istersiniz. Zaman ve mekan hakkındaki bazı düşüncelerim bunlardan ibaret. Bahsetmek istediğim bir sonraki konu ise kurullar.",
+   "E": "Herhangi bir tuhaflık olması durumunda başa çıkabilmem için konuşacağım yere beni götürmelerini ilk olarak istiyorum. Bazen buna bazı müdahaleler gerekebilir. Bazen sadece zorlukların ne olduğunu anlamam gerekiyor. Bu sabah buraya geldiğimde, tipik yaptığım şeyi yaptım. Tüm koltukların doldurulduğunu hayal ettim. Bu yüzden nihayetinde, makul derecede kalabalık olmalı. Burada 10 kişi varsa, herkes ne olduğunu merak edecektir. Kimsenin burada olmaması çok daha ilginç. İstenilen doğru büyüklükteki bir yer, kalabalık olmamak zorunda ama yarı dolu olmalı. Sonra konuşmak istediğim konu, yönetim kurulları hakkında."
+  }
+ }
+]

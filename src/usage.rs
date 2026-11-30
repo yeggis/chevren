@@ -13,6 +13,7 @@
 //!   "resets_at_unix": 1796112000,     // next Pacific midnight (UTC seconds)
 //!   "resets_in_secs": 12000,
 //!   "local_counter_only": true,       // counts only chevren's own requests
+//!   "quality_pair": "en-tr",           // optional: pair the quality fields refer to
 //!   "models": [{
 //!     "engine": "gemini",             // "gemini" | "openai_compat"
 //!     "model": "gemini-3.5-flash-lite",
@@ -21,7 +22,11 @@
 //!     "rpd": 500,                     // daily limit, null = unlimited/unknown
 //!     "rpm": 15,                      // per-minute limit, null = unlimited
 //!     "remaining": 488,               // null when rpd is null; 0 when exhausted
-//!     "exhausted": false              // a 429 declared the day spent
+//!     "exhausted": false,             // a 429 declared the day spent
+//!     "quality": {                    // optional: only when measured for the pair
+//!       "overall": 7.94, "rank": 1, "ranked": 5,   // null when unmeasurable
+//!       "measured": "2026-11-30", "tooltip": "Türkçe çeviri: ..."
+//!     }
 //!   }]
 //! }
 //! ```
@@ -39,7 +44,7 @@ use crate::translate::limit::{
 
 pub const SCHEMA_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelUsage {
     pub engine: String,
     pub model: String,
@@ -49,9 +54,24 @@ pub struct ModelUsage {
     pub rpm: Option<u32>,
     pub remaining: Option<u32>,
     pub exhausted: bool,
+    /// Measured translation quality for the configured language pair
+    /// (see `model_quality`); absent when nothing was measured for the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<Quality>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Measured quality of one model (`overall` and `rank` are null when the
+/// measurement failed).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Quality {
+    pub overall: Option<f64>,
+    pub rank: Option<u32>,
+    pub ranked: usize,
+    pub measured: String,
+    pub tooltip: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageReport {
     pub schema: u32,
     pub day: String,
@@ -60,6 +80,9 @@ pub struct UsageReport {
     pub resets_in_secs: i64,
     pub local_counter_only: bool,
     pub models: Vec<ModelUsage>,
+    /// `"en-tr"`-style pair the `quality` fields refer to; empty when unset.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub quality_pair: String,
 }
 
 /// One row per engine/model/key, in config order.
@@ -100,6 +123,7 @@ pub fn build_report(engines: &[EngineConfig], ledger: &Ledger, now_unix: i64) ->
                         limit.rpd.map(|r| r.saturating_sub(count))
                     },
                     exhausted,
+                    quality: None,
                 });
             }
         }
@@ -112,7 +136,28 @@ pub fn build_report(engines: &[EngineConfig], ledger: &Ledger, now_unix: i64) ->
         resets_in_secs: reset - now_unix,
         local_counter_only: true,
         models,
+        quality_pair: String::new(),
     }
+}
+
+/// Fill the `quality` fields from the embedded measurements for this pair.
+pub fn attach_quality(report: &mut UsageReport, source_lang: &str, target_lang: &str) {
+    use crate::model_quality as mq;
+    let ranked = mq::ranked_count(source_lang, target_lang);
+    for m in &mut report.models {
+        m.quality = mq::lookup(&m.engine, &m.model, source_lang, target_lang).map(|e| Quality {
+            overall: e.overall,
+            rank: e.rank,
+            ranked,
+            measured: mq::table().measured.clone(),
+            tooltip: mq::tooltip_tr(e),
+        });
+    }
+    report.quality_pair = format!(
+        "{}-{}",
+        source_lang.to_lowercase(),
+        target_lang.to_lowercase()
+    );
 }
 
 pub fn to_json(report: &UsageReport) -> String {
@@ -132,16 +177,22 @@ where
     if report.models.is_empty() {
         return format!("{}\n", messages::USAGE_NO_SLOTS);
     }
-    let mut rows: Vec<[String; 6]> = vec![[
+    let with_quality = report.models.iter().any(|m| m.quality.is_some());
+    let mut head: Vec<String> = vec![
         messages::USAGE_COL_MODEL.into(),
         messages::USAGE_COL_KEY.into(),
         messages::USAGE_COL_USED.into(),
         messages::USAGE_COL_REMAINING.into(),
         messages::USAGE_COL_RPD.into(),
         messages::USAGE_COL_RPM.into(),
-    ]];
+    ];
+    if with_quality {
+        let (s, t) = report.quality_pair.split_once('-').unwrap_or(("", ""));
+        head.push(messages::usage_col_quality(s, t));
+    }
+    let mut rows: Vec<Vec<String>> = vec![head];
     for m in &report.models {
-        rows.push([
+        let mut row = vec![
             m.model.clone(),
             if m.key.is_empty() {
                 "-".into()
@@ -157,9 +208,22 @@ where
             },
             count_cell(m.rpd),
             count_cell(m.rpm),
-        ]);
+        ];
+        if with_quality {
+            row.push(match &m.quality {
+                Some(Quality {
+                    overall: Some(o),
+                    rank: Some(r),
+                    ranked,
+                    ..
+                }) => messages::usage_quality_cell(*o, *r, *ranked),
+                Some(_) => messages::USAGE_QUALITY_UNMEASURED.into(),
+                None => "-".into(),
+            });
+        }
+        rows.push(row);
     }
-    let mut widths = [0usize; 6];
+    let mut widths = vec![0usize; rows[0].len()];
     for r in &rows {
         for (w, c) in widths.iter_mut().zip(r) {
             *w = (*w).max(c.chars().count());
@@ -169,7 +233,7 @@ where
     for r in &rows {
         let line: Vec<String> = r
             .iter()
-            .zip(widths)
+            .zip(&widths)
             .map(|(c, w)| format!("{c:<w$}"))
             .collect();
         out.push_str(line.join("  ").trim_end());
@@ -250,6 +314,28 @@ mod tests {
         let back: UsageReport = serde_json::from_str(&json).unwrap();
         assert_eq!(back, r);
         assert!(json.contains("\"schema\": 1") && json.contains("\"exhausted\": true"));
+    }
+
+    #[test]
+    fn quality_column_and_json_field_only_when_measured() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = fixture(dir.path(), "0");
+        let engines = [gemini(&["gemini-3.5-flash-lite", "other-model"], &["K1"])];
+        let mut r = build_report(&engines, &ledger, 1_700_000_000);
+        let plain = format_table(&r, &FixedOffset::east_opt(0).unwrap());
+        assert!(!plain.contains("KALİTE"));
+        assert!(!to_json(&r).contains("quality"));
+        attach_quality(&mut r, "en", "tr");
+        let t = format_table(&r, &FixedOffset::east_opt(0).unwrap());
+        assert!(
+            t.contains("KALİTE (EN→TR)") && t.contains("7,9/10 (1/5)"),
+            "{t}"
+        );
+        let json = to_json(&r);
+        assert!(json.contains("\"quality\"") && json.contains("\"rank\": 1"));
+        let back: UsageReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, r);
+        assert!(r.models[1].quality.is_none());
     }
 
     #[test]

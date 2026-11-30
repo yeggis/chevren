@@ -16,6 +16,7 @@ All notable changes to this project are documented here. The format follows
 - Fewer wasted translation requests: a reply that is damaged or covers only part of the batch (the model writing `id` for `ids`, a missing quote, a cut-off reply) keeps its valid leading groups, and only the remaining lines are requested again (once) instead of re-sending or halving the whole batch.
 
 ### Added
+- Measured EN→TR translation quality per model (`assets/model-quality.json`, evidence in `docs/quality/2026-11-30-en-tr/`): `chevren usage` shows a quality column (`KALİTE (EN→TR)`) and `usage --json` gets an optional `quality` object per model plus `quality_pair`; `model_quality::tooltip_tr` provides a one-line Turkish tooltip for a future GUI model menu. Default chain unchanged (flash-lite first); `gemma4:e4b` recommended for local use.
 - `chevren usage` (alias `kota`, `--json`): per-model requests today, RPM/RPD limits, remaining requests and the quota reset time in local time; a daily-quota 429 marks the model full. Every request is now counted in `request-usage.json`, even for models without a configured daily limit.
 - Unfinished runs resume from `<lang>.cues.json` (format version 2: per-cue `translated` flag and a resume key). Finished Whisper windows are not transcribed again, translated lines are kept, and lines left in the source language are translated on the next run.
 - One stderr notice when every translation key and model is spent; Whisper keeps going so its cues are cached for the resume.

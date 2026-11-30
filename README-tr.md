@@ -252,6 +252,20 @@ chevren model path                  # varsayılan modelin dosya yolunu yazdır
 
 Modeller chevren'in veri klasöründe `models/` altında durur.
 
+## Çeviri kalitesi
+
+Çeviri modellerinin ölçülmüş EN→TR kalitesi (2026-11-30): 3 videodan 60 satır, çıktılar karıştırılıp etiketlenerek iki Claude hakemince (Opus ve Sonnet; ikisi de birebir aynı sıralamayı verdi) kör puanlandı. Kanıt ve yöntem: [`docs/quality/2026-11-30-en-tr/`](docs/quality/2026-11-30-en-tr/README.md). `chevren usage` her modelin puanını gösterir.
+
+| model | genel /10 | sıra | biçim tamam | 20 satır süresi (sn) |
+|---|---|---|---|---|
+| gemini-3.5-flash-lite | 7,9 | 1 | 3/3 | ~1 |
+| gemma4:e4b (Ollama) | 6,4 | 2 | 3/3 | 27–54 |
+| qwen3.5:9b (Ollama) | 5,1 | 3 | 2/3 | 48–71 |
+| aya-expanse:8b (Ollama) | 4,7 | 4 | 2/3 | 26–60 |
+| glm4:9b (Ollama) | 3,4 | 5 | 1/3 | 36–79 |
+
+`gemini-3.6-flash` ve `gemini-3.8-flash` ölçülemedi (o gün HTTP 503 / zaman aşımı). Varsayılan zincir flash-lite ile başlamaya devam eder (ölçülen en iyi ve en hızlı); önerilen yerel (`openai_compat`/Ollama) motor `gemma4:e4b`. Sınırlar: 60 satır, 3 video, hakemler insan değil LLM.
+
 ## Sınırlamalar
 
 Whisper zaman damgaları yaklaşıktır: altyazı konuşmadan biraz önce ya da sonra başlayabilir. İleri sarınca altyazı üretimi yeni konumda yeniden başlar (atlanan kısım sonradan doldurulur). Yarıda kalan çalışma önbellekten sürdürülür; yalnız son biten Whisper penceresinde cümle ortasında bekletilen bir kısım `--refresh-whisper` yapılana dek eksik kalabilir. Whisper sessizlikte ya da müzikte metin uydurabilir. Pano izleyici Wayland ister, `chevren setup` yalnız Linux'ta çalışır. Tam liste için [CHANGELOG.md](CHANGELOG.md) (İngilizce).

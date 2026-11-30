@@ -354,3 +354,35 @@ pub fn usage_reset(local_time: &str, in_hours: i64, in_minutes: i64) -> String {
         "kota sıfırlanması (Pasifik gece yarısı): {local_time} yerel saat, {in_hours} sa {in_minutes} dk sonra"
     )
 }
+
+// Measured translation quality (`model_quality`), used by the usage table and GUI tooltips.
+pub fn quality_tooltip(
+    overall: f64,
+    rank: u32,
+    of: usize,
+    lines: u32,
+    judges: usize,
+    measured: &str,
+) -> String {
+    let o = format!("{overall:.1}").replace('.', ",");
+    format!(
+        "Türkçe çeviri: {o}/10 · {rank}. sıra / {of} · {lines} satır, {judges} Claude hakemi (kör) · {measured}"
+    )
+}
+pub fn quality_tooltip_unmeasured(note: &str, measured: &str) -> String {
+    format!("Türkçe çeviri: {note} · {measured}")
+}
+pub fn usage_col_quality(source: &str, target: &str) -> String {
+    format!(
+        "KALİTE ({}→{})",
+        source.to_uppercase(),
+        target.to_uppercase()
+    )
+}
+pub fn usage_quality_cell(overall: f64, rank: u32, of: usize) -> String {
+    format!(
+        "{}/10 ({rank}/{of})",
+        format!("{overall:.1}").replace('.', ",")
+    )
+}
+pub const USAGE_QUALITY_UNMEASURED: &str = "ölçülemedi";

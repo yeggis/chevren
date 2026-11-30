@@ -1,0 +1,442 @@
+[
+  {
+    "events": [
+      {
+        "end_ms": 225006,
+        "start_ms": 221511,
+        "text": "(Laughter)",
+        "untranslated": true
+      },
+      {
+        "end_ms": 227680,
+        "start_ms": 225006,
+        "text": "I heard a great story\nrecently -- I love telling it --",
+        "untranslated": true
+      },
+      {
+        "end_ms": 230075,
+        "start_ms": 227680,
+        "text": "of a little girl who\nwas in a drawing lesson.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 232274,
+        "start_ms": 230075,
+        "text": "She was six,\nand she was at the back, drawing,",
+        "untranslated": true
+      },
+      {
+        "end_ms": 235058,
+        "start_ms": 232274,
+        "text": "and the teacher said this girl\nhardly ever paid attention,",
+        "untranslated": true
+      },
+      {
+        "end_ms": 236868,
+        "start_ms": 235058,
+        "text": "and in this drawing lesson, she did.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 238232,
+        "start_ms": 236868,
+        "text": "The teacher was fascinated.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 241045,
+        "start_ms": 238232,
+        "text": "She went over to her,\nand she said, \"What are you drawing?\"",
+        "untranslated": true
+      },
+      {
+        "end_ms": 243536,
+        "start_ms": 241045,
+        "text": "And the girl said,\n\"I'm drawing a picture of God.\"",
+        "untranslated": true
+      },
+      {
+        "end_ms": 247984,
+        "start_ms": 244642,
+        "text": "And the teacher said,\n\"But nobody knows what God looks like.\"",
+        "untranslated": true
+      },
+      {
+        "end_ms": 250096,
+        "start_ms": 247984,
+        "text": "And the girl said,\n\"They will in a minute.\"",
+        "untranslated": true
+      },
+      {
+        "end_ms": 256878,
+        "start_ms": 250096,
+        "text": "(Laughter)",
+        "untranslated": true
+      },
+      {
+        "end_ms": 264413,
+        "start_ms": 261662,
+        "text": "When my son was four in England --",
+        "untranslated": true
+      },
+      {
+        "end_ms": 266628,
+        "start_ms": 264413,
+        "text": "actually, he was four\neverywhere, to be honest.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 268404,
+        "start_ms": 266628,
+        "text": "(Laughter)",
+        "untranslated": true
+      },
+      {
+        "end_ms": 271815,
+        "start_ms": 268404,
+        "text": "If we're being strict about it,\nwherever he went, he was four that year.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 274477,
+        "start_ms": 271815,
+        "text": "He was in the Nativity play.\nDo you remember the story?",
+        "untranslated": true
+      },
+      {
+        "end_ms": 275720,
+        "start_ms": 274477,
+        "text": "(Laughter)",
+        "untranslated": true
+      },
+      {
+        "end_ms": 277571,
+        "start_ms": 275720,
+        "text": "No, it was big, it was a big story.",
+        "untranslated": true
+      },
+      {
+        "end_ms": 279876,
+        "start_ms": 277571,
+        "text": "Mel Gibson did the sequel,\nyou may have seen it.",
+        "untranslated": true
+      }
+    ],
+    "file": "channel",
+    "groups": [],
+    "model": "gemini-3.5-flash-lite",
+    "raw": "{\"groups\":[{\"ids\":[1],\"text\":\"(Gülüşmeler)\"},{\"ids\":[2],\"text\":\"Geçenlerde harika bir hikaye duydum -- bayılırım anlatmaya --\"},{\"ids\":[3],\"text\":\"resim dersindeki küçük bir kızla ilgili.\"},{\"ids\":[4],\"text\":\"Altı yaşındaydı, arka sırada resim yapıyordu,\"},{\"ids\":[5],\"text\":\"ve öğretmeni bu kızın neredeyse hiç dikkat etmediğini ama\"},{\"ids\":[6],\"text\":\"bu resim dersinde ettiğini söylüyordu.\"},{\"ids\":[7],\"text\":\"Öğretmen çok etkilenmişti.\"},{\"ids\":[8],\"text\":\"Yanına gitti ve \\\"Ne çiziyorsun?\\\" dedi.\"},{\"ids\":[9],\"text\":\"Kız da \\\"Tanrı'nın resmini çiziyorum\\\" dedi.\"},{\"ids\":[10],\"text\":\"Öğretmen, \\\"Ama hiç kimse Tanrı'nın ne anlama geldiğini -- şey, neye benzediğini bilmez\\\" dedi.\"},{\"ids\":[11],\"text\":\"Kız ise \\\"Birazdan bilecekler\\\" dedi.\"},{\"ids\":[12],\"text\":\"(Gülüşmeler)\"},{\"ids\":[13],\"text\":\"Oğlum İngiltere'de dört yaşındayken --\"},{\"ids\":[14],\"text\":\"aslında her yerde dört yaşındaydı doğrusu.\"},{\"ids\":[15],\"text\":\"(Gülüşmeler)\"},{\"ids\":[16],\"text\":\"Kesin konuşmak gerekirse, nereye gittiyse o yıl dört yaşındaydı.\"},{\"ids\":[17],\"text\":\"Noel oyunundaydı. Hikayeyi hatırlıyor musunuz?\"},{\"ids\":[18],\"text\":\"(Gülüşmeler)\"},{\"id\":[19],\"text\":\"Hayır, büyüktü, büyük bir hikayeydi.\"},{\"id\":[20],\"text\":\"Mel Gibson devam filmini çekti, görmüş olabilirsiniz.\"}],\"open_tail\":false}",
+    "real_calls": 1,
+    "requests": 2,
+    "source_lines": 20,
+    "thinking": null,
+    "untranslated": 20,
+    "wall_ms": 1592
+  },
+  {
+    "events": [
+      {
+        "end_ms": 338080,
+        "start_ms": 334240,
+        "text": "Efsanevi Alfie Cunningham henüz 16 yaşında",
+        "untranslated": false
+      },
+      {
+        "end_ms": 345080,
+        "start_ms": 338080,
+        "text": "ama çırak olarak işe başlıyor,\nhiç gerek yok gerilmeye, kim geriliyormuş?",
+        "untranslated": false
+      },
+      {
+        "end_ms": 352240,
+        "start_ms": 345240,
+        "text": "Dul annesinin doyurması gereken altı\nçocuğu vardı, evin direği Alfie'ydi.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 360600,
+        "start_ms": 356479,
+        "text": "33 yaşındaki Arty Frost tersanede",
+        "untranslated": false
+      },
+      {
+        "end_ms": 367600,
+        "start_ms": 360600,
+        "text": "terfi ediyordu, bu yüzden baş usta",
+        "untranslated": false
+      },
+      {
+        "end_ms": 372840,
+        "start_ms": 367680,
+        "text": "ve tesisatçı olmuştu, statü değişimi işte.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 376840,
+        "start_ms": 372840,
+        "text": "25 yaşındaki Tommy Miller\nise gemi marangozuydu,",
+        "untranslated": false
+      },
+      {
+        "end_ms": 380479,
+        "start_ms": 376840,
+        "text": "\"Çocuklarım iyi olacak, değil mi Tommy?\"",
+        "untranslated": false
+      },
+      {
+        "end_ms": 385960,
+        "start_ms": 380479,
+        "text": "\"Seni gidi seni,\nyerinde olmasa kafanı da unutursun!\"",
+        "untranslated": false
+      },
+      {
+        "end_ms": 391639,
+        "start_ms": 385960,
+        "text": "Tersane zorlu bir yerdi,\nhaftada altı gün çalışmak",
+        "untranslated": false
+      },
+      {
+        "end_ms": 396675,
+        "start_ms": 391639,
+        "text": "eve sadece bir sterlin getirebilirdi,",
+        "untranslated": false
+      },
+      {
+        "end_ms": 400740,
+        "start_ms": 396675,
+        "text": "geç kalanlar ise içeri alınmazdı.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 407560,
+        "start_ms": 400740,
+        "text": "Disiplini sağlamak baş usta işiydi.",
+        "untranslated": false
+      }
+    ],
+    "file": "auto",
+    "groups": [
+      {
+        "source_end_ms": 345240,
+        "source_start_ms": 334240,
+        "source_text": "Legend Alfie Cunningham just 16 but starting as an apprentice there's no need to be nervous Alie who's nervous his widowed mother had six",
+        "translated_text": "Efsanevi Alfie Cunningham henüz 16 yaşında ama çırak olarak işe başlıyor, hiç gerek yok gerilmeye, kim geriliyormuş?"
+      },
+      {
+        "source_end_ms": 352240,
+        "source_start_ms": 345240,
+        "source_text": "mouths to feed Alfie was man of the",
+        "translated_text": "Dul annesinin doyurması gereken altı çocuğu vardı, evin direği Alfie'ydi."
+      },
+      {
+        "source_end_ms": 372840,
+        "source_start_ms": 356479,
+        "source_text": "house Arty Frost 33 years old was moving up in the yard that hat why Foreman fitter a change of status",
+        "translated_text": "33 yaşındaki Arty Frost tersanede terfi ediyordu, bu yüzden baş usta ve tesisatçı olmuştu, statü değişimi işte."
+      },
+      {
+        "source_end_ms": 380479,
+        "source_start_ms": 372840,
+        "source_text": "War see you Tommy Miller age 25 was his ship's Carpenter I'll see his boys all right Tommy your",
+        "translated_text": "25 yaşındaki Tommy Miller ise gemi marangozuydu, \"Çocuklarım iyi olacak, değil mi Tommy?\""
+      },
+      {
+        "source_end_ms": 385960,
+        "source_start_ms": 380479,
+        "source_text": "peace you forget your head if it wasn't screwed on",
+        "translated_text": "\"Seni gidi seni, yerinde olmasa kafanı da unutursun!\""
+      },
+      {
+        "source_end_ms": 400740,
+        "source_start_ms": 385960,
+        "source_text": "hi the yard was a hard place the six day week brought as little as a pound to take home late arrivals were locked out you're sorry",
+        "translated_text": "Tersane zorlu bir yerdi, haftada altı gün çalışmak eve sadece bir sterlin getirebilirdi, geç kalanlar ise içeri alınmazdı."
+      },
+      {
+        "source_end_ms": 407560,
+        "source_start_ms": 400740,
+        "source_text": "[Music] L discipline was the Foreman's job",
+        "translated_text": "Disiplini sağlamak baş usta işiydi."
+      }
+    ],
+    "model": "gemini-3.5-flash-lite",
+    "raw": "{\"groups\":[{\"ids\":[1,2,3,4],\"text\":\"Efsanevi Alfie Cunningham henüz 16 yaşında ama çırak olarak işe başlıyor, hiç gerek yok gerilmeye, kim geriliyormuş?\"},{\"ids\":[5],\"text\":\"Dul annesinin doyurması gereken altı çocuğu vardı, evin direği Alfie'ydi.\"},{\"ids\":[6,7,8,9],\"text\":\"33 yaşındaki Arty Frost tersanede terfi ediyordu, bu yüzden baş usta ve tesisatçı olmuştu, statü değişimi işte.\"},{\"ids\":[10,11,12],\"text\":\"25 yaşındaki Tommy Miller ise gemi marangozuydu, \\\"Çocuklarım iyi olacak, değil mi Tommy?\\\"\"},{\"ids\":[13,14],\"text\":\"\\\"Seni gidi seni, yerinde olmasa kafanı da unutursun!\\\"\"},{\"ids\":[15,16,17,18],\"text\":\"Tersane zorlu bir yerdi, haftada altı gün çalışmak eve sadece bir sterlin getirebilirdi, geç kalanlar ise içeri alınmazdı.\"},{\"ids\":[19,20],\"text\":\"Disiplini sağlamak baş usta işiydi.\"}],\"open_tail\":false}",
+    "real_calls": 1,
+    "requests": 1,
+    "source_lines": 20,
+    "thinking": null,
+    "untranslated": 0,
+    "wall_ms": 1897
+  },
+  {
+    "events": [
+      {
+        "end_ms": 738200,
+        "start_ms": 733240,
+        "text": "Bu yüzden konuşma yapmak için\nbir yere gittiğimde ev sahibimden",
+        "untranslated": false
+      },
+      {
+        "end_ms": 742710,
+        "start_ms": 738200,
+        "text": "ilk ricam, konuşacağım yeri önceden bana",
+        "untranslated": false
+      },
+      {
+        "end_ms": 746860,
+        "start_ms": 742710,
+        "text": "göstermesidir; böylece olası\ntuhaflıklarla başa çıkabilirim.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 749340,
+        "start_ms": 746860,
+        "text": "Bazen bu durum müdahale gerektirebilir.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 753760,
+        "start_ms": 749340,
+        "text": "Bazen de sadece zorlukların\nne olduğunu anlamamı gerektirebilir.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 759200,
+        "start_ms": 753760,
+        "text": "Dolayısıyla bu sabah buraya\ngeldiğimde her zamanki yaptığımı yaptım.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 764340,
+        "start_ms": 760000,
+        "text": "Bütün koltukların ilgisiz çiftlik\nhayvanlarıyla dolu olduğunu hayal ettim.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 768120,
+        "start_ms": 764340,
+        "text": "Bu sayede durum ne kadar kötü olursa olsun\nbundan daha kötü olamayacağını biliyordum.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 775120,
+        "start_ms": 768120,
+        "text": "Nihayetinde burası\nmakul düzeyde dolu olmalı.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 789360,
+        "start_ms": 786060,
+        "text": "Bu salonda 10 kişi olsaydı,\nherkes burada kimsecikler olmadığına göre",
+        "untranslated": false
+      },
+      {
+        "end_ms": 794210,
+        "start_ms": 790000,
+        "text": "dışarıda ne kadar ilginç bir\nşey olduğunu merak ediyor olurdu.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 797690,
+        "start_ms": 794210,
+        "text": "Yani tıkış tıkış olması gerekmeyen\nama yarıdan fazlası dolu olan",
+        "untranslated": false
+      },
+      {
+        "end_ms": 800930,
+        "start_ms": 797690,
+        "text": "doğru boyutta bir yer bulmak istersiniz.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 804510,
+        "start_ms": 800930,
+        "text": "Zaman ve mekan hakkındaki bazı\ndüşüncelerim bunlardan ibaret.",
+        "untranslated": false
+      },
+      {
+        "end_ms": 809470,
+        "start_ms": 804510,
+        "text": "Bahsetmek istediğim bir\nsonraki konu ise kurullar.",
+        "untranslated": false
+      }
+    ],
+    "file": "whisper",
+    "groups": [
+      {
+        "source_end_ms": 746860,
+        "source_start_ms": 733240,
+        "source_text": "So whenever I go somewhere to speak, the\nfirst thing I ask my host to do is to take me to the place where I'll be speaking so that\nif there are any weirdnesses, I'll be able to deal with it.",
+        "translated_text": "Bu yüzden konuşma yapmak için bir yere gittiğimde ev sahibimden ilk ricam, konuşacağım yeri önceden bana göstermesidir; böylece olası tuhaflıklarla başa çıkabilirim."
+      },
+      {
+        "source_end_ms": 749340,
+        "source_start_ms": 746860,
+        "source_text": "Sometimes it might\nrequire some intervention.",
+        "translated_text": "Bazen bu durum müdahale gerektirebilir."
+      },
+      {
+        "source_end_ms": 753760,
+        "source_start_ms": 749340,
+        "source_text": "Sometimes it just might require me\nto understand what the challenges are.",
+        "translated_text": "Bazen de sadece zorlukların ne olduğunu anlamamı gerektirebilir."
+      },
+      {
+        "source_end_ms": 759200,
+        "source_start_ms": 753760,
+        "source_text": "So when I came here this morning,\nI did what I typically do.",
+        "translated_text": "Dolayısıyla bu sabah buraya geldiğimde her zamanki yaptığımı yaptım."
+      },
+      {
+        "source_end_ms": 764340,
+        "source_start_ms": 760000,
+        "source_text": "I imagined that all the seats were filled with disinterested farm animals.",
+        "translated_text": "Bütün koltukların ilgisiz çiftlik hayvanlarıyla dolu olduğunu hayal ettim."
+      },
+      {
+        "source_end_ms": 768120,
+        "source_start_ms": 764340,
+        "source_text": "That way I knew\nthat no matter how bad it was, it wouldn't be as bad as that.",
+        "translated_text": "Bu sayede durum ne kadar kötü olursa olsun bundan daha kötü olamayacağını biliyordum."
+      },
+      {
+        "source_end_ms": 775120,
+        "source_start_ms": 768120,
+        "source_text": "So finally,\nit should be reasonably populated.",
+        "translated_text": "Nihayetinde burası makul düzeyde dolu olmalı."
+      },
+      {
+        "source_end_ms": 794210,
+        "source_start_ms": 786060,
+        "source_text": "It should be the case\nthat if there were 10 people in this hall, everyone would be\nwondering what's going on that's so much more interesting\nthat nobody's here.",
+        "translated_text": "Bu salonda 10 kişi olsaydı, herkes burada kimsecikler olmadığına göre dışarıda ne kadar ilginç bir şey olduğunu merak ediyor olurdu."
+      },
+      {
+        "source_end_ms": 800930,
+        "source_start_ms": 794210,
+        "source_text": "So you want to get a right\nsize place that doesn't have to be packed,\nbut it has to be more than half full.",
+        "translated_text": "Yani tıkış tıkış olması gerekmeyen ama yarıdan fazlası dolu olan doğru boyutta bir yer bulmak istersiniz."
+      },
+      {
+        "source_end_ms": 804510,
+        "source_start_ms": 800930,
+        "source_text": "So those are some thoughts\nabout time and place.",
+        "translated_text": "Zaman ve mekan hakkındaki bazı düşüncelerim bunlardan ibaret."
+      },
+      {
+        "source_end_ms": 809470,
+        "source_start_ms": 804510,
+        "source_text": "Next thing I want to talk\nabout is the subject of boards",
+        "translated_text": "Bahsetmek istediğim bir sonraki konu ise kurullar."
+      }
+    ],
+    "model": "gemini-3.5-flash-lite",
+    "raw": "{\"groups\":[{\"ids\":[1,2,3,4,5],\"text\":\"Bu yüzden konuşma yapmak için bir yere gittiğimde ev sahibimden ilk ricam, konuşacağım yeri önceden bana göstermesidir; böylece olası tuhaflıklarla başa çıkabilirim.\"},{\"ids\":[6],\"text\":\"Bazen bu durum müdahale gerektirebilir.\"},{\"ids\":[7],\"text\":\"Bazen de sadece zorlukların ne olduğunu anlamamı gerektirebilir.\"},{\"ids\":[8],\"text\":\"Dolayısıyla bu sabah buraya geldiğimde her zamanki yaptığımı yaptım.\"},{\"ids\":[9,10],\"text\":\"Bütün koltukların ilgisiz çiftlik hayvanlarıyla dolu olduğunu hayal ettim.\"},{\"ids\":[11,12],\"text\":\"Bu sayede durum ne kadar kötü olursa olsun bundan daha kötü olamayacağını biliyordum.\"},{\"ids\":[13],\"text\":\"Nihayetinde burası makul düzeyde dolu olmalı.\"},{\"ids\":[14,15,16],\"text\":\"Bu salonda 10 kişi olsaydı, herkes burada kimsecikler olmadığına göre dışarıda ne kadar ilginç bir şey olduğunu merak ediyor olurdu.\"},{\"ids\":[17,18],\"text\":\"Yani tıkış tıkış olması gerekmeyen ama yarıdan fazlası dolu olan doğru boyutta bir yer bulmak istersiniz.\"},{\"ids\":[19],\"text\":\"Zaman ve mekan hakkındaki bazı düşüncelerim bunlardan ibaret.\"},{\"ids\":[20],\"text\":\"Bahsetmek istediğim bir sonraki konu ise kurullar.\"}],\"open_tail\":true}",
+    "real_calls": 1,
+    "requests": 1,
+    "source_lines": 20,
+    "thinking": null,
+    "untranslated": 0,
+    "wall_ms": 1287
+  }
+]

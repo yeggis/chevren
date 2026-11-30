@@ -9,6 +9,7 @@ pub mod flow;
 pub mod link;
 pub mod merge;
 pub mod messages;
+pub mod model_quality;
 pub mod pipeline;
 pub mod player;
 pub mod private_file;

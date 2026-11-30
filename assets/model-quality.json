@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "measured": "2026-11-30",
+  "method": "3 videos x 20 lines (60), same prompt/pipeline; outputs shuffled and labelled A-E; 2 Claude judges (Opus, Sonnet) scored blind accuracy/fluency/subtitle 1-10 and ranked. Both judges ranked identically. overall = mean of the three scores, averaged over files and judges.",
+  "pairs": {
+    "en-tr": [
+      {"engine": "gemini", "model": "gemini-3.5-flash-lite", "overall": 7.94, "accuracy": 7.67, "fluency": 8.5, "subtitle": 7.67, "rank": 1, "format_ok": "3/3", "secs_per_20_lines": "~1", "sample_lines": 60, "judges": ["claude-opus", "claude-sonnet"], "note": "en iyi ve en hızlı; daha önceki bir denemede JSON bir kez bozuldu"},
+      {"engine": "openai_compat", "model": "gemma4:e4b", "overall": 6.39, "accuracy": 6.5, "fluency": 6.33, "subtitle": 6.33, "rank": 2, "format_ok": "3/3", "secs_per_20_lines": "27-54", "sample_lines": 60, "judges": ["claude-opus", "claude-sonnet"], "note": "önerilen yerel model (Ollama)"},
+      {"engine": "openai_compat", "model": "qwen3.5:9b", "overall": 5.06, "accuracy": 5.33, "fluency": 4.83, "subtitle": 5.0, "rank": 3, "format_ok": "2/3", "secs_per_20_lines": "48-71", "sample_lines": 60, "judges": ["claude-opus", "claude-sonnet"], "note": "reasoning_effort none ile ölçüldü"},
+      {"engine": "openai_compat", "model": "aya-expanse:8b", "overall": 4.67, "accuracy": 3.83, "fluency": 5.5, "subtitle": 4.67, "rank": 4, "format_ok": "2/3", "secs_per_20_lines": "26-60", "sample_lines": 60, "judges": ["claude-opus", "claude-sonnet"], "note": "akıcı ama anlam hataları çok"},
+      {"engine": "openai_compat", "model": "glm4:9b", "overall": 3.39, "accuracy": 3.5, "fluency": 3.33, "subtitle": 3.33, "rank": 5, "format_ok": "1/3", "secs_per_20_lines": "36-79", "sample_lines": 60, "judges": ["claude-opus", "claude-sonnet"], "note": "önerilmez"},
+      {"engine": "gemini", "model": "gemini-3.6-flash", "overall": null, "accuracy": null, "fluency": null, "subtitle": null, "rank": null, "format_ok": null, "secs_per_20_lines": null, "sample_lines": 0, "judges": [], "note": "ölçülemedi: 503"},
+      {"engine": "gemini", "model": "gemini-3.8-flash", "overall": null, "accuracy": null, "fluency": null, "subtitle": null, "rank": null, "format_ok": null, "secs_per_20_lines": null, "sample_lines": 0, "judges": [], "note": "ölçülemedi: 503"}
+    ]
+  }
+}
