@@ -579,8 +579,9 @@ pub fn parse_passes_reply(line: &str) -> Option<serde_json::Value> {
 pub enum BlurAction {
     /// Show the box for this text.
     Apply,
-    /// Text went empty while the box is on: switch it off with the text.
-    Off,
+    /// Text went empty while the box is on: switch it off after the delay,
+    /// unless new text arrives first.
+    ArmOff,
     /// Nothing to do.
     Ignore,
 }
@@ -590,7 +591,7 @@ pub fn blur_action(text: &str, active: bool) -> BlurAction {
     if !text.trim().is_empty() {
         BlurAction::Apply
     } else if active {
-        BlurAction::Off
+        BlurAction::ArmOff
     } else {
         BlurAction::Ignore
     }

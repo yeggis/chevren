@@ -153,6 +153,12 @@ const PASSES_FIRST_CHECK: Duration = Duration::from_millis(1500);
 const PASSES_RECHECK: Duration = Duration::from_millis(1500);
 const PASSES_TRIES: u32 = 4;
 
+/// The box is switched off only after the subtitle text has stayed empty
+/// this long, so a momentary empty `sub-text` (a reload, a seek) does not
+/// blink it. Measured in real mpv: back-to-back cues and `sub-reload` during
+/// a cue produce no empty event at all, so this is only a safety margin.
+const BLUR_OFF_DELAY: Duration = Duration::from_millis(100);
+
 /// Properties the observer watches (mpv observer ids 1-4).
 const OBSERVE: [&str; 4] = ["sub-text", "osd-dimensions", "current-vo", "video-params"];
 
@@ -234,6 +240,7 @@ async fn run_blur_observer_live(
     let mut active = false;
     let mut text = String::new();
     let mut osd: Option<Frame> = None;
+    let mut off_at: Option<tokio::time::Instant> = None;
     let mut passes_at: Option<tokio::time::Instant> = None;
     let mut passes_tries = 0u32;
     let mut passes_armed = false;
@@ -270,6 +277,20 @@ async fn run_blur_observer_live(
                             break;
                         }
                     }
+                }
+                continue;
+            }
+            () = async {
+                match off_at {
+                    Some(t) => tokio::time::sleep_until(t).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                off_at = None;
+                active = false;
+                let cmds = box_commands("", &style, &measure, frame(osd)).concat();
+                if wr.write_all(cmds.as_bytes()).await.is_err() {
+                    break;
                 }
                 continue;
             }
@@ -316,12 +337,14 @@ async fn run_blur_observer_live(
                                 passes_armed = true;
                                 passes_at = Some(tokio::time::Instant::now() + PASSES_FIRST_CHECK);
                             }
+                            off_at = None;
                             active = true;
                             resend = true;
                         }
-                        BlurAction::Off => {
-                            active = false;
-                            resend = true;
+                        BlurAction::ArmOff => {
+                            if off_at.is_none() {
+                                off_at = Some(tokio::time::Instant::now() + BLUR_OFF_DELAY);
+                            }
                         }
                         BlurAction::Ignore => {}
                     }
@@ -602,7 +625,7 @@ mod tests {
         assert_eq!(got[1], "{\"command\":[\"sub-reload\"],\"request_id\":2}\n");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn blur_observer_drives_shader_params() {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("m.sock");
@@ -650,44 +673,74 @@ mod tests {
         task.abort();
     }
 
-    #[tokio::test]
-    async fn blur_observer_switches_off_the_instant_the_text_goes() {
+    #[tokio::test(start_paused = true)]
+    async fn blur_observer_ignores_a_blank_shorter_than_the_delay() {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("m.sock");
         let listener = UnixListener::bind(&sock).unwrap();
         let server = tokio::spawn(async move {
             let (s, _) = listener.accept().await.unwrap();
             let mut r = BufReader::new(s);
-            for _ in 0..5 {
-                let mut l = String::new();
-                r.read_line(&mut l).await.unwrap();
-            }
+            read_n(&mut r, 5).await;
             let ev = |t: &str| {
                 format!(
                     "{{\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"{t}\"}}\n"
                 )
             };
-            // a, blank, b: the box goes off with the text and comes back with b.
+            // a, blank, b arrive together: no active=0 may follow.
             for t in ["a", "", "b"] {
                 r.get_mut().write_all(ev(t).as_bytes()).await.unwrap();
             }
-            let mut got = Vec::new();
-            for _ in 0..3 {
-                let mut l = String::new();
-                r.read_line(&mut l).await.unwrap();
-                got.push(l);
-            }
-            got
+            let on = read_n(&mut r, 2).await;
+            let mut l = String::new();
+            let more = tokio::time::timeout(BLUR_OFF_DELAY * 3, r.read_line(&mut l)).await;
+            (on, more.is_err())
         });
         let task = tokio::spawn(run_blur_observer(
             sock,
             SubtitleStyle::default(),
             "/s.glsl".into(),
         ));
-        let got = server.await.unwrap();
-        assert!(got[0].contains("active=1") && got[0].contains("box_x0="));
-        assert!(got[1].contains("active=0") && !got[1].contains("box_x0="));
-        assert!(got[2].contains("active=1") && got[2].contains("box_x0="));
+        let (on, quiet) = server.await.unwrap();
+        assert!(on[0].contains("active=1") && on[1].contains("active=1"));
+        assert!(quiet, "the box switched off during a short blank");
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn blur_observer_switches_off_once_the_text_stayed_empty_for_the_delay() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("m.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut r = BufReader::new(s);
+            read_n(&mut r, 5).await;
+            let ev = |t: &str| {
+                format!(
+                    "{{\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"{t}\"}}\n"
+                )
+            };
+            for t in ["a", ""] {
+                r.get_mut().write_all(ev(t).as_bytes()).await.unwrap();
+            }
+            let on = read_n(&mut r, 1).await;
+            let t0 = tokio::time::Instant::now();
+            let off = read_n(&mut r, 1).await;
+            (on, off, t0.elapsed())
+        });
+        let task = tokio::spawn(run_blur_observer(
+            sock,
+            SubtitleStyle::default(),
+            "/s.glsl".into(),
+        ));
+        let (on, off, waited) = server.await.unwrap();
+        assert!(on[0].contains("active=1"));
+        assert!(off[0].contains("active=0") && !off[0].contains("box_x0="));
+        assert!(
+            waited >= BLUR_OFF_DELAY - Duration::from_millis(5),
+            "{waited:?}"
+        );
         task.abort();
     }
 
@@ -914,8 +967,8 @@ mod tests {
     fn blur_action_state_machine() {
         assert_eq!(blur_action("hi", false), BlurAction::Apply);
         assert_eq!(blur_action("hi", true), BlurAction::Apply);
-        assert_eq!(blur_action("", true), BlurAction::Off);
-        assert_eq!(blur_action("  \n", true), BlurAction::Off);
+        assert_eq!(blur_action("", true), BlurAction::ArmOff);
+        assert_eq!(blur_action("  \n", true), BlurAction::ArmOff);
         assert_eq!(blur_action("", false), BlurAction::Ignore);
     }
 
