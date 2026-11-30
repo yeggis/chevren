@@ -78,6 +78,8 @@ timeout_secs = 40
 kind = "openai_compat"
 base_url = "http://localhost:11434/v1"
 models = ["YOUR_MODEL_NAME"]
+# For a local thinking model, `thinking` is sent as `reasoning_effort` (e.g. "none").
+# thinking = "none"
 api_keys = []
 ```
 

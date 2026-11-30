@@ -78,6 +78,8 @@ timeout_secs = 40
 kind = "openai_compat"
 base_url = "http://localhost:11434/v1"
 models = ["YOUR_MODEL_NAME"]
+# Yerel düşünen modelde `thinking`, `reasoning_effort` olarak gönderilir (ör. "none").
+# thinking = "none"
 api_keys = []
 ```
 

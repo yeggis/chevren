@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
+- `openai_compat` engines send `thinking` as `reasoning_effort` (e.g. `"none"` for local thinking models); an empty reply now counts as a failed request instead of a protocol error.
 - Gemini: if a model answers 400 to the reply schema, the request is repeated once without it and that model skips the schema from then on.
 - A 5xx, network or timeout error is retried once on the same model/key after 2 s before the next one is tried (4xx other than 429 is not retried).
 - A model/key given up after three per-minute 429s is usable again once the minute has passed; only a spent daily quota keeps it out for the day.

@@ -9,6 +9,7 @@ use super::engine::{Engine, EngineError, build_client, network_error, response_e
 pub struct OpenAiCompatEngine {
     base: String,
     client: reqwest::Client,
+    thinking: Option<String>,
 }
 
 impl OpenAiCompatEngine {
@@ -16,7 +17,15 @@ impl OpenAiCompatEngine {
         Self {
             base: base_url.trim_end_matches('/').to_string(),
             client: build_client(timeout),
+            thinking: None,
         }
+    }
+
+    /// Sends `reasoning_effort` (e.g. "none", "low") so thinking models keep
+    /// their answer in `content`; `None` omits it.
+    pub fn with_thinking(mut self, thinking: Option<String>) -> Self {
+        self.thinking = thinking;
+        self
     }
 }
 
@@ -24,12 +33,15 @@ impl OpenAiCompatEngine {
 impl Engine for OpenAiCompatEngine {
     async fn complete(&self, model: &str, key: &str, prompt: &str) -> Result<String, EngineError> {
         let url = format!("{}/chat/completions", self.base);
-        let body = json!({
+        let mut body = json!({
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "response_format": {"type": "json_object"},
             "temperature": 0.3
         });
+        if let Some(effort) = &self.thinking {
+            body["reasoning_effort"] = json!(effort);
+        }
         let mut req = self.client.post(url).json(&body);
         if !key.is_empty() {
             req = req.bearer_auth(key);
@@ -42,10 +54,13 @@ impl Engine for OpenAiCompatEngine {
             .json()
             .await
             .map_err(|e| EngineError::BadResponse(e.without_url().to_string()))?;
-        value["choices"][0]["message"]["content"]
+        let content = value["choices"][0]["message"]["content"]
             .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| EngineError::BadResponse("missing choices[0].message.content".into()))
+            .ok_or_else(|| EngineError::BadResponse("missing choices[0].message.content".into()))?;
+        if content.is_empty() {
+            return Err(EngineError::BadResponse("empty content".into()));
+        }
+        Ok(content.to_string())
     }
 }
 
@@ -96,6 +111,43 @@ mod tests {
         let engine = OpenAiCompatEngine::new(server.uri(), TEST_TIMEOUT);
         let out = engine.complete("m1", "test-key", "hi").await.unwrap();
         assert_eq!(out, "{\"lines\":[]}");
+    }
+
+    #[tokio::test]
+    async fn reasoning_effort_sent_when_set() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"reasoning_effort": "none"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let engine =
+            OpenAiCompatEngine::new(server.uri(), TEST_TIMEOUT).with_thinking(Some("none".into()));
+        engine.complete("m1", "", "hi").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reasoning_effort_absent_when_unset() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(ok_body()))
+            .mount(&server)
+            .await;
+        let engine = OpenAiCompatEngine::new(server.uri(), TEST_TIMEOUT);
+        engine.complete("m1", "", "hi").await.unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[tokio::test]
+    async fn empty_content_is_bad_response() {
+        let (_s, e) = engine_with(200, json!({"choices":[{"message":{"content":""}}]})).await;
+        assert_eq!(
+            e.complete("m1", "", "p").await,
+            Err(EngineError::BadResponse("empty content".into()))
+        );
     }
 
     #[tokio::test]

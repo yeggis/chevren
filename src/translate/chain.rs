@@ -214,7 +214,9 @@ impl EngineChain {
                     let url = cfg.base_url.clone().ok_or_else(|| {
                         ConfigError::Parse("openai_compat engine requires base_url".into())
                     })?;
-                    Arc::new(OpenAiCompatEngine::new(url, timeout))
+                    Arc::new(
+                        OpenAiCompatEngine::new(url, timeout).with_thinking(cfg.thinking.clone()),
+                    )
                 }
             };
             let keys: Vec<String> = if cfg.api_keys.is_empty() {

@@ -5,7 +5,8 @@
 //!
 //! Run: `CHEVREN_QUALITY_OUT=/path/out.json cargo test --test quality_compare \
 //!       -- --ignored --nocapture` (optional `CHEVREN_QUALITY_MODELS=a,b,c`;
-//! `ollama:<model>` uses the local Ollama server; optional `CHEVREN_QUALITY_FILES`
+//! `ollama:<model>[@<effort>]` uses the local Ollama server (`@none` sends
+//! `reasoning_effort: none`, needed for thinking models such as `qwen3.5:9b`); optional `CHEVREN_QUALITY_FILES`
 //! limits the fixture files; optional `CHEVREN_QUALITY_KEY_FILE=/path` reads the
 //! Gemini API key from that file instead of the config's gemini engine key).
 
@@ -116,7 +117,14 @@ async fn compare_models_on_golden_set() {
         };
         let only = std::env::var("CHEVREN_QUALITY_FILES").ok();
         // `ollama:<model>` runs on the local Ollama server (no quota).
-        let local = model.strip_prefix("ollama:");
+        // The part after the last '@' is the reasoning effort (model names hold ':').
+        let (local, local_effort) = match model.strip_prefix("ollama:") {
+            Some(rest) => match rest.rsplit_once('@') {
+                Some((m, e)) => (Some(m), Some(e.to_string())),
+                None => (Some(rest), None),
+            },
+            None => (None, None),
+        };
         for (name, origin) in FILES {
             if only
                 .as_deref()
@@ -128,10 +136,13 @@ async fn compare_models_on_golden_set() {
             let source = parse_vtt(&text, origin).unwrap();
             let engine = Arc::new(OneShot {
                 inner: if local.is_some() {
-                    Box::new(OpenAiCompatEngine::new(
-                        OLLAMA_URL.to_string(),
-                        std::time::Duration::from_secs(600),
-                    ))
+                    Box::new(
+                        OpenAiCompatEngine::new(
+                            OLLAMA_URL.to_string(),
+                            std::time::Duration::from_secs(600),
+                        )
+                        .with_thinking(local_effort.clone()),
+                    )
                 } else {
                     Box::new(
                         GeminiEngine::new(eng.base_url.clone(), request_timeout(eng.timeout_secs))
