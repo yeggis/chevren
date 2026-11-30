@@ -23,6 +23,8 @@ use super::protocol::{BatchRequest, Reply, build_prompt, parse_reply_partial};
 
 /// Extra attempts on the same slot after a protocol error.
 const PROTOCOL_RETRIES: usize = 1;
+/// Wait before the one retry on the same slot after a 5xx / network error.
+const TRANSIENT_BACKOFF: Duration = Duration::from_secs(2);
 /// A batch that keeps failing is halved at most this many times in a row.
 const MAX_SPLIT_DEPTH: usize = 1;
 /// Most requests that may end in a protocol failure (or a partial reply) for
@@ -423,6 +425,7 @@ impl EngineChain {
             }
             let rt = &self.rt[i];
             let mut try_no = 0;
+            let mut transient_retried = false;
             loop {
                 if !self.acquire(i, &slot.model).await {
                     return Outcome::Exhausted;
@@ -465,6 +468,17 @@ impl EngineChain {
                                 self.mark_dead(i);
                             }
                             EngineError::Auth => self.mark_dead(i),
+                            // Overloaded / unreachable / timed out: once more
+                            // on the same slot after a short wait.
+                            EngineError::Http(500..=599) | EngineError::Network(_)
+                                if !transient_retried =>
+                            {
+                                transient_retried = true;
+                                if !self.pause(TRANSIENT_BACKOFF).await {
+                                    return Outcome::Exhausted;
+                                }
+                                continue;
+                            }
                             _ => {}
                         }
                         break;
@@ -776,7 +790,7 @@ mod tests {
         assert_eq!(models, vec!["m1", "m2", "m2"]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn transient_errors_do_not_kill_slot() {
         let f = fake(|_, k, lines| {
             if k == "k1" {
@@ -789,7 +803,57 @@ mod tests {
         chain.translate(&req(&["a"])).await;
         chain.translate(&req(&["b"])).await;
         let keys: Vec<String> = calls(&f).into_iter().map(|c| c.1).collect();
-        assert_eq!(keys, vec!["k1", "k2", "k1", "k2"]);
+        // Each batch: one retry on k1 (after the backoff), then k2.
+        assert_eq!(keys, vec!["k1", "k1", "k2", "k1", "k1", "k2"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn server_error_is_retried_once_on_the_same_slot_after_a_backoff() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        let f = fake(move |_, _, lines| {
+            if n2.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(EngineError::Http(503))
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m", "k1"), slot(&f, "m", "k2")]);
+        let t0 = Instant::now();
+        let out = chain.translate(&req(&["a"])).await;
+        assert!(t0.elapsed() >= Duration::from_secs(2));
+        assert!(t0.elapsed() < Duration::from_secs(3));
+        let keys: Vec<String> = calls(&f).into_iter().map(|c| c.1).collect();
+        assert_eq!(keys, vec!["k1", "k1"]);
+        assert_eq!(out.groups, vec![g(0, 0, "tr:a", true)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn network_error_is_retried_once_then_the_next_slot_is_used() {
+        let f = fake(|_, k, lines| {
+            if k == "k1" {
+                Err(EngineError::Network("timeout".into()))
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m", "k1"), slot(&f, "m", "k2")]);
+        chain.translate(&req(&["a"])).await;
+        let keys: Vec<String> = calls(&f).into_iter().map(|c| c.1).collect();
+        assert_eq!(keys, vec!["k1", "k1", "k2"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn client_errors_are_not_retried() {
+        for e in [EngineError::Http(400), EngineError::Http(404)] {
+            let e2 = e.clone();
+            let f = fake(move |_, _, _| Err(e2.clone()));
+            let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
+            let t0 = Instant::now();
+            chain.translate(&req(&["a"])).await;
+            assert_eq!(calls(&f).len(), 1, "{e:?}");
+            assert!(t0.elapsed() < Duration::from_secs(1));
+        }
     }
 
     #[tokio::test]
