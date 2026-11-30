@@ -171,7 +171,7 @@ async fn run_blur_observer(
     shader: std::path::PathBuf,
 ) {
     // The sender goes away at once: the style never changes.
-    let (_tx, rx) = tokio::sync::watch::channel(style);
+    let (_tx, rx) = tokio::sync::watch::channel(Placed::plain(style));
     run_blur_observer_live(socket, rx, shader).await;
 }
 
@@ -179,10 +179,11 @@ async fn run_blur_observer(
 /// above the control bar, height/size keys): the box moves with the text.
 async fn run_blur_observer_live(
     socket: std::path::PathBuf,
-    mut style_rx: tokio::sync::watch::Receiver<SubtitleStyle>,
+    mut style_rx: tokio::sync::watch::Receiver<Placed>,
     shader: std::path::PathBuf,
 ) {
-    let mut style = style_rx.borrow_and_update().clone();
+    let mut placed = style_rx.borrow_and_update().clone();
+    let mut style = placed.style.clone();
     let mut style_live = true;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let font_query = style.font_query();
@@ -244,6 +245,15 @@ async fn run_blur_observer_live(
     let mut has_video = false;
     // Until the real size is known, assume a 16:9 frame.
     let frame = |osd: Option<Frame>| osd.unwrap_or(Frame::filling(1920.0, 1080.0));
+    // The glass box only makes sense over the video: in a black bar the text
+    // stands alone on the black.
+    let shown = |text: &str, placed: &Placed| {
+        if placed.in_bar {
+            String::new()
+        } else {
+            text.to_string()
+        }
+    };
     loop {
         let line = tokio::select! {
             l = rx.recv() => match l {
@@ -256,10 +266,11 @@ async fn run_blur_observer_live(
                     continue;
                 }
                 let new = style_rx.borrow_and_update().clone();
-                if new != style {
-                    style = new;
+                if new != placed {
+                    placed = new;
+                    style = placed.style.clone();
                     if active && !text.trim().is_empty() {
-                        let batch = box_commands(&text, &style, &measure, frame(osd)).concat();
+                        let batch = box_commands(&shown(&text, &placed), &style, &measure, frame(osd)).concat();
                         if wr.write_all(batch.as_bytes()).await.is_err() {
                             break;
                         }
@@ -375,7 +386,7 @@ async fn run_blur_observer_live(
             break;
         }
         if resend {
-            let batch = box_commands(&text, &style, &measure, frame(osd)).concat();
+            let batch = box_commands(&shown(&text, &placed), &style, &measure, frame(osd)).concat();
             if wr.write_all(batch.as_bytes()).await.is_err() {
                 break;
             }
@@ -390,7 +401,7 @@ async fn run_style_controller(
     socket: std::path::PathBuf,
     base: SubtitleStyle,
     overrides_path: Option<std::path::PathBuf>,
-    tx: tokio::sync::watch::Sender<SubtitleStyle>,
+    tx: tokio::sync::watch::Sender<Placed>,
 ) {
     use crate::subtitle_overrides::SubtitleOverrides;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -456,7 +467,8 @@ async fn run_style_controller(
         }
     };
     let mut tracker = OscTracker::default();
-    let mut shown = base.clone();
+    let mut dims: Option<Dims> = None;
+    let mut shown = Placed::plain(base.clone());
     loop {
         let now = tokio::time::Instant::now();
         let release = tracker.release_at(now);
@@ -488,7 +500,8 @@ async fn run_style_controller(
             match name.as_str() {
                 "mouse-pos" => tracker.on_mouse(&data, now),
                 "osd-dimensions" => {
-                    tracker.on_window_height(data["h"].as_f64().unwrap_or(0.0) as f32);
+                    dims = Dims::from_osd_dimensions(&data);
+                    tracker.on_window(dims.map_or(0.0, |d| d.win_h), base.controls_px);
                 }
                 _ => {}
             }
@@ -503,12 +516,13 @@ async fn run_style_controller(
         } else if !line.is_empty() {
             continue;
         }
-        let want = lifted_style(&base, tracker.lifted(now));
-        // A height change hidden under the lifted bar says so.
+        tracker.on_window(dims.map_or(0.0, |d| d.win_h), base.controls_px);
+        let want = place(&base, dims, tracker.lifted(now));
+        // A height change hidden under the lifted subtitle says so.
         let osd = pressed.map(|(key, text)| {
             let hidden = want == shown
                 && matches!(key, StyleKey::Raise | StyleKey::Lower)
-                && want.margin != base.margin;
+                && want != place(&base, dims, false);
             if hidden {
                 crate::messages::osd_sub_height_pending(base.margin)
             } else {
@@ -551,7 +565,7 @@ pub(super) fn spawn_observers(
     shader: Option<&Path>,
     overrides_path: Option<std::path::PathBuf>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
-    let (tx, rx) = tokio::sync::watch::channel(style.clone());
+    let (tx, rx) = tokio::sync::watch::channel(Placed::plain(style.clone()));
     let mut tasks = Vec::new();
     if let Some(shader) = shader {
         tasks.push(tokio::spawn(run_blur_observer_live(
@@ -1012,7 +1026,7 @@ mod tests {
                 hello, lifted, osd, early, written, back, up_again, down_again,
             )
         });
-        let (tx, rx) = tokio::sync::watch::channel(style_24());
+        let (tx, rx) = tokio::sync::watch::channel(Placed::plain(style_24()));
         let task = tokio::spawn(run_style_controller(
             sock,
             style_24(),
@@ -1023,7 +1037,16 @@ mod tests {
             server.await.unwrap();
         assert!(hello[0].contains("mouse-pos") && hello[1].contains("osd-dimensions"));
         assert!(hello[2].contains("keybind") && hello[2].contains("\"r\""));
-        assert!(lifted[0].contains("sub-margin-y") && lifted[0].contains("\"100\""));
+        let up = place(
+            &style_24(),
+            Dims::from_osd_dimensions(
+                &serde_json::from_str::<serde_json::Value>(DIMS).unwrap()["data"],
+            ),
+            true,
+        )
+        .mpv_margin
+        .to_string();
+        assert!(lifted[0].contains("sub-margin-y") && lifted[0].contains(&format!("\"{up}\"")));
         // Hidden under the bar: the message says so instead of claiming it.
         assert!(
             osd[0].contains("show-text") && osd[0].contains("28"),
@@ -1036,9 +1059,9 @@ mod tests {
             back[0].contains("sub-margin-y") && back[0].contains("\"28\""),
             "{back:?}"
         );
-        assert!(up_again[0].contains("\"100\""));
+        assert!(up_again[0].contains(&format!("\"{up}\"")));
         assert!(down_again[0].contains("\"28\""));
-        assert_eq!(rx.borrow().margin, 28);
+        assert_eq!(rx.borrow().style.margin, 28);
         task.abort();
     }
 
@@ -1059,7 +1082,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(600)).await;
             // Closing the connection makes the controller flush once more.
         });
-        let (tx, _rx) = tokio::sync::watch::channel(style_24());
+        let (tx, _rx) = tokio::sync::watch::channel(Placed::plain(style_24()));
         let task = tokio::spawn(run_style_controller(
             sock,
             style_24(),
@@ -1086,7 +1109,7 @@ mod tests {
             read_lines(&mut r, 3).await;
             // Dropped here, inside the debounce window.
         });
-        let (tx, _rx) = tokio::sync::watch::channel(style_24());
+        let (tx, _rx) = tokio::sync::watch::channel(Placed::plain(style_24()));
         let task = tokio::spawn(run_style_controller(
             sock,
             style_24(),
@@ -1120,12 +1143,12 @@ mod tests {
             (before, after)
         });
         let style = SubtitleStyle::default();
-        let (tx, rx) = tokio::sync::watch::channel(style.clone());
+        let (tx, rx) = tokio::sync::watch::channel(Placed::plain(style.clone()));
         let task = tokio::spawn(run_blur_observer_live(sock, rx, "/s.glsl".into()));
         ready_rx.await.unwrap();
         let mut lifted = style.clone();
         lifted.margin = 140;
-        tx.send_replace(lifted);
+        tx.send_replace(Placed::plain(lifted));
         let (before, after) = server.await.unwrap();
         let y1 = |v: &[String]| -> f32 {
             let l = v.iter().find(|l| l.contains("box_y1=")).unwrap();

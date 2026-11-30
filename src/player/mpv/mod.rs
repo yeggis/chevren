@@ -100,8 +100,9 @@ pub fn mpv_args_at(
     let mut args = vec![
         format!("--input-ipc-server={}", socket.display()),
         "--force-window=yes".to_string(),
-        // Keep subtitles inside the video frame (the box relies on it).
-        "--sub-use-margins=no".to_string(),
+        // Subtitles may sit in the black bars; the margin is then measured from
+        // the window edge and chevren keeps the video-relative maths itself.
+        "--sub-use-margins=yes".to_string(),
         format!("--sub-font={}", style.font),
         format!("--sub-font-size={}", style.font_size),
         format!(
@@ -592,15 +593,124 @@ pub fn blur_action(text: &str, active: bool) -> BlurAction {
     }
 }
 
-/// Bottom margin (720-px space) that clears the player's control bar; the
-/// subtitle sits at least this high while the bar is showing.
-pub const OSC_LIFT_MARGIN: u32 = 100;
+/// Gap kept between the subtitle block and the control bar (real px).
+const CLEAR_GAP_PX: f32 = 8.0;
+/// The `margin` a style has by default; in the black bar `r`/`R` move the
+/// subtitle by the difference to it.
+const BASE_MARGIN: u32 = 24;
+/// The block that must fit in a black bar: the most lines a cue has.
+const BAR_LINES: usize = 2;
+
+/// Window geometry from mpv's `osd-dimensions` (real px).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dims {
+    pub win_h: f32,
+    /// Black bar above / below the video.
+    pub mt: f32,
+    pub mb: f32,
+}
+
+impl Dims {
+    /// `None` while mpv reports no size.
+    pub fn from_osd_dimensions(v: &serde_json::Value) -> Option<Dims> {
+        let n = |k: &str| v[k].as_f64().unwrap_or(0.0) as f32;
+        let d = Dims {
+            win_h: n("h"),
+            mt: n("mt").max(0.0),
+            mb: n("mb").max(0.0),
+        };
+        (d.win_h > 0.0 && d.win_h - d.mt - d.mb > 0.0).then_some(d)
+    }
+
+    fn scale(&self) -> f32 {
+        self.win_h / OSD_HEIGHT
+    }
+}
+
+/// Where the subtitle goes and what the glass box must follow.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    /// The style to draw: its `margin` is the distance from the video edge
+    /// (720 space), lift included. Meaningless when `in_bar`.
+    pub style: SubtitleStyle,
+    /// Value for mpv's `sub-margin-y` (720 space): with `sub-use-margins` it
+    /// is measured from the window edge, black bars included.
+    pub mpv_margin: u32,
+    /// The subtitle sits in a black bar: no box over the video is drawn.
+    pub in_bar: bool,
+}
+
+impl Placed {
+    /// The style as configured, with no window known.
+    pub fn plain(style: SubtitleStyle) -> Placed {
+        Placed {
+            mpv_margin: style.margin,
+            style,
+            in_bar: false,
+        }
+    }
+}
+
+/// (height of a `lines`-line subtitle block, its padding below the text) in
+/// real px, box padding and text edge included.
+fn block_px(style: &SubtitleStyle, k: f32, lines: usize) -> (f32, f32) {
+    let size = style.font_size * k;
+    let pad = style.padding_y * size + edge_extent(style) * k;
+    (lines as f32 * size * BAND_LINE_HEIGHT + 2.0 * pad, pad)
+}
+
+/// Decides where the bottom subtitle goes, taking as little of the picture as
+/// possible: in a black bar that holds the block above the control zone
+/// (never moves); otherwise at the configured margin, lifted by exactly the
+/// overlap with the control zone while `controls_visible`.
+pub fn place(base: &SubtitleStyle, dims: Option<Dims>, controls_visible: bool) -> Placed {
+    let Some(d) = dims else {
+        return Placed::plain(base.clone());
+    };
+    let k = d.scale();
+    if base.position == Position::Top {
+        return Placed {
+            style: base.clone(),
+            mpv_margin: base.margin + (d.mt / k).round() as u32,
+            in_bar: false,
+        };
+    }
+    let controls = base.controls_px as f32;
+    let (block2, pad) = block_px(base, k, BAR_LINES);
+    if d.mb >= controls + CLEAR_GAP_PX + block2 {
+        // Text bottom, px above the window edge: just over the control zone,
+        // moved by r/R but never into it nor out of the bar.
+        let lowest = controls + CLEAR_GAP_PX + pad;
+        let highest = d.mb - (block2 - pad);
+        let want = lowest + (base.margin as f32 - BASE_MARGIN as f32) * k;
+        return Placed {
+            style: base.clone(),
+            mpv_margin: (want.clamp(lowest, highest.max(lowest)) / k).round() as u32,
+            in_bar: true,
+        };
+    }
+    // In the picture. Block bottom, px above the window edge:
+    let bottom = d.mb + base.margin as f32 * k - pad;
+    let lift = if controls_visible && bottom < controls {
+        ((controls + CLEAR_GAP_PX - bottom) / k).ceil() as u32
+    } else {
+        0
+    };
+    let mut style = base.clone();
+    style.margin += lift;
+    Placed {
+        mpv_margin: style.margin + (d.mb / k).round() as u32,
+        style,
+        in_bar: false,
+    }
+}
+
 /// The bar stays up this long after the mouse last moved (OSC and uosc hide
 /// after about one second of rest).
 const OSC_HOLD: Duration = Duration::from_millis(1500);
-/// Mouse in the bottom part of the window (fraction of its height) keeps the
-/// bar up.
-const OSC_ZONE: f32 = 0.22;
+/// A mouse resting this many control-bar heights above the bottom edge keeps
+/// the bar up (uosc shows it on proximity).
+const OSC_ZONE_BARS: f32 = 2.0;
 
 /// Guesses whether the control bar is showing from the mouse alone: mpv
 /// exposes no "bar visible" property that works for both its own OSC and
@@ -611,12 +721,14 @@ pub struct OscTracker {
     pos: Option<(i64, i64)>,
     hover: bool,
     win_h: f32,
+    controls_px: f32,
     last_move: Option<tokio::time::Instant>,
 }
 
 impl OscTracker {
-    pub fn on_window_height(&mut self, h: f32) {
+    pub fn on_window(&mut self, h: f32, controls_px: u32) {
         self.win_h = h;
+        self.controls_px = controls_px as f32;
     }
 
     /// A `mouse-pos` update (`{"x":..,"y":..,"hover":..}`).
@@ -640,7 +752,7 @@ impl OscTracker {
         self.win_h > 0.0
             && self
                 .pos
-                .is_some_and(|(_, y)| y as f32 >= self.win_h * (1.0 - OSC_ZONE))
+                .is_some_and(|(_, y)| y as f32 >= self.win_h - self.controls_px * OSC_ZONE_BARS)
     }
 
     pub fn lifted(&self, now: tokio::time::Instant) -> bool {
@@ -656,15 +768,6 @@ impl OscTracker {
         let t = self.last_move? + OSC_HOLD;
         (self.hover && !self.in_zone() && t > now).then_some(t)
     }
-}
-
-/// `style` raised above the control bar while it shows (bottom subtitles only).
-pub fn lifted_style(base: &SubtitleStyle, lifted: bool) -> SubtitleStyle {
-    let mut s = base.clone();
-    if lifted && s.position == Position::Bottom {
-        s.margin = s.margin.max(OSC_LIFT_MARGIN);
-    }
-    s
 }
 
 /// Live adjustments the user can make with the keyboard.
@@ -754,17 +857,21 @@ pub fn overrides_after(
 
 /// IPC lines that put `style`'s height and size on screen, and a `show-text`
 /// with `osd` when given.
-pub fn style_commands(style: &SubtitleStyle, osd: Option<&str>) -> Vec<String> {
+pub fn style_commands(placed: &Placed, osd: Option<&str>) -> Vec<String> {
     let mut v = vec![
         command_json(
-            &["set_property", "sub-margin-y", &style.margin.to_string()],
+            &[
+                "set_property",
+                "sub-margin-y",
+                &placed.mpv_margin.to_string(),
+            ],
             0,
         ),
         command_json(
             &[
                 "set_property",
                 "sub-font-size",
-                &style.font_size.to_string(),
+                &placed.style.font_size.to_string(),
             ],
             0,
         ),
@@ -957,7 +1064,7 @@ mod tests {
             vec![
                 "--input-ipc-server=/s.sock",
                 "--force-window=yes",
-                "--sub-use-margins=no",
+                "--sub-use-margins=yes",
                 "--sub-font=sans-serif",
                 "--sub-font-size=30",
                 "--sub-color=#FFFFFFFF",
@@ -1544,44 +1651,162 @@ mod tests {
         serde_json::json!({"x": x, "y": y, "hover": hover})
     }
 
+    /// The default control bar height in real px.
+    const CTRL: f32 = crate::config::DEFAULT_CONTROLS_PX as f32;
+
+    /// Glass preset, default control bar.
+    fn glass() -> SubtitleStyle {
+        SubtitleStyle::default()
+    }
+
+    /// Window of height `h` whose video leaves `bar` px black above and below.
+    fn dims(h: f32, bar: f32) -> Option<Dims> {
+        Some(Dims {
+            win_h: h,
+            mt: bar,
+            mb: bar,
+        })
+    }
+
+    /// Real px between the window's bottom edge and the bottom of the block.
+    fn block_bottom(p: &Placed, d: Dims) -> f32 {
+        let k = d.win_h / 720.0;
+        let (_, pad) = block_px(&p.style, k, 1);
+        p.mpv_margin as f32 * k - pad
+    }
+
     #[test]
-    fn lifted_style_raises_only_bottom_subtitles_and_never_lowers() {
-        let mut s = classic();
-        s.margin = 24;
-        assert_eq!(lifted_style(&s, false), s);
-        assert_eq!(lifted_style(&s, true).margin, OSC_LIFT_MARGIN);
-        s.margin = 180;
-        assert_eq!(lifted_style(&s, true).margin, 180);
-        s.position = Position::Top;
-        s.margin = 24;
-        assert_eq!(lifted_style(&s, true).margin, 24);
+    fn letterboxed_window_puts_subtitle_in_the_bar_and_hover_changes_nothing() {
+        // 1000 px window, 290 px bars: a two-line block and the controls fit.
+        let d = dims(1000.0, 290.0);
+        let rest = place(&glass(), d, false);
+        let hover = place(&glass(), d, true);
+        assert!(rest.in_bar);
+        assert_eq!(rest, hover);
+        let dd = d.unwrap();
+        let k = dd.win_h / 720.0;
+        let (block2, _) = block_px(&glass(), k, 2);
+        let bottom = block_bottom(&rest, dd);
+        assert!(
+            (CTRL..=CTRL + CLEAR_GAP_PX + 2.0).contains(&bottom),
+            "{bottom}"
+        );
+        assert!(bottom + block2 <= dd.mb, "block inside the bar");
+    }
+
+    #[test]
+    fn user_window_whose_bar_is_too_small_for_two_lines_never_lifts() {
+        // 1679x1390 with 223 px bars: no room in the bar for two lines plus
+        // the controls, but the in-picture subtitle already clears them.
+        let d = dims(1390.0, 223.0);
+        let p = place(&glass(), d, true);
+        assert!(!p.in_bar);
+        assert_eq!(p, place(&glass(), d, false));
+        assert_eq!(p.style.margin, 24);
+        // Measured from the window edge: the bar plus the margin.
+        assert_eq!(
+            p.mpv_margin,
+            24 + (223.0_f32 / (1390.0 / 720.0)).round() as u32
+        );
+    }
+
+    #[test]
+    fn full_frame_lifts_by_exactly_the_overlap() {
+        let d = dims(720.0, 0.0);
+        let rest = place(&glass(), d, false);
+        assert_eq!((rest.style.margin, rest.mpv_margin), (24, 24));
+        let up = place(&glass(), d, true);
+        let dd = d.unwrap();
+        // The block's bottom ends up just above the control zone (gap, plus
+        // at most one px of integer rounding), not at a fixed height.
+        let bottom = block_bottom(&up, dd);
+        assert!(bottom >= CTRL + CLEAR_GAP_PX - 0.01, "{bottom}");
+        assert!(bottom <= CTRL + CLEAR_GAP_PX + 1.0, "{bottom}");
+        assert!(up.style.margin > 24 && up.style.margin < 100 + 24);
+    }
+
+    #[test]
+    fn tiny_bar_falls_back_to_the_picture_and_lifts_only_the_remaining_overlap() {
+        let d = dims(720.0, 40.0);
+        let rest = place(&glass(), d, false);
+        assert!(!rest.in_bar);
+        assert_eq!(rest.mpv_margin, 24 + 40);
+        let up = place(&glass(), d, true);
+        let full = place(&glass(), dims(720.0, 0.0), true);
+        // The bar already covers part of the overlap: lift is smaller.
+        assert!(up.style.margin > 24 && up.style.margin < full.style.margin);
+        let bottom = block_bottom(&up, d.unwrap());
+        assert!((CTRL + CLEAR_GAP_PX - 0.01..=CTRL + CLEAR_GAP_PX + 1.0).contains(&bottom));
+    }
+
+    #[test]
+    fn resizing_recomputes_the_placement() {
+        let tall = place(&glass(), dims(1000.0, 290.0), false);
+        assert!(tall.in_bar);
+        // Fullscreen with matching aspect: no bars, back into the picture.
+        let full = place(&glass(), dims(1000.0, 0.0), true);
+        assert!(!full.in_bar && full.style.margin > 24);
+        // Bar too short for the controls plus a block.
+        assert!(!place(&glass(), dims(1000.0, 150.0), true).in_bar);
+        // Unknown size: the configured style, untouched.
+        assert_eq!(place(&glass(), None, true), Placed::plain(glass()));
+    }
+
+    #[test]
+    fn raise_lower_move_relative_to_the_chosen_placement() {
+        let d = dims(1000.0, 290.0);
+        let base = place(&glass(), d, false);
+        let mut s = glass();
+        s.margin = 32;
+        let up = place(&s, d, false);
+        assert!(up.in_bar && up.mpv_margin > base.mpv_margin);
+        s.margin = 0;
+        // Never down into the control zone.
+        assert_eq!(place(&s, d, false).mpv_margin, base.mpv_margin);
+        // In the picture the margin is simply the style's.
+        let mut s = glass();
+        s.margin = 40;
+        assert_eq!(place(&s, dims(720.0, 0.0), false).mpv_margin, 40);
+    }
+
+    #[test]
+    fn controls_px_config_moves_the_lift() {
+        let mut s = glass();
+        s.controls_px = 40;
+        let small = place(&s, dims(720.0, 0.0), true);
+        let big = place(&glass(), dims(720.0, 0.0), true);
+        assert!(small.style.margin < big.style.margin);
+        s.controls_px = 0;
+        // No controls at all: nothing to lift for.
+        assert_eq!(place(&s, dims(720.0, 0.0), true).style.margin, 24);
     }
 
     #[test]
     fn lifted_margin_moves_glass_box_and_blur_band_up() {
-        let s = SubtitleStyle {
-            margin: 24,
-            ..SubtitleStyle::default()
-        };
+        let s = glass();
         let frame = Frame::filling(1280.0, 720.0);
+        let up_style = place(&s, dims(720.0, 0.0), true).style;
         let low = glass_rect("hi", &s, &Measure::estimate(), frame);
-        let up = glass_rect("hi", &lifted_style(&s, true), &Measure::estimate(), frame);
+        let up = glass_rect("hi", &up_style, &Measure::estimate(), frame);
         assert!(up.y1 < low.y1 && up.y0 < low.y0);
         let (t0, b0) = band_fractions(2, &s, frame);
-        let (t1, b1) = band_fractions(2, &lifted_style(&s, true), frame);
+        let (t1, b1) = band_fractions(2, &up_style, frame);
         assert!(t1 < t0 && b1 < b0);
-        // Bottom edge sits exactly OSC_LIFT_MARGIN above the frame's bottom
-        // (plus the half-line padding of the band).
-        let line_h = s.font_size * BAND_LINE_HEIGHT;
-        let want = (720.0 - OSC_LIFT_MARGIN as f32 + line_h / 2.0) / 720.0;
-        assert!((b1 - want).abs() < 1e-4, "{b1} vs {want}");
+    }
+
+    #[test]
+    fn dims_come_from_osd_dimensions() {
+        let v = serde_json::json!({"w":1679,"h":1390,"mt":223,"mb":224,"ml":0,"mr":0});
+        let d = Dims::from_osd_dimensions(&v).unwrap();
+        assert_eq!((d.win_h, d.mt, d.mb), (1390.0, 223.0, 224.0));
+        assert!(Dims::from_osd_dimensions(&serde_json::json!({"w":0,"h":0})).is_none());
     }
 
     #[test]
     fn osc_tracker_lifts_on_motion_holds_then_releases() {
         let t0 = tokio::time::Instant::now();
         let mut t = OscTracker::default();
-        t.on_window_height(720.0);
+        t.on_window(720.0, 90);
         assert!(!t.lifted(t0));
         t.on_mouse(&mouse(10, 10, true), t0);
         assert!(t.lifted(t0));
@@ -1600,7 +1825,7 @@ mod tests {
         let t0 = tokio::time::Instant::now();
         let later = t0 + Duration::from_secs(60);
         let mut t = OscTracker::default();
-        t.on_window_height(720.0);
+        t.on_window(720.0, 90);
         t.on_mouse(&mouse(10, 700, true), t0);
         assert!(t.lifted(later));
         assert_eq!(t.release_at(later), None);
@@ -1680,10 +1905,12 @@ mod tests {
     fn style_commands_set_height_and_size_then_osd() {
         let mut s = classic();
         s.margin = 55;
-        let c = style_commands(&s, Some("x"));
+        let mut p = Placed::plain(s);
+        p.mpv_margin = 55;
+        let c = style_commands(&p, Some("x"));
         assert!(c[0].contains("sub-margin-y") && c[0].contains("\"55\""));
         assert!(c[1].contains("sub-font-size"));
         assert!(c[2].contains("show-text"));
-        assert_eq!(style_commands(&s, None).len(), 2);
+        assert_eq!(style_commands(&p, None).len(), 2);
     }
 }

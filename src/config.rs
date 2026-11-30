@@ -160,6 +160,9 @@ pub struct SubtitleStyle {
     pub position: Position,
     /// Distance from the video edge, in the 720-px scaled space.
     pub margin: u32,
+    /// Height in real px of the player's control bar at the bottom of the
+    /// window (uosc / mpv OSC); the subtitle keeps clear of it.
+    pub controls_px: u32,
     /// Backdrop blur radius in px of the 720-px scaled space, 0 (off) to 40.
     pub blur: u32,
 }
@@ -185,6 +188,7 @@ impl Preset {
             shadow_opacity: 0.8,
             position: Position::Bottom,
             margin: 24,
+            controls_px: DEFAULT_CONTROLS_PX,
             blur: 0,
         };
         match self {
@@ -224,6 +228,11 @@ impl Preset {
         }
     }
 }
+
+/// Default height of the player's control bar in real px (uosc: about 95).
+pub const DEFAULT_CONTROLS_PX: u32 = 100;
+/// Upper bound accepted for `controls_px`.
+pub const CONTROLS_PX_MAX: u32 = 400;
 
 /// `%` of the video height → mpv's 720-px scaled space.
 fn percent_to_scaled(pct: f32) -> f32 {
@@ -285,6 +294,7 @@ struct RawSubtitle {
     border_opacity: Option<f32>,
     position: Option<String>,
     margin: Option<u32>,
+    controls_px: Option<u32>,
     blur: Option<u32>,
     // Plan 1b keys, still read.
     style: Option<String>,
@@ -458,6 +468,10 @@ impl TryFrom<RawSubtitle> for SubtitleStyle {
         if blur > 40 {
             return Err(messages::err_bad_blur(blur));
         }
+        let controls_px = r.controls_px.unwrap_or(d.controls_px);
+        if controls_px > CONTROLS_PX_MAX {
+            return Err(messages::err_bad_controls_px(controls_px, CONTROLS_PX_MAX));
+        }
         Ok(SubtitleStyle {
             preset,
             font: r.font.unwrap_or(d.font),
@@ -476,6 +490,7 @@ impl TryFrom<RawSubtitle> for SubtitleStyle {
             shadow_opacity: d.shadow_opacity,
             position,
             margin: r.margin.or(r.margin_y).unwrap_or(d.margin),
+            controls_px,
             blur,
         })
     }
@@ -724,6 +739,13 @@ mod tests {
         );
         assert_eq!(s.margin, 24);
         assert!(s.boxed());
+    }
+
+    #[test]
+    fn controls_px_defaults_reads_and_rejects_absurd_values() {
+        assert_eq!(parse_style("").unwrap().controls_px, DEFAULT_CONTROLS_PX);
+        assert_eq!(parse_style("controls_px = 64\n").unwrap().controls_px, 64);
+        assert!(parse_style("controls_px = 401\n").is_err());
     }
 
     #[test]

@@ -125,13 +125,14 @@ border_opacity = 0.15       # cam kutunun ince beyaz kenarı
 edge = "shadow"             # "none", "outline" ya da "shadow"
 position = "bottom"         # ya da "top"
 margin = 24
+controls_px = 100           # oynatıcı kontrol çubuğunun gerçek piksel yüksekliği
 ```
 
 Videoda altta gömülü altyazı varsa `position = "top"` dene. Cam kutu çalışan bir GPU çıktısı (`gpu-next`) ister; yoksa ya da gölgelendirici yüklenemez/derlenemezse chevren stderr'e bir kez uyarı yazar ve mpv'nin kendi köşeli kutusuna döner. `preset = "classic"` ile `blur > 0` eskisi gibi altyazının arkasında tam genişlikte bir şeridi bulanıklaştırır.
 
 Geçersiz renk, opaklık, boyut ya da seçenek açık bir mesajla durdurur. Eski anahtarlar `style`, `back_color`, `margin_y` hâlâ okunur; ikisi birden varsa yenisi geçerlidir.
 
-**İzlerken.** Fare pencere üzerinde hareket ederken (ya da alt kenara yakın dururken) altyazı oynatıcının kontrol çubuğunun üstüne kalkar, çubuk gizlenince geri iner. `r` / `R` altyazıyı yukarı / aşağı, `G` / `F` büyütür / küçültür (mpv'nin altyazı konumu ve ölçeği için kullandığı tuşlar); yeni değer ekranda kısa süre görünür. Değerler bir sonraki video için `config.toml`'ın yanındaki `subtitle-overrides.toml` dosyasında saklanır (anahtarlar `margin`, `font_size`; config'e dönmek için dosyayı sil). chevren `config.toml` dosyasını kendisi hiç değiştirmez.
+**İzlerken.** Altyazı görüntüden olabildiğince az yer kaplar: siyah bantlı (letterbox) pencerede alttaki bantta, kontrol çubuğunun hemen üstünde durur ve hiç oynamaz; aksi halde `margin` yüksekliğinde kalır ve yalnız kontrol çubuğu görünürken (fare pencerede hareket ediyor ya da alt kenara yakın duruyor) çubukla gerçekten çakışırsa tam çakışma kadar yukarı kalkar. `controls_px` çubuğun gerçek piksel yüksekliğidir (uosc: yaklaşık 95). `r` / `R` altyazıyı yukarı / aşağı, `G` / `F` büyütür / küçültür (mpv'nin altyazı konumu ve ölçeği için kullandığı tuşlar); yeni değer ekranda kısa süre görünür. Değerler bir sonraki video için `config.toml`'ın yanındaki `subtitle-overrides.toml` dosyasında saklanır (anahtarlar `margin`, `font_size`; config'e dönmek için dosyayı sil). chevren `config.toml` dosyasını kendisi hiç değiştirmez.
 
 ### Altyazı yerleşimi
 

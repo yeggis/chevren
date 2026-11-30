@@ -42,6 +42,7 @@ pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 # edge = "shadow"             # "none", "outline" ya da "shadow"
 # position = "bottom"         # "bottom" ya da "top"
 # margin = 24
+# controls_px = 100           # oynatıcı kontrol çubuğunun piksel yüksekliği
 # Eski anahtarlar (style, back_color, margin_y) hâlâ okunur.
 
 # Altyazı yerleşimi (profesyonel altyazı kuralları): uzun cümleler en çok
@@ -162,6 +163,9 @@ pub fn err_bad_choice(key: &str, value: &str, allowed: &str) -> String {
 }
 pub fn err_bad_blur(value: u32) -> String {
     format!("[subtitle] blur: geçersiz değer {value}; 0 ile 40 arasında olmalı")
+}
+pub fn err_bad_controls_px(value: u32, max: u32) -> String {
+    format!("[subtitle] controls_px: geçersiz değer {value}; 0 ile {max} arasında olmalı")
 }
 pub fn err_bad_range(key: &str, value: f32, min: f32, max: f32) -> String {
     format!("[subtitle] {key}: geçersiz değer {value}; {min} ile {max} arasında olmalı")

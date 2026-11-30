@@ -125,13 +125,14 @@ border_opacity = 0.15       # hairline white border of the glass box
 edge = "shadow"             # "none", "outline" or "shadow"
 position = "bottom"         # or "top"
 margin = 24
+controls_px = 100           # height of the player control bar in real px
 ```
 
 If the video has burned-in subtitles at the bottom, try `position = "top"`. The glass box needs a working GPU renderer (`gpu-next`); if it is not in use, or the shader fails to load or compile, chevren prints one warning on stderr and switches to mpv's own square background box. With `preset = "classic"`, `blur > 0` blurs a full-width band behind the subtitle as before.
 
 Invalid colours, opacities, sizes or choices stop chevren with a clear message. The older keys `style`, `back_color` and `margin_y` are still read; the new keys win when both are present.
 
-**While watching.** The subtitle lifts above the player's control bar while the mouse moves over the window (or rests near its bottom edge) and drops back when the bar hides. `r` / `R` move the subtitle up / down, `G` / `F` make it bigger / smaller (the same keys mpv uses for subtitle position and scale); an on-screen message shows the new value. The values are remembered for the next video in `subtitle-overrides.toml` next to `config.toml` (keys `margin`, `font_size`; delete the file to go back to the config). chevren never rewrites `config.toml` itself.
+**While watching.** The subtitle takes as little of the picture as possible: in a letterboxed window (black bars) it sits in the bottom bar, just above the control bar, and never moves; otherwise it stays at `margin` and, only while the control bar shows (mouse moving over the window or resting near its bottom edge) and would actually overlap it, lifts by exactly the overlap. `controls_px` is the bar height in real pixels (uosc: about 95). `r` / `R` move the subtitle up / down, `G` / `F` make it bigger / smaller (the same keys mpv uses for subtitle position and scale); an on-screen message shows the new value. The values are remembered for the next video in `subtitle-overrides.toml` next to `config.toml` (keys `margin`, `font_size`; delete the file to go back to the config). chevren never rewrites `config.toml` itself.
 
 ### Subtitle layout
 
