@@ -107,6 +107,7 @@ type PlayerFn = Box<
             &Path,
             &SubtitleStyle,
             u64,
+            &Path,
         ) -> BoxFuture<'static, Result<Box<dyn SubPlayer>, PlayerError>>
         + Send
         + Sync,
@@ -163,10 +164,11 @@ impl Deps {
                 Box::pin(async move { fetch_text(&u).await })
             }),
             chain: None,
-            player: Box::new(|media, socket, style, start_secs| {
+            player: Box::new(|media, socket, style, start_secs, overrides| {
                 let (m, s, st) = (media.to_string(), socket.to_path_buf(), style.clone());
+                let o = overrides.to_path_buf();
                 Box::pin(async move {
-                    let mpv = Mpv::launch(&m, &s, &st, start_secs).await?;
+                    let mpv = Mpv::launch(&m, &s, &st, start_secs, &o).await?;
                     Ok(Box::new(mpv) as Box<dyn SubPlayer>)
                 })
             }),
@@ -242,7 +244,8 @@ fn spawn_player(
     style: &SubtitleStyle,
     start_secs: u64,
 ) -> PlayerLaunch {
-    let fut = (deps.player)(media, socket, style, start_secs);
+    let overrides = crate::subtitle_overrides::SubtitleOverrides::path_beside(&deps.config_path);
+    let fut = (deps.player)(media, socket, style, start_secs, &overrides);
     let mut guard = LaunchGuard {
         handle: Some(tokio::spawn(fut)),
         socket: socket.to_path_buf(),
@@ -839,7 +842,7 @@ mod tests {
                 Box::pin(async move { Ok(b) })
             }),
             chain: with_chain.then(|| chain(&engine_calls)),
-            player: Box::new(|_, _, _, _| Box::pin(async { Err(PlayerError::MpvMissing) })),
+            player: Box::new(|_, _, _, _, _| Box::pin(async { Err(PlayerError::MpvMissing) })),
             transcriber: Box::new(|_| {
                 Box::pin(async { Err(AppError::Model(ModelError::Missing("m".into()))) })
             }),
@@ -879,12 +882,35 @@ mod tests {
             let v = video.clone();
             Box::pin(async move { Ok(v) })
         });
-        f.deps.player = Box::new(move |_, _, _, _| {
+        f.deps.player = Box::new(move |_, _, _, _, _| {
             o2.lock().unwrap().push("player");
             Box::pin(async { Err(PlayerError::MpvMissing) })
         });
         let _ = run("u", RunOptions::default(), &f.deps).await;
         assert_eq!(order.lock().unwrap().first(), Some(&"player"));
+    }
+
+    #[tokio::test]
+    async fn player_gets_overrides_path_beside_the_given_config_and_merged_style() {
+        let mut f = fx(info(&[]), 3, true, false);
+        std::fs::write(
+            crate::subtitle_overrides::SubtitleOverrides::path_beside(&f.deps.config_path),
+            "margin = 77\n",
+        )
+        .unwrap();
+        let seen = Arc::new(Mutex::new(None));
+        let s2 = seen.clone();
+        f.deps.player = Box::new(move |_, _, style, _, overrides| {
+            *s2.lock().unwrap() = Some((style.margin, overrides.to_path_buf()));
+            Box::pin(async { Err(PlayerError::MpvMissing) })
+        });
+        let _ = run("u", RunOptions::default(), &f.deps).await;
+        let (margin, path) = seen.lock().unwrap().clone().unwrap();
+        assert_eq!(margin, 77);
+        assert_eq!(
+            path,
+            f.deps.config_path.with_file_name("subtitle-overrides.toml")
+        );
     }
 
     #[tokio::test]
@@ -1039,7 +1065,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (sn, log) = (seen.clone(), Arc::new(Mutex::new(Vec::new())));
         let srt = f.deps.cache.srt_path("vid1", "tr");
-        f.deps.player = Box::new(move |_, _, _, _| {
+        f.deps.player = Box::new(move |_, _, _, _, _| {
             let p = SnapPlayer {
                 path: srt.clone(),
                 srt: Arc::new(Mutex::new(Vec::new())),
@@ -1067,7 +1093,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mut f = fx(info(&["en"]), 3, true, false);
         let s = seen.clone();
-        f.deps.player = Box::new(move |_, _, _, start| {
+        f.deps.player = Box::new(move |_, _, _, start, _| {
             s.lock().unwrap().push(start);
             Box::pin(async { Err(PlayerError::MpvMissing) })
         });
@@ -1168,7 +1194,7 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let (s, l) = (snaps.clone(), log.clone());
         let srt = f.deps.cache.srt_path("vid1", "tr");
-        f.deps.player = Box::new(move |_, _, _, _| {
+        f.deps.player = Box::new(move |_, _, _, _, _| {
             let p = SnapPlayer {
                 path: srt.clone(),
                 srt: s.clone(),
@@ -1661,7 +1687,7 @@ mod tests {
     fn with_player_io(f: &mut Fx, close_on: usize, reload_fails: usize) -> Arc<Mutex<Vec<String>>> {
         let log = Arc::new(Mutex::new(Vec::new()));
         let l = log.clone();
-        f.deps.player = Box::new(move |_, _, _, _| {
+        f.deps.player = Box::new(move |_, _, _, _, _| {
             let l = l.clone();
             Box::pin(async move {
                 Ok(Box::new(Fake {
@@ -1750,7 +1776,7 @@ mod tests {
         f.deps.info = Box::new(|_| Box::pin(async { Err(SourceError::Fetch("boom".into())) }));
         let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let d = dropped.clone();
-        f.deps.player = Box::new(move |_, _, _, _| {
+        f.deps.player = Box::new(move |_, _, _, _, _| {
             let flag = DropFlag(d.clone());
             Box::pin(async move {
                 let _flag = flag;

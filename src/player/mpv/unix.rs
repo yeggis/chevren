@@ -429,14 +429,37 @@ async fn run_style_controller(
         }
     }));
     let mut base = base;
-    let mut overrides = overrides_path
-        .as_deref()
-        .and_then(|p| SubtitleOverrides::load(p).ok())
-        .unwrap_or_default();
+    // Changes not written yet. The file is merged on write, so only what
+    // the user changed here is ever put into it.
+    let mut pending = SubtitleOverrides::default();
+    let mut save_at: Option<tokio::time::Instant> = None;
+    let mut warned = false;
+    let flush = |pending: &mut SubtitleOverrides, warned: &mut bool| {
+        let Some(path) = overrides_path.as_deref() else {
+            return;
+        };
+        if *pending == SubtitleOverrides::default() {
+            return;
+        }
+        match pending.save(path) {
+            Ok(()) => *pending = SubtitleOverrides::default(),
+            Err(e) => {
+                // An unreadable file is kept as it is; say so once.
+                if !*warned {
+                    *warned = true;
+                    eprintln!(
+                        "{}",
+                        crate::messages::warn_overrides_not_saved(&e.to_string())
+                    );
+                }
+            }
+        }
+    };
     let mut tracker = OscTracker::default();
     let mut shown = base.clone();
     loop {
-        let release = tracker.release_at(std::time::Instant::now());
+        let now = tokio::time::Instant::now();
+        let release = tracker.release_at(now);
         let line = tokio::select! {
             l = rx.recv() => match l {
                 Some(l) => l,
@@ -444,13 +467,23 @@ async fn run_style_controller(
             },
             () = async {
                 match release {
-                    Some(t) => tokio::time::sleep_until(tokio::time::Instant::from_std(t)).await,
+                    Some(t) => tokio::time::sleep_until(t).await,
                     None => std::future::pending().await,
                 }
             } => String::new(),
+            () = async {
+                match save_at {
+                    Some(t) => tokio::time::sleep_until(t).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                save_at = None;
+                flush(&mut pending, &mut warned);
+                continue;
+            }
         };
-        let now = std::time::Instant::now();
-        let mut osd: Option<String> = None;
+        let now = tokio::time::Instant::now();
+        let mut pressed: Option<(StyleKey, String)> = None;
         if let Some((name, data)) = parse_property_change(&line) {
             match name.as_str() {
                 "mouse-pos" => tracker.on_mouse(&data, now),
@@ -461,18 +494,27 @@ async fn run_style_controller(
             }
         } else if let Some(key) = parse_style_key(&line) {
             let (new, text) = adjust_style(&base, key);
-            osd = Some(text);
+            pressed = Some((key, text));
             if new != base {
                 base = new;
-                overrides = overrides_after(overrides, &base, key);
-                if let Some(Err(e)) = overrides_path.as_deref().map(|p| overrides.save(p)) {
-                    debug_warn(&format!("could not save subtitle overrides: {e}"));
-                }
+                pending = overrides_after(pending, &base, key);
+                save_at = Some(now + SAVE_DEBOUNCE);
             }
         } else if !line.is_empty() {
             continue;
         }
         let want = lifted_style(&base, tracker.lifted(now));
+        // A height change hidden under the lifted bar says so.
+        let osd = pressed.map(|(key, text)| {
+            let hidden = want == shown
+                && matches!(key, StyleKey::Raise | StyleKey::Lower)
+                && want.margin != base.margin;
+            if hidden {
+                crate::messages::osd_sub_height_pending(base.margin)
+            } else {
+                text
+            }
+        });
         let mut out = String::new();
         if want != shown {
             out = style_commands(&want, osd.as_deref()).concat();
@@ -485,7 +527,12 @@ async fn run_style_controller(
             break;
         }
     }
+    // mpv went away: write what is still waiting.
+    flush(&mut pending, &mut warned);
 }
+
+/// Overrides are written this long after the last key press.
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 
 /// Aborts its task when dropped.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
@@ -907,8 +954,125 @@ mod tests {
         got
     }
 
-    #[tokio::test]
-    async fn controller_lifts_for_mouse_follows_keys_and_saves_overrides() {
+    /// Like `read_n` without the timeout: for paused-time tests, where a
+    /// timeout would fire as soon as the runtime idles.
+    async fn read_lines(r: &mut BufReader<tokio::net::UnixStream>, n: usize) -> Vec<String> {
+        let mut got = Vec::new();
+        for _ in 0..n {
+            let mut l = String::new();
+            r.read_line(&mut l).await.unwrap();
+            got.push(l);
+        }
+        got
+    }
+
+    const DIMS: &str = "{\"event\":\"property-change\",\"name\":\"osd-dimensions\",\"data\":{\"w\":1280,\"h\":720,\"ml\":0,\"mr\":0,\"mt\":0,\"mb\":0}}\n";
+    const MOVED: &str = "{\"event\":\"property-change\",\"name\":\"mouse-pos\",\"data\":{\"x\":50,\"y\":100,\"hover\":true}}\n";
+    const LEFT: &str = "{\"event\":\"property-change\",\"name\":\"mouse-pos\",\"data\":{\"x\":0,\"y\":0,\"hover\":false}}\n";
+    const RAISE: &str = "{\"event\":\"client-message\",\"args\":[\"chevren-sub-raise\"]}\n";
+
+    fn style_24() -> SubtitleStyle {
+        SubtitleStyle {
+            margin: 24,
+            ..SubtitleStyle::default()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn controller_lifts_holds_expires_debounces_save_and_keeps_osd_honest() {
+        use crate::subtitle_overrides::SubtitleOverrides;
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("m.sock");
+        let saved = dir.path().join("subtitle-overrides.toml");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let saved2 = saved.clone();
+        let server = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut r = BufReader::new(s);
+            // 2 observes + 4 keybinds.
+            let hello = read_lines(&mut r, 6).await;
+            r.get_mut().write_all(DIMS.as_bytes()).await.unwrap();
+            r.get_mut().write_all(MOVED.as_bytes()).await.unwrap();
+            let lifted = read_lines(&mut r, 2).await;
+            r.get_mut().write_all(RAISE.as_bytes()).await.unwrap();
+            let osd = read_lines(&mut r, 1).await;
+            // Debounced: nothing on disk until 500 ms of no key presses.
+            let early = saved2.exists();
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let written = SubtitleOverrides::load(&saved2).unwrap();
+            // No more mouse motion: the 1.5 s hold runs out by itself and
+            // the subtitle drops to the raised base margin.
+            let back = read_lines(&mut r, 2).await;
+            // Mouse again, then leaving the window.
+            r.get_mut().write_all(b"{\"event\":\"property-change\",\"name\":\"mouse-pos\",\"data\":{\"x\":51,\"y\":100,\"hover\":true}}\n").await.unwrap();
+            let up_again = read_lines(&mut r, 2).await;
+            r.get_mut().write_all(LEFT.as_bytes()).await.unwrap();
+            let down_again = read_lines(&mut r, 2).await;
+            (
+                hello, lifted, osd, early, written, back, up_again, down_again,
+            )
+        });
+        let (tx, rx) = tokio::sync::watch::channel(style_24());
+        let task = tokio::spawn(run_style_controller(
+            sock,
+            style_24(),
+            Some(saved.clone()),
+            tx,
+        ));
+        let (hello, lifted, osd, early, written, back, up_again, down_again) =
+            server.await.unwrap();
+        assert!(hello[0].contains("mouse-pos") && hello[1].contains("osd-dimensions"));
+        assert!(hello[2].contains("keybind") && hello[2].contains("\"r\""));
+        assert!(lifted[0].contains("sub-margin-y") && lifted[0].contains("\"100\""));
+        // Hidden under the bar: the message says so instead of claiming it.
+        assert!(
+            osd[0].contains("show-text") && osd[0].contains("28"),
+            "{osd:?}"
+        );
+        assert!(osd[0].contains("kapan"), "{osd:?}");
+        assert!(!early);
+        assert_eq!(written.margin, Some(28));
+        assert!(
+            back[0].contains("sub-margin-y") && back[0].contains("\"28\""),
+            "{back:?}"
+        );
+        assert!(up_again[0].contains("\"100\""));
+        assert!(down_again[0].contains("\"28\""));
+        assert_eq!(rx.borrow().margin, 28);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn controller_never_overwrites_an_unreadable_overrides_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("m.sock");
+        let saved = dir.path().join("subtitle-overrides.toml");
+        std::fs::write(&saved, "margin = [oops\n").unwrap();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut r = BufReader::new(s);
+            read_lines(&mut r, 6).await;
+            r.get_mut().write_all(RAISE.as_bytes()).await.unwrap();
+            // margin, size, osd
+            read_lines(&mut r, 3).await;
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            // Closing the connection makes the controller flush once more.
+        });
+        let (tx, _rx) = tokio::sync::watch::channel(style_24());
+        let task = tokio::spawn(run_style_controller(
+            sock,
+            style_24(),
+            Some(saved.clone()),
+            tx,
+        ));
+        server.await.unwrap();
+        task.await.unwrap();
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "margin = [oops\n");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn controller_writes_pending_overrides_when_mpv_goes_away() {
         use crate::subtitle_overrides::SubtitleOverrides;
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("m.sock");
@@ -917,54 +1081,21 @@ mod tests {
         let server = tokio::spawn(async move {
             let (s, _) = listener.accept().await.unwrap();
             let mut r = BufReader::new(s);
-            // 2 observes + 4 keybinds.
-            let hello = read_n(&mut r, 6).await;
-            let w = r.get_mut();
-            let dims = "{\"event\":\"property-change\",\"name\":\"osd-dimensions\",\"data\":{\"w\":1280,\"h\":720,\"ml\":0,\"mr\":0,\"mt\":0,\"mb\":0}}\n";
-            let moved = "{\"event\":\"property-change\",\"name\":\"mouse-pos\",\"data\":{\"x\":50,\"y\":100,\"hover\":true}}\n";
-            w.write_all(dims.as_bytes()).await.unwrap();
-            w.write_all(moved.as_bytes()).await.unwrap();
-            let lifted = read_n(&mut r, 2).await;
-            let key = "{\"event\":\"client-message\",\"args\":[\"chevren-sub-raise\"]}\n";
-            r.get_mut().write_all(key.as_bytes()).await.unwrap();
-            let osd = read_n(&mut r, 1).await;
-            let left = "{\"event\":\"property-change\",\"name\":\"mouse-pos\",\"data\":{\"x\":0,\"y\":0,\"hover\":false}}\n";
-            r.get_mut().write_all(left.as_bytes()).await.unwrap();
-            let back = read_n(&mut r, 2).await;
-            (hello, lifted, osd, back)
+            read_lines(&mut r, 6).await;
+            r.get_mut().write_all(RAISE.as_bytes()).await.unwrap();
+            read_lines(&mut r, 3).await;
+            // Dropped here, inside the debounce window.
         });
-        let base = SubtitleStyle {
-            margin: 24,
-            ..SubtitleStyle::default()
-        };
-        let (tx, rx) = tokio::sync::watch::channel(base.clone());
+        let (tx, _rx) = tokio::sync::watch::channel(style_24());
         let task = tokio::spawn(run_style_controller(
             sock,
-            base.clone(),
+            style_24(),
             Some(saved.clone()),
             tx,
         ));
-        let (hello, lifted, osd, back) = server.await.unwrap();
-        assert!(hello[0].contains("mouse-pos") && hello[1].contains("osd-dimensions"));
-        assert!(hello[2].contains("keybind") && hello[2].contains("\"r\""));
-        assert!(lifted[0].contains("sub-margin-y") && lifted[0].contains("\"100\""));
-        assert!(
-            osd[0].contains("show-text") && osd[0].contains("28"),
-            "{osd:?}"
-        );
-        assert!(
-            back[0].contains("sub-margin-y") && back[0].contains("\"28\""),
-            "{back:?}"
-        );
-        assert_eq!(rx.borrow().margin, 28);
-        assert_eq!(
-            SubtitleOverrides::load(&saved).unwrap(),
-            SubtitleOverrides {
-                margin: Some(28),
-                font_size: None
-            }
-        );
-        task.abort();
+        server.await.unwrap();
+        task.await.unwrap();
+        assert_eq!(SubtitleOverrides::load(&saved).unwrap().margin, Some(28));
     }
 
     #[tokio::test]

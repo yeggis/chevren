@@ -611,7 +611,7 @@ pub struct OscTracker {
     pos: Option<(i64, i64)>,
     hover: bool,
     win_h: f32,
-    last_move: Option<std::time::Instant>,
+    last_move: Option<tokio::time::Instant>,
 }
 
 impl OscTracker {
@@ -620,7 +620,7 @@ impl OscTracker {
     }
 
     /// A `mouse-pos` update (`{"x":..,"y":..,"hover":..}`).
-    pub fn on_mouse(&mut self, v: &serde_json::Value, now: std::time::Instant) {
+    pub fn on_mouse(&mut self, v: &serde_json::Value, now: tokio::time::Instant) {
         let hover = v["hover"].as_bool().unwrap_or(false);
         let pos = (
             v["x"].as_f64().unwrap_or(0.0) as i64,
@@ -643,7 +643,7 @@ impl OscTracker {
                 .is_some_and(|(_, y)| y as f32 >= self.win_h * (1.0 - OSC_ZONE))
     }
 
-    pub fn lifted(&self, now: std::time::Instant) -> bool {
+    pub fn lifted(&self, now: tokio::time::Instant) -> bool {
         self.hover
             && (self.in_zone()
                 || self
@@ -652,7 +652,7 @@ impl OscTracker {
     }
 
     /// When `lifted` next turns false by itself (the hold running out).
-    pub fn release_at(&self, now: std::time::Instant) -> Option<std::time::Instant> {
+    pub fn release_at(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
         let t = self.last_move? + OSC_HOLD;
         (self.hover && !self.in_zone() && t > now).then_some(t)
     }
@@ -718,7 +718,7 @@ pub fn adjust_style(base: &SubtitleStyle, key: StyleKey) -> (SubtitleStyle, Stri
         _ => None,
     };
     match toward_edge {
-        Some(true) => s.margin = (s.margin + MARGIN_STEP).min(MARGIN_MAX),
+        Some(true) => s.margin = (s.margin + MARGIN_STEP).min(MARGIN_MAX.max(s.margin)),
         Some(false) => s.margin = s.margin.saturating_sub(MARGIN_STEP),
         None => {
             let d = if key == StyleKey::Bigger {
@@ -811,6 +811,7 @@ impl Mpv {
         socket: &Path,
         style: &SubtitleStyle,
         start_secs: u64,
+        overrides: &Path,
     ) -> Result<Mpv, PlayerError> {
         let _ = std::fs::remove_file(socket);
         // Blur needs the shader on disk before mpv starts.
@@ -855,11 +856,12 @@ impl Mpv {
             }
             match MpvIpc::connect(socket).await {
                 Ok(ipc) => {
-                    let overrides = crate::subtitle_overrides::SubtitleOverrides::path_beside(
-                        &crate::config::Config::default_path(),
+                    let observers = spawn_observers(
+                        socket,
+                        style,
+                        shader_file.as_deref(),
+                        Some(overrides.to_path_buf()),
                     );
-                    let observers =
-                        spawn_observers(socket, style, shader_file.as_deref(), Some(overrides));
                     return Ok(Mpv {
                         child,
                         ipc,
@@ -913,8 +915,15 @@ impl SubPlayer for Mpv {
     }
     async fn wait(&mut self) {
         let _ = self.child.wait().await;
-        for h in self.observers.drain(..) {
-            h.abort();
+        // The observers end on their own once mpv closes the socket; the
+        // style controller writes pending overrides on the way out.
+        for mut h in self.observers.drain(..) {
+            if tokio::time::timeout(Duration::from_secs(1), &mut h)
+                .await
+                .is_err()
+            {
+                h.abort();
+            }
         }
         if let Some(f) = self.shader_file.take() {
             let _ = std::fs::remove_file(f);
@@ -1570,7 +1579,7 @@ mod tests {
 
     #[test]
     fn osc_tracker_lifts_on_motion_holds_then_releases() {
-        let t0 = std::time::Instant::now();
+        let t0 = tokio::time::Instant::now();
         let mut t = OscTracker::default();
         t.on_window_height(720.0);
         assert!(!t.lifted(t0));
@@ -1588,7 +1597,7 @@ mod tests {
 
     #[test]
     fn osc_tracker_stays_up_in_bottom_zone_and_drops_when_mouse_leaves() {
-        let t0 = std::time::Instant::now();
+        let t0 = tokio::time::Instant::now();
         let later = t0 + Duration::from_secs(60);
         let mut t = OscTracker::default();
         t.on_window_height(720.0);
@@ -1623,6 +1632,13 @@ mod tests {
         s.position = Position::Top;
         s.margin = 24;
         assert_eq!(adjust_style(&s, StyleKey::Raise).0.margin, 20);
+    }
+
+    #[test]
+    fn raising_a_config_margin_above_the_clamp_never_jumps_down() {
+        let mut s = classic();
+        s.margin = 400;
+        assert_eq!(adjust_style(&s, StyleKey::Raise).0.margin, 400);
     }
 
     #[test]

@@ -326,3 +326,9 @@ pub fn osd_sub_height(margin: u32) -> String {
 pub fn osd_sub_size(size: f32) -> String {
     format!("Altyazı boyutu: {size:.0}")
 }
+pub fn warn_overrides_not_saved(why: &str) -> String {
+    format!("uyarı: altyazı ayarı kaydedilemedi, dosya olduğu gibi bırakıldı: {why}")
+}
+pub fn osd_sub_height_pending(margin: u32) -> String {
+    format!("Altyazı yüksekliği: {margin} (kontrol çubuğu kapanınca görünür)")
+}

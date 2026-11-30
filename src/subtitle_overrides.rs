@@ -33,27 +33,49 @@ impl SubtitleOverrides {
         config_path.with_file_name(FILE_NAME)
     }
 
-    /// Reads the file. A missing file is "no overrides"; a broken one is an
-    /// error the caller may report and ignore.
+    /// Reads the file. A missing file is "no overrides"; a file that is not
+    /// valid TOML is an error the caller may report and ignore. A field with
+    /// a bad value (wrong type, negative, out of range) is dropped alone.
     pub fn load(path: &Path) -> Result<SubtitleOverrides, String> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(SubtitleOverrides::default());
-            }
-            Err(e) => return Err(e.to_string()),
-        };
-        toml::from_str(&text).map_err(|e| e.to_string())
+        match read_table(path)? {
+            None => Ok(SubtitleOverrides::default()),
+            Some(t) => Ok(SubtitleOverrides {
+                margin: t
+                    .get("margin")
+                    .and_then(toml::Value::as_integer)
+                    .and_then(|m| u32::try_from(m).ok()),
+                font_size: t.get("font_size").and_then(|v| {
+                    v.as_float()
+                        .or_else(|| v.as_integer().map(|i| i as f64))
+                        .map(|f| f as f32)
+                        .filter(|f| f.is_finite())
+                }),
+            }),
+        }
     }
 
-    /// Writes the file atomically (temp file in the same directory, then
-    /// rename), so a crash never leaves half a file.
+    /// Writes the set fields into the file, keeping every other key in it
+    /// (a GUI's, or hand-written). The file is re-read first, so edits made
+    /// since this program loaded it survive. A file that exists but cannot
+    /// be parsed is never overwritten (`Err`). The write is atomic: a unique
+    /// temp file in the same directory, then rename.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let text = toml::to_string(self).map_err(std::io::Error::other)?;
+        let mut table = read_table(path)
+            .map_err(std::io::Error::other)?
+            .unwrap_or_default();
+        if let Some(m) = self.margin {
+            table.insert("margin".into(), toml::Value::Integer(i64::from(m)));
+        }
+        if let Some(f) = self.font_size {
+            table.insert("font_size".into(), toml::Value::Float(f64::from(f)));
+        }
+        let text = toml::to_string(&table).map_err(std::io::Error::other)?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = path.with_extension("toml.tmp");
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("toml.{}.{n}.tmp", std::process::id()));
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, path).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
@@ -69,6 +91,18 @@ impl SubtitleOverrides {
             style.font_size = f.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
         }
     }
+}
+
+/// The file as a TOML table; `None` when it does not exist.
+fn read_table(path: &Path) -> Result<Option<toml::Table>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    text.parse::<toml::Table>()
+        .map(Some)
+        .map_err(|e| e.to_string())
 }
 
 /// `style` with the overrides file beside `config_path` merged in. A broken
@@ -151,7 +185,7 @@ mod tests {
     fn broken_file_is_an_error_and_merged_style_keeps_config() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("config.toml");
-        std::fs::write(SubtitleOverrides::path_beside(&cfg), "margin = \"x\"\n").unwrap();
+        std::fs::write(SubtitleOverrides::path_beside(&cfg), "margin = [oops\n").unwrap();
         assert!(SubtitleOverrides::load(&SubtitleOverrides::path_beside(&cfg)).is_err());
         let base = SubtitleStyle::default();
         assert_eq!(merged_style(&cfg, base.clone()), base);
@@ -163,5 +197,54 @@ mod tests {
         let cfg = dir.path().join("config.toml");
         std::fs::write(SubtitleOverrides::path_beside(&cfg), "margin = 77\n").unwrap();
         assert_eq!(merged_style(&cfg, SubtitleStyle::default()).margin, 77);
+    }
+
+    #[test]
+    fn bad_field_drops_only_that_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(&path, "margin = -5\nfont_size = 40\n").unwrap();
+        let o = SubtitleOverrides::load(&path).unwrap();
+        assert_eq!((o.margin, o.font_size), (None, Some(40.0)));
+        std::fs::write(&path, "margin = 12\nfont_size = \"big\"\n").unwrap();
+        let o = SubtitleOverrides::load(&path).unwrap();
+        assert_eq!((o.margin, o.font_size), (Some(12), None));
+    }
+
+    #[test]
+    fn save_keeps_unknown_keys_and_edits_made_since_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(&path, "margin = 12\nfuture_gui_key = \"x\"\n").unwrap();
+        // The file changes after the program read it.
+        std::fs::write(
+            &path,
+            "margin = 12\nfont_size = 50\nfuture_gui_key = \"x\"\n",
+        )
+        .unwrap();
+        SubtitleOverrides {
+            margin: Some(20),
+            font_size: None,
+        }
+        .save(&path)
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("future_gui_key"), "{text}");
+        let o = SubtitleOverrides::load(&path).unwrap();
+        assert_eq!((o.margin, o.font_size), (Some(20), Some(50.0)));
+    }
+
+    #[test]
+    fn save_never_overwrites_a_file_it_cannot_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(&path, "margin = [oops\n").unwrap();
+        let err = SubtitleOverrides {
+            margin: Some(20),
+            font_size: None,
+        }
+        .save(&path);
+        assert!(err.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "margin = [oops\n");
     }
 }
