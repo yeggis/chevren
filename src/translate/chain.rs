@@ -64,6 +64,16 @@ pub struct Translation {
     pub open_tail: bool,
 }
 
+/// Whether a slot is out of use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dead {
+    No,
+    /// Given up after repeated per-minute 429s: usable again at this time.
+    Until(Instant),
+    /// Daily quota spent, bad key, or unexplained 429s: out for the run.
+    Forever,
+}
+
 /// Pacing state of one slot.
 struct SlotRt {
     limit: SlotLimit,
@@ -88,7 +98,7 @@ struct Stats {
 pub struct EngineChain {
     slots: Vec<Slot>,
     rt: Vec<SlotRt>,
-    dead: Mutex<Vec<bool>>,
+    dead: Mutex<Vec<Dead>>,
     /// How often "every slot is dead" was noticed (the notice prints once).
     exhausted: AtomicUsize,
     /// Source language = target language: lines pass through, no engine call.
@@ -145,7 +155,7 @@ fn build_rt(slots: &[Slot], limits: &[SlotLimit], window: Duration) -> Vec<SlotR
 
 impl EngineChain {
     pub fn new(slots: Vec<Slot>) -> Self {
-        let dead = Mutex::new(vec![false; slots.len()]);
+        let dead = Mutex::new(vec![Dead::No; slots.len()]);
         let rt = build_rt(&slots, &[], MINUTE);
         EngineChain {
             slots,
@@ -290,14 +300,34 @@ impl EngineChain {
     }
 
     fn is_dead(&self, i: usize) -> bool {
-        self.dead.lock().unwrap_or_else(|e| e.into_inner())[i]
+        let mut d = self.dead.lock().unwrap_or_else(|e| e.into_inner());
+        match d[i] {
+            Dead::No => false,
+            Dead::Forever => true,
+            Dead::Until(t) if Instant::now() >= t => {
+                // The minute window has passed: a fresh start.
+                d[i] = Dead::No;
+                self.rt[i].minute_429.store(0, Ordering::SeqCst);
+                false
+            }
+            Dead::Until(_) => true,
+        }
     }
 
     fn mark_dead(&self, i: usize) {
+        self.set_dead(i, Dead::Forever);
+    }
+
+    /// Out of use only until the per-minute window has passed.
+    fn mark_dead_for_minute(&self, i: usize) {
+        self.set_dead(i, Dead::Until(Instant::now() + MINUTE));
+    }
+
+    fn set_dead(&self, i: usize, how: Dead) {
         let all_dead = {
             let mut d = self.dead.lock().unwrap_or_else(|e| e.into_inner());
-            d[i] = true;
-            d.iter().all(|x| *x)
+            d[i] = how;
+            d.iter().all(|x| *x != Dead::No)
         };
         // The last slot just died: tell the user once; Whisper keeps going
         // and the rest can be translated by a later run.
@@ -441,7 +471,7 @@ impl EngineChain {
                                 self.stats().rate_limited += 1;
                                 let n = rt.minute_429.fetch_add(1, Ordering::SeqCst) + 1;
                                 if n >= MAX_MINUTE_429 {
-                                    self.mark_dead(i);
+                                    self.mark_dead_for_minute(i);
                                     break;
                                 }
                                 if !self.wait_after_429(&slot.model, delay).await {
@@ -1162,6 +1192,53 @@ mod tests {
         let models: Vec<String> = calls(&f).into_iter().map(|c| c.0).collect();
         assert_eq!(models, vec!["m1", "m1", "m1", "m2"]);
         assert_eq!(out.groups, vec![g(0, 0, "tr:a", true)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn minute_429_slot_is_usable_again_after_the_window() {
+        let limited = Arc::new(AtomicUsize::new(1));
+        let l2 = limited.clone();
+        let f = fake(move |_, _, lines| {
+            if l2.load(Ordering::SeqCst) == 1 {
+                Err(EngineError::RateLimitedMinute(Some(Duration::from_secs(1))))
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
+        // Three 429s in a row: the slot is given up, the batch stays source.
+        let out = chain.translate(&req(&["a"])).await;
+        assert_eq!(calls(&f).len(), 3);
+        assert_eq!(out.groups, vec![g(0, 0, "a", false)]);
+        // Still inside the window: no request at all.
+        chain.translate(&req(&["b"])).await;
+        assert_eq!(calls(&f).len(), 3);
+        // After the minute the slot works again (the limit is lifted).
+        limited.store(0, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        let out = chain.translate(&req(&["c"])).await;
+        assert_eq!(calls(&f).len(), 4);
+        assert_eq!(out.groups, vec![g(0, 0, "tr:c", true)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn revived_slot_needs_three_fresh_429s_to_die_again() {
+        let f = fake(|_, _, _| Err(EngineError::RateLimitedMinute(Some(Duration::from_secs(1)))));
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
+        chain.translate(&req(&["a"])).await;
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        chain.translate(&req(&["b"])).await;
+        assert_eq!(calls(&f).len(), 6, "3 + 3, not 3 + 1");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn day_spent_slot_stays_dead_after_the_minute() {
+        let f = fake(|_, _, _| Err(EngineError::RateLimitedDay));
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
+        chain.translate(&req(&["a"])).await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        chain.translate(&req(&["b"])).await;
+        assert_eq!(calls(&f).len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
