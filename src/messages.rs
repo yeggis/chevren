@@ -109,6 +109,8 @@ pub const ERR_YTDLP_MISSING: &str = "yt-dlp bulunamadı; kurup tekrar dene";
 pub const ERR_MPV_MISSING: &str = "mpv bulunamadı; kurup tekrar dene (ya da --no-play kullan)";
 pub const ERR_PLAYER_UNSUPPORTED: &str = "oynatıcı bu platformda desteklenmiyor; --no-play kullan";
 pub const INFO_FIRST_SUB: &str = "ilk altyazı";
+pub const INFO_INTERRUPTED: &str =
+    "kesildi: oynatıcı kapatıldı; çevrilen kısım önbellekte, sonraki açılışta sürer.";
 pub const INFO_UNTRANSLATED: &str = "çevrilemeyen satır";
 pub const INFO_CACHE_EMPTY: &str = "önbellek boş";
 pub const INFO_CACHE_CLEARED: &str = "silinen video";

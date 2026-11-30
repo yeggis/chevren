@@ -252,6 +252,8 @@ Tüm çeviri anahtarları ve modelleri sınırına dayanınca (örneğin uzun bi
 
 **Devam etme.** Bitmeyen bir çalışma (çeviri kotası dolması, oynatıcının kapanması, kesilme) aynı `chevren <URL>` komutuyla sürdürülür: daha önce çözülmüş Whisper pencereleri yeniden çözülmez, çevrilmiş satırlar korunur, yalnız kaynak dilde kalan satırlar özgün zamanlarıyla çeviriye gönderilir. Kaynak dil ya da Whisper pencere uzunluğu değiştiyse devam edilmez (baştan başlar); `--refresh` ve `--refresh-whisper` eskisi gibi her zaman baştan başlar.
 
+**Durdurma.** `SIGTERM`, `SIGINT` (Ctrl-C) ve `SIGHUP`, çalışmayı mpv'yi kapatmakla aynı şekilde bitirir: mpv kapanır, soketi ve geçici dosyaları silinir, o ana kadar çevrilen kısım önbellekte kalır (bitmiş sayılmaz), sonraki çalıştırma kaldığı yerden sürer. Çıkış kodu 143 / 130 / 129 (Windows: Ctrl-C, 130).
+
 ## Whisper modeli
 
 Altyazısız videolarda konuşma tanıma yerel bir Whisper modeliyle yapılır (`ggerganov/whisper.cpp` ggml dosyaları, SHA-256 ile doğrulanır). Varsayılan `large-v3-turbo-q5_0` (~574 MB).

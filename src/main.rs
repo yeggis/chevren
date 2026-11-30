@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use chevren::app::{Deps, RunOptions, run};
+use chevren::app::{Deps, Outcome, RunOptions, run_until};
 use chevren::cache::Cache;
 use chevren::config::Config;
 use chevren::messages;
@@ -391,12 +391,28 @@ async fn main() -> ExitCode {
                 refresh_whisper: cli.refresh_whisper,
                 start_secs: cli.start.or(link_start).unwrap_or(0),
             };
-            match run(&input, opts, &Deps::real()).await {
-                Ok(report) => {
+            // SIGTERM/SIGINT/SIGHUP (Ctrl-C on Windows) end the run like
+            // closing mpv does; a failed registration only loses that.
+            let signal_code = std::cell::Cell::new(chevren::shutdown::EXIT_SIGINT);
+            let signal = chevren::shutdown::listen().ok();
+            let stop = async {
+                match signal {
+                    Some(s) => signal_code.set(s.await),
+                    None => std::future::pending().await,
+                }
+            };
+            match run_until(&input, opts, &Deps::real(), stop).await {
+                Ok(Outcome::Finished(report)) => {
                     if report.untranslated > 0 {
                         eprintln!("{}: {}", messages::INFO_UNTRANSLATED, report.untranslated);
                     }
                     ExitCode::SUCCESS
+                }
+                Ok(Outcome::Interrupted) => {
+                    eprintln!("{}", messages::INFO_INTERRUPTED);
+                    // Not a normal return: the runtime would wait for a
+                    // blocking Whisper thread to finish its window.
+                    std::process::exit(i32::from(signal_code.get()));
                 }
                 Err(e) => fail_for(from_link.then_some("chevren://"), e.user_message()),
             }

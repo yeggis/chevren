@@ -16,6 +16,7 @@ pub mod private_file;
 pub mod resume;
 pub mod schedule;
 pub mod setup;
+pub mod shutdown;
 pub mod source;
 pub mod subtitle;
 pub mod subtitle_overrides;

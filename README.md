@@ -252,6 +252,8 @@ When every translation key or model has hit its limit (for example the Gemini fr
 
 **Resuming.** A run that did not finish (translation quota spent, player closed, interrupted) is continued by running the same `chevren <URL>` again: Whisper windows that were already transcribed are not transcribed again, lines that were translated are kept, and only the lines left in the source language are sent to translation, with their original times. Nothing is resumed if the source language or the Whisper window length changed (it starts over); `--refresh` and `--refresh-whisper` always start over as before.
 
+**Stopping.** `SIGTERM`, `SIGINT` (Ctrl-C) and `SIGHUP` end a run the same way closing mpv does: mpv is closed, its socket and temp files are removed, the part translated so far stays in the cache (never marked finished) and the next run resumes it. Exit code 143 / 130 / 129 (Windows: Ctrl-C, 130).
+
 ## Whisper model
 
 Speech recognition for videos without captions uses a local Whisper model (ggml files from `ggerganov/whisper.cpp`, SHA-256 verified). The default is `large-v3-turbo-q5_0` (~574 MB).

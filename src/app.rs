@@ -329,6 +329,38 @@ fn duration_ms(secs: Option<f64>) -> Option<u64> {
         .map(|d| (d * 1000.0) as u64)
 }
 
+/// How `run_until` ended.
+#[derive(Debug)]
+pub enum Outcome {
+    Finished(RunReport),
+    /// `stop` fired first. Nothing is marked complete (`tr.done` is only
+    /// written at the end of a finished run); what was published stays as the
+    /// partial track and the next run resumes from it.
+    Interrupted,
+}
+
+/// `run`, ended early when `stop` resolves (a termination signal). Dropping
+/// the run future is the same teardown as an early error: mpv is killed
+/// (`kill_on_drop`), the audio/engine children and observers go with their
+/// tasks, and the mpv socket and glass-shader file are removed here (killing
+/// mpv leaves the socket behind).
+pub async fn run_until(
+    input: &str,
+    opts: RunOptions,
+    deps: &Deps,
+    stop: impl Future<Output = ()>,
+) -> Result<Outcome, AppError> {
+    tokio::select! {
+        r = run(input, opts, deps) => r.map(Outcome::Finished),
+        () = stop => {
+            let socket = socket_path();
+            let _ = std::fs::remove_file(&socket);
+            let _ = std::fs::remove_file(socket.with_extension("glsl"));
+            Ok(Outcome::Interrupted)
+        }
+    }
+}
+
 pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport, AppError> {
     let started = Instant::now();
     let mut cfg =
@@ -1899,6 +1931,60 @@ mod tests {
         fn drop(&mut self) {
             self.0.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// A player stuck in its first command (a hung mpv).
+    struct StuckPlayer {
+        reached: Arc<tokio::sync::Notify>,
+        _flag: DropFlag,
+    }
+
+    #[async_trait::async_trait]
+    impl SubPlayer for StuckPlayer {
+        async fn add_sub(&mut self, _p: &Path) -> Result<(), PlayerError> {
+            self.reached.notify_one();
+            std::future::pending().await
+        }
+        async fn reload_sub(&mut self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_signal_drops_the_player_and_leaves_no_complete_mark() {
+        let mut f = fx(info(&["en"]), 200, true, false);
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let (d, r) = (dropped.clone(), reached.clone());
+        f.deps.player = Box::new(move |_, _, _, _, _| {
+            let p = StuckPlayer {
+                reached: r.clone(),
+                _flag: DropFlag(d.clone()),
+            };
+            Box::pin(async move { Ok(Box::new(p) as Box<dyn SubPlayer>) })
+        });
+        // Leftovers of a killed mpv: the run must clear them.
+        let sock = socket_path();
+        std::fs::write(&sock, b"").unwrap();
+        std::fs::write(sock.with_extension("glsl"), b"").unwrap();
+        let stop = async { reached.notified().await };
+        let out = run_until("u", RunOptions::default(), &f.deps, stop)
+            .await
+            .unwrap();
+        assert!(matches!(out, Outcome::Interrupted), "{out:?}");
+        assert!(dropped.load(Ordering::SeqCst), "player not dropped");
+        assert!(!f.deps.cache.is_complete("vid1", "tr"));
+        assert!(!sock.exists() && !sock.with_extension("glsl").exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn run_that_ends_first_is_finished() {
+        let f = fx(info(&["en"]), 3, true, false);
+        let out = run_until("u", no_play(), &f.deps, std::future::pending())
+            .await
+            .unwrap();
+        assert!(matches!(out, Outcome::Finished(_)), "{out:?}");
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
     }
 
     #[tokio::test]
