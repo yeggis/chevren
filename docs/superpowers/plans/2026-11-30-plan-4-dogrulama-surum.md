@@ -13,8 +13,25 @@
 - Yan yana karşılaştırma sayfası (HTML Artifact): kaynak | her model; kullanıcı her satır için en iyisini seçer (kaydedilen seçimler artifact veritabanına).
 - Karar: varsayılan zincir ve `first_batch` modeli kullanıcı seçimine göre; gerekirse "ilk parti hızlı model, sonrası kaliteli model" ayrımı (config'te `first_batch_model`).
 
-## Task 2: Gerçek kullanıcı yolu (kullanıcıyla birlikte, ~5 dk)
-- Kullanıcı Violentmonkey'de `userscript/chevren.user.js`'i yerel dosyadan kurar; bir videoda düğmeye basar.
+## Task 1b: Erken altyazı (spoiler) — kullanıcı geri bildirimi 2026-11-30
+- Belirti: bazen altyazı konuşmacı söylemeden önce ekranda; izleyici cümlenin sonunu önceden okuyor.
+- Önce kök neden (systematic-debugging): grup başlangıcı mı kaynak cue'nun başından önce, kaynak cue'nun kendisi mi erken (otomatik altyazı/Whisper), yoksa grup çok uzun mu (ilk cue başında tüm cümle görünüyor)?
+- Düzeltme "satır kayması = 0" kuralını bozmaz; ölçüm: gerçek videoda grup başlangıcı ile konuşma başlangıcı farkı.
+
+## Task 1c: Altyazı konumu/boyutu ayarı
+- mpv OSC (oynatma çubuğu) fare hareketiyle görününce altyazı çubuğun üstüne kalkar, çubuk kaybolunca geri iner.
+- Çalışırken kısayollarla yükseklik ve boyut ayarı; değer config'e kalıcı yazılır (ileride GUI aynı ayarları kullanır).
+- README (EN+TR) güncellenir.
+
+## Task 1d: Kota görünümü — kullanıcı geri bildirimi 2026-11-30
+- Kullanıcı model başına bugünkü kullanımı, sınırı (RPM/RPD), kalan hakkı ve sıfırlanma saatini (Pasifik gece yarısı → yerel saat) görebilmeli.
+- Şimdilik CLI (`chevren kota` ya da `usage`): `request-usage.json` + config sınırlarından tablo; veri katmanı ileride GUI'nin okuyacağı biçimde (JSON çıktısı `--json`).
+- Dürüst not: yerel sayaç yalnız chevren'in kendi isteklerini bilir; aynı anahtarı başka araç kullanıyorsa AI Studio'daki sayı daha yüksektir (Gemini API kalan kotayı söylemiyor). 429 alınınca o modelin bugünü "dolu" işaretlenir.
+- README (EN+TR).
+
+## Task 2: Gerçek kullanıcı yolu (Claude imleçle sürer, ~5 dk)
+- Claude `bengu-imlec` ile sürer; başta ve sonda Claude penceresini odaklayıp kullanıcıya "dokunma" / "kullanabilirsin" der.
+- Violentmonkey'de `userscript/chevren.user.js`'i yerel dosyadan kurar; bir videoda düğmeye basar.
 - Yönetici: süreç ve mpv'yi gözler (`hypruse` ekran görüntüsü), `ilk altyazı` ve `t=` başlangıcını doğrular; sorun çıkarsa düzeltme görevi.
 - Pano: `chevren watch` ön planda; kullanıcı link kopyalar, bildirimde "Aç"a basar.
 

@@ -14,6 +14,7 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
 
 ## Çalışma düzeni (ajanlar) — tasarım §6.6
 - Yönetici: temiz bağlamlı Opus oturumu; plan başına bir oturum. Bir oturum bir planı bitirince devreder (`bengu devret`, ≤40 satır `HANDOFF.md`) — uzun oturum her turda tüm geçmişi yeniden okur, kotanın en büyük gideri budur.
+- Devralan oturum ilk işinde kendini üst oturumdan ayırır (`detach_session self`): yoksa her tur sonu raporu şişkin üst oturumu uyandırıp kotayı gizlice yer. Devreden oturum devirden sonra iş yapmaz, arşivlenir.
 - Uygulayıcı: Sonnet (`medium`) alt ajan, görev başına; rapor ≤15 satır, ayrıntı rapor dosyasında. Alt ajan alt ajan açmaz.
 - **Risk tabanlı gözden geçirme** (her görevden sonra, sonraki göreve geçmeden):
   - Dış girdi (URL, pano, dosya yolu), süreç başlatma, dosya silme/yazma, ağ, eşzamanlılık → Sonnet gözden geçirici **zorunlu**.
@@ -50,4 +51,5 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
 - **Dış süreç:** URL/girdi argümanlarından önce `--`; `kill_on_drop(true)`; yerel yollar kanonik.
 - **Kullanıcı verisi silen komutlar:** TTY yoksa `--yes` olmadan reddet; yol koruması (mutlak, `..` yok, `chevren` bileşeni).
 - **Gerçek kota harcayan denemeler** (Gemini) yalnız gerektiğinde ve sayıyla sınırlı; dayanıklılık testleri yalnız-yazıya-dökme (`--from en --to en`) veya sahte motorla.
+- **Boru hattı/dayanıklılık denemelerinde çeviri motoru yerel Ollama** (`openai_compat`, `http://localhost:11434/v1`, şu an `gemma4:e4b` (biçimi tutturuyor; `translategemma` tutturmuyor, `qwen3:8b` anlam bozuyor)); Gemini yalnız kalite ölçümü için. Whisper + gemma4 (6,6 GB) 8 GB VRAM'e birlikte sığmaz — Whisper'lı denemede yerel çeviri sırayla.
 - **Ölçüm olmadan kalite iddiası yok:** çeviri kalitesi, gecikme, istek sayısı gerçek çıktıyla raporlanır.
