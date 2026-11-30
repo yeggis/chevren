@@ -1983,6 +1983,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn stop_signal_interrupts_a_no_play_run_too() {
+        // No player exists: the run ends as Interrupted only because `stop`
+        // (a signal) fired, never because a player closed.
+        let mut f = fx(info(&[]), 3, true, false);
+        with_whisper(&mut f, 70_000, 1_000);
+        whisper_cfg(&f, 30, 20);
+        let out = run_until(
+            "u",
+            no_play(),
+            &f.deps,
+            tokio::time::sleep(Duration::from_millis(500)),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(out, Outcome::Interrupted), "{out:?}");
+        assert!(!f.deps.cache.is_complete("vid1", "tr"));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn run_that_ends_first_is_finished() {
         let f = fx(info(&["en"]), 3, true, false);
         let out = run_until("u", no_play(), &f.deps, std::future::pending())

@@ -110,7 +110,7 @@ pub const ERR_MPV_MISSING: &str = "mpv bulunamadı; kurup tekrar dene (ya da --n
 pub const ERR_PLAYER_UNSUPPORTED: &str = "oynatıcı bu platformda desteklenmiyor; --no-play kullan";
 pub const INFO_FIRST_SUB: &str = "ilk altyazı";
 pub const INFO_INTERRUPTED: &str =
-    "kesildi: oynatıcı kapatıldı; çevrilen kısım önbellekte, sonraki açılışta sürer.";
+    "kesildi: sonlandırma sinyali alındı; çevrilen kısım önbellekte, sonraki açılışta sürer.";
 pub const INFO_UNTRANSLATED: &str = "çevrilemeyen satır";
 pub const INFO_CACHE_EMPTY: &str = "önbellek boş";
 pub const INFO_CACHE_CLEARED: &str = "silinen video";
@@ -404,3 +404,15 @@ pub fn usage_quality_cell(overall: f64, rank: u32, of: usize) -> String {
     )
 }
 pub const USAGE_QUALITY_UNMEASURED: &str = "ölçülemedi";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_message_names_the_signal_not_the_player() {
+        // `--no-play` runs have no player; only a signal ends a run this way.
+        assert!(INFO_INTERRUPTED.contains("sinyal"));
+        assert!(!INFO_INTERRUPTED.contains("oynatıcı"));
+    }
+}
