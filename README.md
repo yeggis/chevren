@@ -50,7 +50,7 @@ chevren uninstall-data --yes    # no question
 
 ### System requirements
 
-- `yt-dlp`, `mpv` (with the `gpu-next` video output, for the glass subtitle box) and, for Whisper, `ffmpeg`/`ffprobe` on the `PATH`.
+- `yt-dlp`, `mpv` (with the `gpu-next` video output, only for the experimental glass subtitle box) and, for Whisper, `ffmpeg`/`ffprobe` on the `PATH`.
 - Whisper GPU builds: `--features cuda` needs the CUDA toolkit and `cmake` at build time; `--features vulkan` needs `cmake`, the Vulkan headers and `glslc`/`shaderc`. The default build is CPU-only: it works anywhere but is far slower than real time on the default model, so use a smaller one (`model = "small"`) if you stay on the CPU.
 - Disk and memory: the default model is ~574 MB on disk. On the author's machine (RTX 2070, 8 GB) a run used about 1.1 to 1.7 GB of extra GPU memory for Whisper (peak 3.6 GB in use with the desktop's own 2.5 GB, 4.2 GB with mpv's glass box playing), far below the card's limit.
 
@@ -112,18 +112,19 @@ To spend fewer requests, translation goes out in big batches (`batch_lines`, def
 
 ### Subtitle appearance
 
-By default subtitles sit on a rounded **glass** box: the video behind the text is blurred, tinted dark and edged with a hairline, and the box wraps the text with even padding. mpv cannot draw this itself, so chevren draws the box with a small GLSL shader (mpv `--vo=gpu-next`) and sizes it from the measured subtitle text (the font is found with `fc-match`; without it widths are estimated). Pick a ready-made look with `preset`; any other key overrides the preset.
+By default subtitles sit on a flat, translucent black box drawn by mpv itself (like YouTube's captions); it is drawn together with the text, so it never lags it. The experimental `glass` and `apple` presets draw a rounded box with a small GLSL shader instead (mpv `--vo=gpu-next`; `glass` also blurs the video behind the text), sized from the measured subtitle text (the font is found with `fc-match`; without it widths are estimated). Pick a ready-made look with `preset`; any other key overrides the preset.
 
 | preset | look |
 |---|---|
-| `glass` (default) | Inter SemiBold, 4.2 % of the video height, black 45 % tint, 24 px blur, white 15 % border, rounded 0.5 em |
-| `apple` | Inter Medium, 4.4 %, black 70 % rounded box, no blur |
+| `flat` (default) | Inter SemiBold, 4.2 % of the video height, mpv's own box on 62 % black, 0.3 em padding, square corners |
+| `glass` (experimental) | Inter SemiBold, 4.2 %, black 45 % tint, 24 px blur, white 15 % border, rounded 0.5 em; the shader box can trail the text by one video frame |
+| `apple` (experimental) | Inter Medium, 4.4 %, black 70 % rounded box, no blur; same one-frame lag as `glass` |
 | `netflix` | bold sans, 4.6 %, no box, black drop shadow |
 | `classic` | mpv's square box on 75 % black, size 30 (the pre-preset look) |
 
 ```toml
 [subtitle]
-preset = "glass"            # "glass", "apple", "netflix" or "classic"
+preset = "flat"             # "flat", "glass", "apple", "netflix" or "classic"
 font = "Inter SemiBold"     # a font name mpv/fontconfig knows
 font_size = "4.2%"          # % of the video height, or a number scaled to a 720-px-high video (30)
 text_color = "#FFFFFF"      # #RRGGBB

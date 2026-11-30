@@ -12,6 +12,8 @@
 - Parametreler DYNAMIC (`box_x0, box_x1, box_y0, box_y1, radius, blur, tint_r/g/b/a, border_a, active`); tek `set_property glsl-shader-opts` komutu (her seçenek değişimi mpv işleyicisini sıfırlar). Açılış ve boyut anında; kapanış 100 ms güvenlik gecikmesiyle (eski 250 ms; gerçek mpv ölçümünde art arda altyazı ve `sub-reload` sırasında boş metin anı 0 ms). Kutu konumu değişince ani sıçrama yok: art arda altyazılarda kutu boyutu yeni metne göre bir sonraki karede güncellenir (animasyon yok).
 - `vo=gpu-next` yoksa veya gölgelendirici yüklenemezse: mpv `background-box` (köşeli) yedeği + tek uyarı.
 
+> Not: `glass` artık varsayılan değil, isteğe bağlı/deneysel (kutu metinden bir kare geri kalır); varsayılan `flat` (mpv'nin kendi kutusu).
+
 ## Hazır stiller (`[subtitle] preset`)
 
 | preset | Kutu | Değerler |

@@ -243,6 +243,9 @@ pub enum Position {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Preset {
+    /// Flat translucent box drawn by mpv itself (default).
+    Flat,
+    /// Experimental: the shader box can trail the text by one frame.
     Glass,
     Apple,
     Netflix,
@@ -262,7 +265,7 @@ pub enum BoxKind {
 }
 
 /// Subtitle appearance (mpv). Mirrors YouTube's caption settings.
-/// Deserialised through `RawSubtitle`: a preset (default `glass`) supplies
+/// Deserialised through `RawSubtitle`: a preset (default `flat`) supplies
 /// every value and the explicit keys override it. The Plan 1b keys `style`,
 /// `back_color` and `margin_y` are still read; new keys win.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -327,6 +330,17 @@ impl Preset {
         };
         match self {
             Preset::Classic => common,
+            Preset::Flat => SubtitleStyle {
+                font: "Inter SemiBold".into(),
+                font_size: percent_to_scaled(4.2),
+                background_opacity: 0.62,
+                box_kind: BoxKind::Native,
+                // mpv uses the outline size as the box padding: 0.3 em all round.
+                padding_x: 0.3,
+                padding_y: 0.3,
+                edge: Edge::None,
+                ..common
+            },
             Preset::Glass => SubtitleStyle {
                 font: "Inter SemiBold".into(),
                 font_size: percent_to_scaled(4.2),
@@ -375,7 +389,7 @@ fn percent_to_scaled(pct: f32) -> f32 {
 
 impl Default for SubtitleStyle {
     fn default() -> Self {
-        Preset::Glass.base()
+        Preset::Flat.base()
     }
 }
 
@@ -516,7 +530,8 @@ impl TryFrom<RawSubtitle> for SubtitleStyle {
 
     fn try_from(r: RawSubtitle) -> Result<Self, String> {
         let preset = match r.preset.as_deref() {
-            None | Some("glass") => Preset::Glass,
+            None | Some("flat") => Preset::Flat,
+            Some("glass") => Preset::Glass,
             Some("apple") => Preset::Apple,
             Some("netflix") => Preset::Netflix,
             Some("classic") => Preset::Classic,
@@ -524,7 +539,7 @@ impl TryFrom<RawSubtitle> for SubtitleStyle {
                 return Err(messages::err_bad_choice(
                     "preset",
                     other,
-                    "glass, apple, netflix, classic",
+                    "flat, glass, apple, netflix, classic",
                 ));
             }
         };
@@ -773,8 +788,25 @@ mod tests {
     }
 
     #[test]
-    fn subtitle_defaults_are_the_glass_preset() {
+    fn subtitle_defaults_are_the_flat_preset() {
         let s = Config::default().subtitle;
+        assert_eq!(s, Preset::Flat.base());
+        assert_eq!(s.preset, Preset::Flat);
+        assert_eq!(s.font, "Inter SemiBold");
+        assert!((s.font_size - 30.24).abs() < 1e-3); // 4.2 % of 720
+        assert_eq!((s.margin, s.blur, s.box_kind), (24, 0, BoxKind::Native));
+        assert!(!s.needs_shader());
+        assert_eq!(
+            (s.background_color.as_str(), s.background_opacity),
+            ("#000000", 0.62)
+        );
+        assert_eq!((s.padding_x, s.padding_y, s.edge), (0.3, 0.3, Edge::None));
+        assert_eq!(s.position, Position::Bottom);
+    }
+
+    #[test]
+    fn glass_preset_values() {
+        let s = parse_style("preset = \"glass\"\n").unwrap();
         assert_eq!(s, Preset::Glass.base());
         assert_eq!(s.preset, Preset::Glass);
         assert_eq!(s.font, "Inter SemiBold");
@@ -820,7 +852,7 @@ mod tests {
     #[test]
     fn explicit_keys_override_the_preset() {
         // The user's real config: `blur = 8` and no preset.
-        let s = parse_style("blur = 8\n").unwrap();
+        let s = parse_style("preset = \"glass\"\nblur = 8\n").unwrap();
         assert_eq!(s.preset, Preset::Glass);
         assert_eq!(s.blur, 8);
         assert_eq!(s.box_kind, BoxKind::Glass);
@@ -859,7 +891,9 @@ mod tests {
             BoxKind::Native
         );
         assert_eq!(
-            parse_style("box = true\n").unwrap().box_kind,
+            parse_style("preset = \"glass\"\nbox = true\n")
+                .unwrap()
+                .box_kind,
             BoxKind::Glass
         );
         // No box and no edge asked for: the text still gets an outline.

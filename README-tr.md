@@ -112,18 +112,19 @@ Daha az istek harcamak için çeviri büyük gruplar halinde gider (`batch_lines
 
 ### Altyazı görünümü
 
-Altyazılar varsayılan olarak yuvarlak köşeli bir **cam** kutu üzerinde durur: metnin arkasındaki video bulanır, koyu bir ton alır ve ince bir çizgiyle çevrilir; kutu metni her yanda eşit boşlukla sarar. mpv bunu kendi başına çizemez; chevren kutuyu küçük bir GLSL gölgelendiriciyle (mpv `--vo=gpu-next`) çizer ve boyutunu ölçülen altyazı metninden hesaplar (yazı tipi `fc-match` ile bulunur; yoksa genişlik tahmin edilir). `preset` ile hazır bir görünüm seç; diğer anahtarlar preset'in üzerine yazar.
+Altyazılar varsayılan olarak mpv'nin kendi çizdiği düz, yarı saydam siyah bir kutu üzerinde durur (YouTube altyazıları gibi); kutu metinle birlikte çizilir, bu yüzden metinden geri kalmaz. Deneysel `glass` ve `apple` presetleri bunun yerine yuvarlak kutuyu küçük bir GLSL gölgelendiriciyle (mpv `--vo=gpu-next`; `glass` metnin arkasını da bulanıklaştırır) çizer ve boyutunu ölçülen altyazı metninden hesaplar (yazı tipi `fc-match` ile bulunur; yoksa genişlik tahmin edilir). `preset` ile hazır bir görünüm seç; diğer anahtarlar preset'in üzerine yazar.
 
 | preset | görünüm |
 |---|---|
-| `glass` (varsayılan) | Inter SemiBold, video yüksekliğinin %4,2'si, siyah %45 ton, 24 px bulanıklık, beyaz %15 kenar, 0,5 em köşe |
-| `apple` | Inter Medium, %4,4, siyah %70 yuvarlak kutu, bulanıklık yok |
+| `flat` (varsayılan) | Inter SemiBold, video yüksekliğinin %4,2'si, mpv'nin kendi kutusu, %62 siyah, 0,3 em iç boşluk, köşeli |
+| `glass` (deneysel) | Inter SemiBold, %4,2, siyah %45 ton, 24 px bulanıklık, beyaz %15 kenar, 0,5 em köşe; gölgelendirici kutusu metinden bir video karesi geri kalabilir |
+| `apple` (deneysel) | Inter Medium, %4,4, siyah %70 yuvarlak kutu, bulanıklık yok; `glass` ile aynı bir kare gecikme |
 | `netflix` | kalın sans, %4,6, kutu yok, siyah gölge |
 | `classic` | mpv'nin köşeli kutusu, %75 siyah, boyut 30 (preset öncesi görünüm) |
 
 ```toml
 [subtitle]
-preset = "glass"            # "glass", "apple", "netflix" ya da "classic"
+preset = "flat"             # "flat", "glass", "apple", "netflix" ya da "classic"
 font = "Inter SemiBold"     # mpv/fontconfig'in bildiği bir yazı tipi
 font_size = "4.2%"          # video yüksekliğinin yüzdesi ya da 720 piksel yüksekliğe göre sayı (30)
 text_color = "#FFFFFF"      # #RRGGBB

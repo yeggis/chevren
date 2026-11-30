@@ -762,7 +762,7 @@ mod tests {
         });
         let task = tokio::spawn(run_blur_observer(
             sock,
-            SubtitleStyle::default(),
+            crate::config::Preset::Glass.base(),
             "/s.glsl".into(),
         ));
         let got = server.await.unwrap();
@@ -953,7 +953,7 @@ mod tests {
         });
         let task = tokio::spawn(run_blur_observer(
             sock,
-            SubtitleStyle::default(),
+            crate::config::Preset::Glass.base(),
             "/s.glsl".into(),
         ));
         let got = server.await.unwrap();

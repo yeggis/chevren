@@ -146,8 +146,19 @@ pub fn mpv_args_at(
         Edge::Outline => (if boxed { OUTLINE_BOXED } else { OUTLINE_PLAIN }, 0.0),
         Edge::Shadow => (0.0, shadow_offset(style)),
     };
-    // In native box mode mpv uses the outline size as box padding: leave it
-    // alone unless an outline was asked for.
+    // In native box mode mpv uses the outline size as box padding: a native
+    // box takes it from `padding_y`; otherwise leave it alone unless an
+    // outline was asked for.
+    let outline = if style.box_kind == BoxKind::Native && style.padding_y > 0.0 {
+        (style.padding_y * style.font_size).round()
+    } else {
+        outline
+    };
+    if style.box_kind == BoxKind::Native && style.padding_y > 0.0 {
+        // The outline is only the box padding here; mpv would also draw it in
+        // the outline colour (opaque black), as dark blobs over the box.
+        args.push("--sub-outline-color=#00000000".into());
+    }
     if !native || outline > 0.0 {
         args.push(format!("--sub-outline-size={outline}"));
     }
@@ -1081,6 +1092,21 @@ mod tests {
                 "URL",
             ]
         );
+    }
+
+    #[test]
+    fn mpv_args_flat_is_a_native_box_without_shader() {
+        let a = mpv_args("URL", Path::new("/s.sock"), &Preset::Flat.base(), None);
+        for want in [
+            "--sub-border-style=background-box",
+            "--sub-back-color=#9E000000",
+            "--sub-outline-color=#00000000",
+            "--sub-outline-size=9",
+            "--sub-shadow-offset=0",
+        ] {
+            assert!(a.iter().any(|x| x == want), "{want}");
+        }
+        assert!(!a.iter().any(|x| x.contains("glsl") || x.contains("--vo")));
     }
 
     #[test]
