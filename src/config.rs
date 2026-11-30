@@ -93,6 +93,33 @@ fn url_host(url: &str) -> String {
     host.to_ascii_lowercase()
 }
 
+/// A machine of the user's own: loopback, private LAN, link-local, or a
+/// `localhost` / `.local` / `.lan` name (an Ollama on the LAN is the common case).
+fn is_local_host(host: &str) -> bool {
+    use std::net::{IpAddr, Ipv4Addr};
+    let host = host.split('%').next().unwrap_or("").trim_end_matches('.');
+    let v4_local =
+        |a: Ipv4Addr| a.is_loopback() || a.is_unspecified() || a.is_private() || a.is_link_local();
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(a) => v4_local(a),
+            IpAddr::V6(a) => {
+                let seg = a.segments()[0];
+                a.is_loopback()
+                    || a.is_unspecified()
+                    || a.to_ipv4_mapped().is_some_and(v4_local)
+                    // fc00::/7 unique local, fe80::/10 link-local
+                    || seg & 0xfe00 == 0xfc00
+                    || seg & 0xffc0 == 0xfe80
+            }
+        };
+    }
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".lan")
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineConfig {
     pub kind: EngineKind,
@@ -159,7 +186,7 @@ impl EngineConfig {
             && self
                 .base_url
                 .as_deref()
-                .is_some_and(|u| matches!(url_host(u).as_str(), "localhost" | "127.0.0.1" | "::1"));
+                .is_some_and(|u| is_local_host(&url_host(u)));
         if local {
             Profile::Local
         } else {
@@ -1114,6 +1141,18 @@ api_keys = ["K"]
             "https://127.0.0.1/v1",
             "http://[::1]:11434/v1",
             "http://user:pw@localhost:1/v1",
+            "http://127.0.1.1:1/v1",
+            "http://0.0.0.0:1/v1",
+            "http://[::ffff:127.0.0.1]:1/v1",
+            "http://10.0.0.5/v1",
+            "http://172.16.0.1/v1",
+            "http://172.31.255.1/v1",
+            "http://192.168.1.5:11434/v1",
+            "http://169.254.1.1/v1",
+            "http://[fe80::1]:1/v1",
+            "http://[fd00::1]:1/v1",
+            "http://gpu-box.local:11434/v1",
+            "http://ollama.lan/v1",
         ] {
             let e = engine(EngineKind::OpenaiCompat, Some(url));
             assert_eq!(e.profile(), Profile::Local, "{url}");
@@ -1123,7 +1162,10 @@ api_keys = ["K"]
             "http://localhost.evil.com/v1",
             "http://example.com/localhost",
             "http://evil.com/?h=127.0.0.1",
-            "http://192.168.1.5:11434/v1",
+            "http://172.32.0.1/v1",
+            "http://11.0.0.1/v1",
+            "http://8.8.8.8/v1",
+            "http://evil.local.example.com/v1",
         ] {
             let e = engine(EngineKind::OpenaiCompat, Some(url));
             assert_eq!(e.profile(), Profile::Cloud, "{url}");
@@ -1137,7 +1179,7 @@ api_keys = ["K"]
     fn explicit_profile_overrides_detection() {
         let mut e = engine(
             EngineKind::OpenaiCompat,
-            Some("http://192.168.1.5:11434/v1"),
+            Some("https://models.example.com/v1"),
         );
         e.profile = Some(Profile::Local);
         assert_eq!(e.profile(), Profile::Local);

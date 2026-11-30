@@ -33,10 +33,11 @@ const MAX_SPLIT_DEPTH: usize = 1;
 /// retry after a per-minute 429 wait. So the exact bound is
 /// `MAX_BATCH_REQUESTS` counted calls plus at most one uncounted retry per
 /// counted call; beyond the cap, what is left stays in the source language.
-/// A batch sent to a slot in chunks (the slot accepts fewer lines than the
-/// batch has) gets a budget per chunk: the first walk counts at most this
-/// many, and each of the `k` chunks at most this many again, so at most
-/// `MAX_BATCH_REQUESTS * (k + 1)` counted requests in all.
+/// A batch that has to be sent in `k` chunks (the next slot accepts fewer
+/// lines than the batch has) raises the one shared cap by `k`: at most
+/// `MAX_BATCH_REQUESTS + k` counted requests in all (the walk before the
+/// chunks, every chunk's request, and the failures, partials and halves of
+/// all of them together); nested chunking adds its own `k` to the same cap.
 const MAX_BATCH_REQUESTS: usize = 6;
 /// Longest wait after a per-minute 429.
 const MAX_429_WAIT: Duration = Duration::from_secs(60);
@@ -129,20 +130,34 @@ pub struct EngineChain {
 }
 
 /// Bookkeeping shared by every request made for one original batch.
-#[derive(Default)]
 struct Budget {
     requests: AtomicUsize,
+    cap: AtomicUsize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Budget {
+            requests: AtomicUsize::new(0),
+            cap: AtomicUsize::new(MAX_BATCH_REQUESTS),
+        }
+    }
 }
 
 impl Budget {
     fn spent(&self) -> bool {
-        self.requests.load(Ordering::SeqCst) >= MAX_BATCH_REQUESTS
+        self.requests.load(Ordering::SeqCst) >= self.cap.load(Ordering::SeqCst)
+    }
+
+    /// Room for `k` more requests (one per chunk of a chunked batch).
+    fn extend(&self, k: usize) {
+        self.cap.fetch_add(k, Ordering::SeqCst);
     }
 
     /// Takes one counted request; false when the cap is reached.
     fn take(&self) -> bool {
         let n = self.requests.fetch_add(1, Ordering::SeqCst);
-        n < MAX_BATCH_REQUESTS
+        n < self.cap.load(Ordering::SeqCst)
     }
 }
 
@@ -156,7 +171,9 @@ enum Outcome {
     Split,
     /// No slot could take the batch: the live ones left accept at most this
     /// many lines per request, so it goes out in chunks of that size.
-    Chunk(usize),
+    /// The second number is the slot the batch reached: chunks start there,
+    /// so the slots in front (which just failed) are not asked again.
+    Chunk(usize, usize),
 }
 
 fn build_rt(slots: &[Slot], limits: &[SlotLimit], window: Duration) -> Vec<SlotRt> {
@@ -299,7 +316,7 @@ impl EngineChain {
 
     /// Groups always cover every input line exactly once, in order.
     pub async fn translate(&self, req: &BatchRequest) -> Translation {
-        self.translate_boxed(req, &Budget::default(), 0).await
+        self.translate_boxed(req, &Budget::default(), 0, 0).await
     }
 
     fn translate_boxed<'a>(
@@ -307,6 +324,7 @@ impl EngineChain {
         req: &'a BatchRequest,
         budget: &'a Budget,
         depth: usize,
+        start: usize,
     ) -> Pin<Box<dyn Future<Output = Translation> + Send + 'a>> {
         Box::pin(async move {
             let n = req.lines.len();
@@ -323,7 +341,7 @@ impl EngineChain {
                 }
                 return t;
             }
-            match self.attempt(req, budget).await {
+            match self.attempt(req, budget, start).await {
                 Outcome::Done(reply) => to_translation(reply),
                 Outcome::Partial(reply) => {
                     // Keep the lines that came back right; ask once more for
@@ -332,17 +350,18 @@ impl EngineChain {
                     let mut out = to_translation(reply);
                     out.open_tail = false;
                     let tail = self
-                        .translate_boxed(&sub_request(req, k, n), budget, depth)
+                        .translate_boxed(&sub_request(req, k, n), budget, depth, start)
                         .await;
                     append_rebased(&mut out, tail, k);
                     out
                 }
                 Outcome::Exhausted => source_fallback(&req.lines),
-                Outcome::Chunk(size) => {
+                Outcome::Chunk(size, at) => {
                     // Consecutive chunks; the lines before a chunk are its
                     // context, groups are rebased, so every line stays in
-                    // exactly one group in order. Each chunk has its own
-                    // request budget (`MAX_BATCH_REQUESTS` per chunk).
+                    // exactly one group in order. One request per chunk is
+                    // added to the shared budget.
+                    budget.extend(n.div_ceil(size));
                     let mut out = Translation {
                         groups: Vec::new(),
                         open_tail: false,
@@ -351,7 +370,7 @@ impl EngineChain {
                     while from < n {
                         let to = (from + size).min(n);
                         let part = self
-                            .translate_boxed(&sub_request(req, from, to), &Budget::default(), 0)
+                            .translate_boxed(&sub_request(req, from, to), budget, 0, at)
                             .await;
                         append_rebased(&mut out, part, from);
                         from = to;
@@ -362,10 +381,10 @@ impl EngineChain {
                 Outcome::Split => {
                     let mid = n / 2;
                     let mut out = self
-                        .translate_boxed(&sub_request(req, 0, mid), budget, depth + 1)
+                        .translate_boxed(&sub_request(req, 0, mid), budget, depth + 1, start)
                         .await;
                     let tail = self
-                        .translate_boxed(&sub_request(req, mid, n), budget, depth + 1)
+                        .translate_boxed(&sub_request(req, mid, n), budget, depth + 1, start)
                         .await;
                     append_rebased(&mut out, tail, mid);
                     out
@@ -514,7 +533,7 @@ impl EngineChain {
         self.ledger.add(&self.rt[i].hash, model);
     }
 
-    async fn attempt(&self, req: &BatchRequest, budget: &Budget) -> Outcome {
+    async fn attempt(&self, req: &BatchRequest, budget: &Budget, start: usize) -> Outcome {
         if budget.spent() {
             return Outcome::Exhausted;
         }
@@ -523,13 +542,17 @@ impl EngineChain {
         // Some slot answered with a reply that could not be used.
         let mut protocol_failed = false;
         // Largest limit among live slots that are too small for this batch.
-        let mut too_small: Option<usize> = None;
-        for (i, slot) in self.slots.iter().enumerate() {
+        // `(limit, slot index of the first such slot)`.
+        let mut too_small: Option<(usize, usize)> = None;
+        for (i, slot) in self.slots.iter().enumerate().skip(start) {
             if self.is_dead(i) {
                 continue;
             }
             if self.cap(i) < expected {
-                too_small = too_small.max(Some(self.cap(i)));
+                too_small = Some(match too_small {
+                    Some((c, at)) => (c.max(self.cap(i)), at),
+                    None => (self.cap(i), i),
+                });
                 continue;
             }
             if self.day_spent(i) {
@@ -652,8 +675,8 @@ impl EngineChain {
                 }
             }
         }
-        if let Some(size) = too_small {
-            Outcome::Chunk(size)
+        if let Some((size, at)) = too_small {
+            Outcome::Chunk(size, at)
         } else if protocol_failed {
             Outcome::Split
         } else {
@@ -1803,5 +1826,51 @@ mod tests {
         tuned.first_batch_lines = 6;
         assert_eq!(cloud.batch_plan(&tuned), (6, 50));
         assert_eq!(local.batch_plan(&tuned), (4, 20));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn chunks_do_not_ask_the_failing_cloud_slot_again() {
+        let cloud = fake(|_, _, _| Err(EngineError::Http(503)));
+        let local = Arc::new(Rec(Mutex::new(Vec::new())));
+        let chain = EngineChain::new(vec![
+            slot(&cloud, "cloud", "k"),
+            Slot {
+                engine: local.clone(),
+                model: "gemma".into(),
+                key: String::new(),
+            },
+        ])
+        .with_batch_limits(vec![
+            SlotBatch::default(),
+            SlotBatch {
+                first: Some(4),
+                regular: Some(20),
+            },
+        ]);
+        let out = chain.translate(&lines_n(120)).await;
+        // First walk: the request plus its one 5xx retry; then 6 chunks.
+        assert_eq!(calls(&cloud).len(), 2);
+        assert_eq!(local.0.lock().unwrap().len(), 6);
+        assert_eq!(out.groups.len(), 120);
+        assert!(out.groups.iter().all(|g| g.translated));
+    }
+
+    #[tokio::test]
+    async fn chunk_failures_share_one_budget_for_the_whole_batch() {
+        // Garbage replies: 6 chunks, every chunk keeps failing. The shared
+        // cap is 6 + 6 counted requests, not 6 per chunk.
+        let f = fake(|_, _, _| Ok("garbage".into()));
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]).with_batch_limits(vec![SlotBatch {
+            first: None,
+            regular: Some(20),
+        }]);
+        let out = chain.translate(&lines_n(120)).await;
+        assert!(
+            calls(&f).len() <= MAX_BATCH_REQUESTS + 6,
+            "{}",
+            calls(&f).len()
+        );
+        assert_eq!(out.groups.len(), 120);
+        assert!(out.groups.iter().all(|g| !g.translated));
     }
 }

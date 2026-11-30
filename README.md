@@ -96,13 +96,13 @@ Each engine has a **profile** that sets how big its requests are and how long th
 
 | | `cloud` | `local` |
 |---|---|---|
-| Detected when | everything else | `openai_compat` with a `base_url` host of `localhost`, `127.0.0.1` or `::1` |
+| Detected when | everything else | `openai_compat` with a `base_url` host on your own machine or network: `localhost`, `127.0.0.0/8`, `0.0.0.0`, `::1`, `10/8`, `172.16/12`, `192.168/16`, link-local, `*.local`, `*.lan` |
 | `first_batch_lines` | 8 | 4 |
 | `batch_lines` | 120 | 20 |
 | `timeout_secs` | 40 | 180 |
 | `rpm` / `rpd` | built-in free-tier table for Gemini | none |
 
-Per engine you can set `profile = "local"` or `"cloud"` (overrides the detection, e.g. for a server on another machine), `batch_lines`, `first_batch_lines` and `timeout_secs`. Precedence: the engine field, then the profile default. The top-level `batch_lines` / `first_batch_lines` still work and are the **cloud default**: they replace 120 / 8 for cloud engines and never apply to a local engine (they were written for a quota-bound service; to tune a local engine, set the fields in its own block). Requests are sized for the first engine in the list; if a request falls back to an engine whose `batch_lines` is smaller, it is sent there in consecutive chunks of at most that size (the lines before each chunk are its context, so no line moves or is skipped). A chunked batch is allowed up to 6 requests per chunk instead of 6 in all. `chevren usage` shows each model's profile.
+Per engine you can set `profile = "local"` or `"cloud"` (overrides the detection, e.g. for a server on another machine), `batch_lines`, `first_batch_lines` and `timeout_secs`. Precedence: the engine field, then the profile default. The top-level `batch_lines` / `first_batch_lines` still work and are the **cloud default**: they replace 120 / 8 for cloud engines and never apply to a local engine (they were written for a quota-bound service; to tune a local engine, set the fields in its own block). Requests are sized for the first engine in the list; if a request falls back to an engine whose `batch_lines` is smaller, it is sent there in consecutive chunks of at most that size (the lines before each chunk are its context, so no line moves or is skipped). A chunked batch of `k` chunks is allowed `6 + k` requests in all (one shared cap, failures included); chunks start at the engine the batch reached, so a failing cloud engine is not asked again for every chunk. **Order matters:** with a local engine first and cloud as fallback, batches are sized for the local engine, so Gemini gets small requests; put the cloud engine first when quota matters. `chevren usage` shows each model's profile.
 
 To spend fewer requests, translation goes out in big batches (`batch_lines`, default 120; the first request stays small, `first_batch_lines = 8`, so the first subtitle is quick), and Whisper windows more than about a minute ahead of the playhead are held back and translated together; the window being watched is never held.
 
