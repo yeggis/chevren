@@ -31,13 +31,40 @@ impl GeminiEngine {
     }
 }
 
+/// Shape of the reply the protocol asks for, so the service keeps to it
+/// (no `id` for `ids`, no broken JSON).
+fn reply_schema() -> Value {
+    json!({
+        "type": "OBJECT",
+        "properties": {
+            "groups": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "ids": {"type": "ARRAY", "items": {"type": "INTEGER"}},
+                        "text": {"type": "STRING"}
+                    },
+                    "required": ["ids", "text"]
+                }
+            },
+            "open_tail": {"type": "BOOLEAN"}
+        },
+        "required": ["groups", "open_tail"]
+    })
+}
+
 #[async_trait::async_trait]
 impl Engine for GeminiEngine {
     async fn complete(&self, model: &str, key: &str, prompt: &str) -> Result<String, EngineError> {
         let url = format!("{}/v1beta/models/{}:generateContent", self.base, model);
         let mut body = json!({
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3}
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "responseSchema": reply_schema(),
+                "temperature": 0.3
+            }
         });
         if let Some(level) = &self.thinking {
             body["generationConfig"]["thinkingConfig"] = json!({ "thinkingLevel": level });
@@ -92,6 +119,28 @@ mod tests {
         let engine =
             GeminiEngine::new(Some(server.uri()), TEST_TIMEOUT).with_thinking(Some("low".into()));
         assert_eq!(engine.complete("m1", "k", "p").await.unwrap(), "x");
+    }
+
+    #[tokio::test]
+    async fn response_schema_and_mime_type_are_sent() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(ok_text()))
+            .mount(&server)
+            .await;
+        let engine = GeminiEngine::new(Some(server.uri()), TEST_TIMEOUT);
+        engine.complete("m1", "k", "p").await.unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        let cfg = &body["generationConfig"];
+        assert_eq!(cfg["responseMimeType"], "application/json");
+        let schema = &cfg["responseSchema"];
+        assert_eq!(schema["required"], json!(["groups", "open_tail"]));
+        let group = &schema["properties"]["groups"]["items"];
+        assert_eq!(group["required"], json!(["ids", "text"]));
+        assert_eq!(group["properties"]["ids"]["items"]["type"], "INTEGER");
+        assert_eq!(group["properties"]["text"]["type"], "STRING");
+        assert_eq!(schema["properties"]["open_tail"]["type"], "BOOLEAN");
     }
 
     #[tokio::test]
