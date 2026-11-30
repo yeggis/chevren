@@ -23,6 +23,11 @@ use super::protocol::{BatchRequest, Reply, build_prompt, parse_reply_partial};
 
 /// Extra attempts on the same slot after a protocol error.
 const PROTOCOL_RETRIES: usize = 1;
+/// A batch that keeps failing is halved at most this many times in a row.
+const MAX_SPLIT_DEPTH: usize = 1;
+/// Most requests that may end in a protocol failure (or a partial reply) for
+/// one original batch; then what is left stays in the source language.
+const MAX_PROTOCOL_REQUESTS: usize = 6;
 /// Longest wait after a per-minute 429.
 const MAX_429_WAIT: Duration = Duration::from_secs(60);
 /// Wait after a 429 that names no delay.
@@ -92,13 +97,30 @@ pub struct EngineChain {
     stats: Mutex<Stats>,
 }
 
+/// Bookkeeping shared by every request made for one original batch.
+#[derive(Default)]
+struct Budget {
+    protocol_failures: AtomicUsize,
+}
+
+impl Budget {
+    fn spent(&self) -> bool {
+        self.protocol_failures.load(Ordering::SeqCst) >= MAX_PROTOCOL_REQUESTS
+    }
+
+    /// Records one failed/partial request; true while more may be sent.
+    fn fail(&self) -> bool {
+        self.protocol_failures.fetch_add(1, Ordering::SeqCst) + 1 < MAX_PROTOCOL_REQUESTS
+    }
+}
+
 enum Outcome {
     Done(Reply),
     /// The reply was usable only for its first lines; the rest is still open.
     Partial(Reply),
     /// Walk ended with no usable slot left.
     Exhausted,
-    /// A slot kept returning protocol errors; try splitting.
+    /// Every slot kept returning protocol errors; try splitting.
     Split,
 }
 
@@ -210,12 +232,14 @@ impl EngineChain {
 
     /// Groups always cover every input line exactly once, in order.
     pub async fn translate(&self, req: &BatchRequest) -> Translation {
-        self.translate_boxed(req).await
+        self.translate_boxed(req, &Budget::default(), 0).await
     }
 
     fn translate_boxed<'a>(
         &'a self,
         req: &'a BatchRequest,
+        budget: &'a Budget,
+        depth: usize,
     ) -> Pin<Box<dyn Future<Output = Translation> + Send + 'a>> {
         Box::pin(async move {
             let n = req.lines.len();
@@ -232,7 +256,7 @@ impl EngineChain {
                 }
                 return t;
             }
-            match self.attempt(req).await {
+            match self.attempt(req, budget).await {
                 Outcome::Done(reply) => to_translation(reply),
                 Outcome::Partial(reply) => {
                     // Keep the lines that came back right; ask once more for
@@ -240,16 +264,22 @@ impl EngineChain {
                     let k = reply.groups.last().map_or(0, |g| g.last + 1);
                     let mut out = to_translation(reply);
                     out.open_tail = false;
-                    let tail = self.translate_boxed(&sub_request(req, k, n)).await;
+                    let tail = self
+                        .translate_boxed(&sub_request(req, k, n), budget, depth)
+                        .await;
                     append_rebased(&mut out, tail, k);
                     out
                 }
                 Outcome::Exhausted => source_fallback(&req.lines),
-                Outcome::Split if n < 2 => source_fallback(&req.lines),
+                Outcome::Split if n < 2 || depth >= MAX_SPLIT_DEPTH => source_fallback(&req.lines),
                 Outcome::Split => {
                     let mid = n / 2;
-                    let mut out = self.translate_boxed(&sub_request(req, 0, mid)).await;
-                    let tail = self.translate_boxed(&sub_request(req, mid, n)).await;
+                    let mut out = self
+                        .translate_boxed(&sub_request(req, 0, mid), budget, depth + 1)
+                        .await;
+                    let tail = self
+                        .translate_boxed(&sub_request(req, mid, n), budget, depth + 1)
+                        .await;
                     append_rebased(&mut out, tail, mid);
                     out
                 }
@@ -373,9 +403,14 @@ impl EngineChain {
         self.ledger.add(&self.rt[i].hash, model);
     }
 
-    async fn attempt(&self, req: &BatchRequest) -> Outcome {
+    async fn attempt(&self, req: &BatchRequest, budget: &Budget) -> Outcome {
+        if budget.spent() {
+            return Outcome::Exhausted;
+        }
         let prompt = build_prompt(req);
         let expected = req.lines.len();
+        // Some slot answered with a reply that could not be used.
+        let mut protocol_failed = false;
         for (i, slot) in self.slots.iter().enumerate() {
             if self.is_dead(i) {
                 continue;
@@ -440,6 +475,7 @@ impl EngineChain {
                             rt.unknown_429.store(0, Ordering::SeqCst);
                             let k = reply.groups.last().map_or(0, |g| g.last + 1);
                             if k < expected {
+                                budget.fail();
                                 debug_log(
                                     &slot.model,
                                     expected,
@@ -460,8 +496,13 @@ impl EngineChain {
                             // The service answered: not a limit problem.
                             rt.minute_429.store(0, Ordering::SeqCst);
                             rt.unknown_429.store(0, Ordering::SeqCst);
+                            protocol_failed = true;
+                            if !budget.fail() {
+                                return Outcome::Exhausted;
+                            }
                             if try_no >= PROTOCOL_RETRIES {
-                                return Outcome::Split;
+                                // Same slot again would not help: next slot.
+                                break;
                             }
                             try_no += 1;
                         }
@@ -469,7 +510,11 @@ impl EngineChain {
                 }
             }
         }
-        Outcome::Exhausted
+        if protocol_failed {
+            Outcome::Split
+        } else {
+            Outcome::Exhausted
+        }
     }
 
     /// Waits out a per-minute 429 (capped); false when cancelled.
@@ -1211,5 +1256,72 @@ mod tests {
         chain.translate(&req(&["a", "b"])).await;
         let sizes: Vec<usize> = calls(&f).into_iter().map(|c| c.2).collect();
         assert_eq!(sizes, vec![2, 2, 1, 1]);
+    }
+
+    async fn garbage_requests(slots: usize, lines: usize) -> (usize, Translation) {
+        let f = fake(|_, _, _| Ok("garbage".into()));
+        let chain = EngineChain::new(
+            (0..slots)
+                .map(|i| slot(&f, &format!("m{i}"), "k"))
+                .collect(),
+        );
+        let src: Vec<String> = (0..lines).map(|i| format!("l{i}")).collect();
+        let out = chain
+            .translate(&req(&src.iter().map(|s| s.as_str()).collect::<Vec<_>>()))
+            .await;
+        (calls(&f).len(), out)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn always_garbage_costs_at_most_six_requests_per_batch() {
+        for n in [8usize, 120] {
+            let (count, out) = garbage_requests(1, n).await;
+            assert_eq!(count, 6, "n={n}");
+            assert_eq!(out.groups.len(), n);
+            assert!(out.groups.iter().all(|g| !g.translated));
+        }
+        // One line cannot be split: try + retry only.
+        assert_eq!(garbage_requests(1, 1).await.0, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn protocol_failures_try_the_next_slot_before_splitting() {
+        let f = fake(|m, _, lines| {
+            if m == "m0" {
+                Ok("garbage".into())
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m0", "k"), slot(&f, "m1", "k")]);
+        let out = chain.translate(&req(&["a", "b", "c", "d"])).await;
+        let seq: Vec<(String, usize)> = calls(&f).into_iter().map(|c| (c.0, c.2)).collect();
+        assert_eq!(
+            seq,
+            vec![("m0".into(), 4), ("m0".into(), 4), ("m1".into(), 4)],
+            "no splitting when another slot answers"
+        );
+        assert!(out.groups.iter().all(|g| g.translated));
+        // Two always-garbage slots: bounded by the budget, never ~4n.
+        assert_eq!(garbage_requests(2, 120).await.0, 6);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_happens_at_most_once() {
+        // Only 1-line replies work; a 4-line batch halves once into 2-line
+        // halves, which are not halved again.
+        let f = fake(|_, _, lines| {
+            if lines.len() == 1 {
+                Ok(reply(lines))
+            } else {
+                Ok("garbage".into())
+            }
+        });
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]);
+        let out = chain.translate(&req(&["a", "b", "c", "d"])).await;
+        let sizes: Vec<usize> = calls(&f).into_iter().map(|c| c.2).collect();
+        assert_eq!(sizes, vec![4, 4, 2, 2, 2, 2]);
+        assert!(out.groups.iter().all(|g| !g.translated));
+        assert_eq!(out.groups.len(), 4);
     }
 }

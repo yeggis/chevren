@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
+- A systematically bad reply format no longer explodes into hundreds of requests: a bad reply is retried once, then the next model/key is tried, the batch is halved at most once, and at most 6 such requests are spent per batch; the rest stays in the source language (was ~4 requests per line).
 - Gemini requests now send a `responseSchema` (groups of `ids` + `text`, `open_tail`) so the reply keeps to the expected shape.
 - Fewer wasted translation requests: a reply that is damaged or covers only part of the batch (the model writing `id` for `ids`, a missing quote, a cut-off reply) keeps its valid leading groups, and only the remaining lines are requested again (once) instead of re-sending or halving the whole batch.
 
@@ -38,6 +39,7 @@ chevren v2 is a ground-up rewrite. v1 (Python plus a browser extension) stays av
 - Debugging aid: `CHEVREN_DEBUG=1` prints model, line count, time and outcome for every engine call.
 
 ### Changed
+- A systematically bad reply format no longer explodes into hundreds of requests: a bad reply is retried once, then the next model/key is tried, the batch is halved at most once, and at most 6 such requests are spent per batch; the rest stays in the source language (was ~4 requests per line).
 - Gemini requests now send a `responseSchema` (groups of `ids` + `text`, `open_tail`) so the reply keeps to the expected shape.
 - Configuration moved to a new TOML file (`chevren config path`); the v1 config is not read.
 - The cache moved to a new location with a new layout; v1 cache entries are not migrated.
