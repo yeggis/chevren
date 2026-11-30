@@ -110,6 +110,16 @@ pub fn parse_vtt(s: &str, origin: Origin) -> Result<Vec<Cue>, SubtitleError> {
     Ok(cues)
 }
 
+/// A caption line that only names a sound (`[Music]`, `[Applause]`, `♪ ♪`):
+/// it is no speech, so it must not take part in sentence grouping, where it
+/// would pull the group's start time before the words that follow it.
+fn is_sound_tag(line: &str) -> bool {
+    let t = line.trim();
+    let bracketed =
+        (t.starts_with('[') && t.ends_with(']')) || (t.starts_with('(') && t.ends_with(')'));
+    bracketed || t.chars().all(|c| matches!(c, '♪' | '♫' | ' '))
+}
+
 /// Collapses YouTube's rolling auto-caption cues into one cue per phrase.
 pub fn clean_auto(cues: Vec<Cue>) -> Vec<Cue> {
     let mut out: Vec<Cue> = Vec::new();
@@ -117,7 +127,7 @@ pub fn clean_auto(cues: Vec<Cue>) -> Vec<Cue> {
         if cue.end_ms.saturating_sub(cue.start_ms) < 50 {
             continue;
         }
-        let mut lines: Vec<&str> = cue.text.lines().collect();
+        let mut lines: Vec<&str> = cue.text.lines().filter(|l| !is_sound_tag(l)).collect();
         if let (Some(prev), Some(first)) = (out.last(), lines.first()) {
             if prev.text.lines().next_back() == Some(*first) {
                 lines.remove(0);
@@ -150,6 +160,39 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/manual.vtt"
     ));
+
+    const MUSIC_INTRO: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/auto_music_intro.vtt"
+    ));
+
+    #[test]
+    fn clean_auto_drops_sound_tags_so_speech_keeps_its_own_time() {
+        // Real captions (y9UtF3B53fE): "[Music]" 0.4-5.03 s, speech from 5.04 s.
+        // A tag cue grouped with the speech pulled the group start to 0.4 s.
+        let cues = clean_auto(parse_vtt(MUSIC_INTRO, Origin::Auto).unwrap());
+        assert!(
+            cues.iter().all(|c| !c.text.contains("[Music]")),
+            "{:?}",
+            cues.first()
+        );
+        assert_eq!(cues[0].text, "The Greek one kind of reminds me of");
+        assert_eq!(cues[0].start_ms, 5_040);
+    }
+
+    #[test]
+    fn clean_auto_keeps_tags_that_share_a_line_with_speech() {
+        let c = |t: &str| Cue {
+            start_ms: 0,
+            end_ms: 1_000,
+            text: t.into(),
+            origin: Origin::Auto,
+            untranslated: false,
+        };
+        let out = clean_auto(vec![c("[Applause]\nthank you [laughter] all")]);
+        assert_eq!(out[0].text, "thank you [laughter] all");
+        assert!(clean_auto(vec![c("[Music]"), c("♪ ♪")]).is_empty());
+    }
 
     #[test]
     fn parse_vtt_reads_header_cues_and_settings() {
