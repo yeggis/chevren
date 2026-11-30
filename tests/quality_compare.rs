@@ -5,7 +5,9 @@
 //!
 //! Run: `CHEVREN_QUALITY_OUT=/path/out.json cargo test --test quality_compare \
 //!       -- --ignored --nocapture` (optional `CHEVREN_QUALITY_MODELS=a,b,c`;
-//! `ollama:<model>` uses the local Ollama server).
+//! `ollama:<model>` uses the local Ollama server; optional `CHEVREN_QUALITY_FILES`
+//! limits the fixture files; optional `CHEVREN_QUALITY_KEY_FILE=/path` reads the
+//! Gemini API key from that file instead of the config's gemini engine key).
 
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -78,11 +80,27 @@ async fn compare_models_on_golden_set() {
         .find(|e| e.kind == EngineKind::Gemini)
         .expect("config has a gemini engine")
         .clone();
-    let key = eng
-        .api_keys
-        .first()
-        .expect("gemini engine has an api key")
-        .clone();
+    let key = match std::env::var("CHEVREN_QUALITY_KEY_FILE") {
+        Ok(path) => {
+            let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+                panic!(
+                    "CHEVREN_QUALITY_KEY_FILE ({path}) is unreadable: {}",
+                    e.kind()
+                )
+            });
+            let key = raw.trim().to_string();
+            assert!(
+                !key.is_empty(),
+                "CHEVREN_QUALITY_KEY_FILE ({path}) is empty"
+            );
+            key
+        }
+        Err(_) => eng
+            .api_keys
+            .first()
+            .expect("gemini engine has an api key")
+            .clone(),
+    };
     // One request per file: the whole file fits one regular batch.
     cfg.batch_lines = 1000;
     cfg.first_batch_lines = 1000;
