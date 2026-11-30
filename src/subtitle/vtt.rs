@@ -115,9 +115,17 @@ pub fn parse_vtt(s: &str, origin: Origin) -> Result<Vec<Cue>, SubtitleError> {
 /// would pull the group's start time before the words that follow it.
 fn is_sound_tag(line: &str) -> bool {
     let t = line.trim();
-    let bracketed =
-        (t.starts_with('[') && t.ends_with(']')) || (t.starts_with('(') && t.ends_with(')'));
-    bracketed || t.chars().all(|c| matches!(c, '♪' | '♫' | ' '))
+    // Exactly one bracket pair spanning the whole line; "[Music] hi [Music]"
+    // and "[ __ ]" (YouTube's censor mask, which is speech) stay.
+    let one_pair = |open: char, close: char| {
+        t.strip_prefix(open)
+            .and_then(|r| r.strip_suffix(close))
+            .is_some_and(|inner| {
+                !inner.contains([open, close, '[', ']', '(', ')'])
+                    && inner.chars().any(|c| c.is_alphanumeric())
+            })
+    };
+    one_pair('[', ']') || one_pair('(', ')') || t.chars().all(|c| matches!(c, '♪' | '♫' | ' '))
 }
 
 /// Collapses YouTube's rolling auto-caption cues into one cue per phrase.
@@ -192,6 +200,14 @@ mod tests {
         let out = clean_auto(vec![c("[Applause]\nthank you [laughter] all")]);
         assert_eq!(out[0].text, "thank you [laughter] all");
         assert!(clean_auto(vec![c("[Music]"), c("♪ ♪")]).is_empty());
+        for kept in [
+            "[Music] hello [Music]",
+            "(laughs) yeah (laughs)",
+            "[ __ ]",
+            "♪ la la ♪",
+        ] {
+            assert_eq!(clean_auto(vec![c(kept)])[0].text, kept);
+        }
     }
 
     #[test]

@@ -71,15 +71,18 @@ pub fn merge_window(
     // it is "past", so Whisper replaces all of it (seeking back must not find
     // wrong auto captions there).
     let seen = now_ms >= win_start_ms && now_ms < win_end_ms;
-    let mut floor = if now_ms >= win_end_ms { 0 } else { now_ms };
+    let floor = if now_ms >= win_end_ms { 0 } else { now_ms };
+    // The cue on screen at `now` is kept until it ends; Whisper cues that
+    // reach it start after it, those wholly before it replace as usual.
+    let mut screen: Option<(u64, u64)> = None;
     // (cue, inserted)
     let mut out: Vec<(Cue, bool)> = Vec::new();
     for c in current {
-        let on_screen = seen && c.start_ms <= now_ms && now_ms < c.end_ms;
+        let on_screen = c.start_ms <= now_ms && now_ms < c.end_ms;
         let past = seen && c.end_ms <= now_ms;
         let in_window = c.start_ms >= win_start_ms && c.start_ms < win_end_ms;
         if on_screen {
-            floor = floor.max(c.end_ms);
+            screen = Some((c.start_ms, c.end_ms));
         }
         if on_screen || past || !in_window {
             out.push((c.clone(), false));
@@ -91,6 +94,11 @@ pub fn merge_window(
         }
         let mut c = w.clone();
         c.start_ms = c.start_ms.max(floor);
+        if let Some((s, e)) = screen
+            && c.end_ms > s
+        {
+            c.start_ms = c.start_ms.max(e);
+        }
         if c.start_ms < c.end_ms {
             out.push((c, true));
         }
@@ -210,6 +218,15 @@ mod tests {
         let r = merge_window(&cur, &wh, 0, 10_000, 20_000);
         assert_eq!(texts(&r), ["hello", "greek", "z"]);
         assert_eq!(r[0].origin, Origin::Whisper);
+    }
+
+    #[test]
+    fn on_screen_cue_survives_a_lagging_window() {
+        // Window 0-10 s finishes at 11 s; the auto cue 8-12.87 s is on screen.
+        let cur = vec![a(400, 7400, "x"), a(8000, 12_870, "on")];
+        let wh = vec![w(520, 1860, "hello"), w(9_140, 9_520, "late")];
+        let r = merge_window(&cur, &wh, 0, 10_000, 11_000);
+        assert_eq!(texts(&r), ["hello", "on"]);
     }
 
     #[test]
