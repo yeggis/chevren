@@ -30,10 +30,11 @@ pub async fn run_time_pos_observer(
     false
 }
 
-pub(super) fn spawn_observer(
+pub(super) fn spawn_observers(
     _socket: &Path,
     _style: &SubtitleStyle,
-    _shader: &Path,
-) -> Option<tokio::task::JoinHandle<()>> {
-    None
+    _shader: Option<&Path>,
+    _overrides_path: Option<std::path::PathBuf>,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    Vec::new()
 }

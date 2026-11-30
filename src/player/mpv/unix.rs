@@ -164,11 +164,26 @@ const OBSERVE: [&str; 4] = ["sub-text", "osd-dimensions", "current-vo", "video-p
 /// drives the glass shader's DYNAMIC parameters. Failure is reported once
 /// and never fatal; when the shader cannot be used the box falls back to
 /// mpv's own square one.
+#[cfg(test)]
 async fn run_blur_observer(
     socket: std::path::PathBuf,
     style: SubtitleStyle,
     shader: std::path::PathBuf,
 ) {
+    // The sender goes away at once: the style never changes.
+    let (_tx, rx) = tokio::sync::watch::channel(style);
+    run_blur_observer_live(socket, rx, shader).await;
+}
+
+/// [`run_blur_observer`] that follows live style changes (subtitle lifted
+/// above the control bar, height/size keys): the box moves with the text.
+async fn run_blur_observer_live(
+    socket: std::path::PathBuf,
+    mut style_rx: tokio::sync::watch::Receiver<SubtitleStyle>,
+    shader: std::path::PathBuf,
+) {
+    let mut style = style_rx.borrow_and_update().clone();
+    let mut style_live = true;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let font_query = style.font_query();
     let measure = tokio::task::spawn_blocking(move || Measure::load(&font_query))
@@ -235,6 +250,23 @@ async fn run_blur_observer(
                 Some(l) => l,
                 None => break,
             },
+            changed = style_rx.changed(), if style_live => {
+                if changed.is_err() {
+                    style_live = false;
+                    continue;
+                }
+                let new = style_rx.borrow_and_update().clone();
+                if new != style {
+                    style = new;
+                    if active && !text.trim().is_empty() {
+                        let batch = box_commands(&text, &style, &measure, frame(osd)).concat();
+                        if wr.write_all(batch.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
             () = async {
                 match off_at {
                     Some(t) => tokio::time::sleep_until(t).await,
@@ -351,6 +383,110 @@ async fn run_blur_observer(
     }
 }
 
+/// Follows the mouse (control bar up or down) and the adjustment keys over
+/// its own IPC connection and publishes the style that should be on screen.
+/// Failure is never fatal: the subtitle simply stays where it is.
+async fn run_style_controller(
+    socket: std::path::PathBuf,
+    base: SubtitleStyle,
+    overrides_path: Option<std::path::PathBuf>,
+    tx: tokio::sync::watch::Sender<SubtitleStyle>,
+) {
+    use crate::subtitle_overrides::SubtitleOverrides;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let stream = match tokio::net::UnixStream::connect(&socket).await {
+        Ok(s) => s,
+        Err(e) => {
+            debug_warn(&format!("style controller connection failed: {e}"));
+            return;
+        }
+    };
+    let (rd, mut wr) = stream.into_split();
+    let mut hello = String::new();
+    for (id, name) in [(11, "mouse-pos"), (12, "osd-dimensions")] {
+        hello.push_str(&format!(
+            "{{\"command\":[\"observe_property\",{id},\"{name}\"]}}\n"
+        ));
+    }
+    hello.push_str(&keybind_commands().concat());
+    if let Err(e) = wr.write_all(hello.as_bytes()).await {
+        debug_warn(&format!("style controller write failed: {e}"));
+        return;
+    }
+    let (ltx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let _reader = AbortOnDrop(tokio::spawn(async move {
+        let mut rd = tokio::io::BufReader::new(rd);
+        loop {
+            let mut line = String::new();
+            match rd.read_line(&mut line).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    if ltx.send(line).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }));
+    let mut base = base;
+    let mut overrides = overrides_path
+        .as_deref()
+        .and_then(|p| SubtitleOverrides::load(p).ok())
+        .unwrap_or_default();
+    let mut tracker = OscTracker::default();
+    let mut shown = base.clone();
+    loop {
+        let release = tracker.release_at(std::time::Instant::now());
+        let line = tokio::select! {
+            l = rx.recv() => match l {
+                Some(l) => l,
+                None => break,
+            },
+            () = async {
+                match release {
+                    Some(t) => tokio::time::sleep_until(tokio::time::Instant::from_std(t)).await,
+                    None => std::future::pending().await,
+                }
+            } => String::new(),
+        };
+        let now = std::time::Instant::now();
+        let mut osd: Option<String> = None;
+        if let Some((name, data)) = parse_property_change(&line) {
+            match name.as_str() {
+                "mouse-pos" => tracker.on_mouse(&data, now),
+                "osd-dimensions" => {
+                    tracker.on_window_height(data["h"].as_f64().unwrap_or(0.0) as f32);
+                }
+                _ => {}
+            }
+        } else if let Some(key) = parse_style_key(&line) {
+            let (new, text) = adjust_style(&base, key);
+            osd = Some(text);
+            if new != base {
+                base = new;
+                overrides = overrides_after(overrides, &base, key);
+                if let Some(Err(e)) = overrides_path.as_deref().map(|p| overrides.save(p)) {
+                    debug_warn(&format!("could not save subtitle overrides: {e}"));
+                }
+            }
+        } else if !line.is_empty() {
+            continue;
+        }
+        let want = lifted_style(&base, tracker.lifted(now));
+        let mut out = String::new();
+        if want != shown {
+            out = style_commands(&want, osd.as_deref()).concat();
+            shown = want.clone();
+            tx.send_replace(want);
+        } else if let Some(t) = &osd {
+            out = osd_command(t);
+        }
+        if !out.is_empty() && wr.write_all(out.as_bytes()).await.is_err() {
+            break;
+        }
+    }
+}
+
 /// Aborts its task when dropped.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -360,16 +496,30 @@ impl Drop for AbortOnDrop {
     }
 }
 
-pub(super) fn spawn_observer(
+/// Starts the glass-box observer (when the shader is in use) and the style
+/// controller; the box follows the style the controller publishes.
+pub(super) fn spawn_observers(
     socket: &Path,
     style: &SubtitleStyle,
-    shader: &Path,
-) -> Option<tokio::task::JoinHandle<()>> {
-    Some(tokio::spawn(run_blur_observer(
+    shader: Option<&Path>,
+    overrides_path: Option<std::path::PathBuf>,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    let (tx, rx) = tokio::sync::watch::channel(style.clone());
+    let mut tasks = Vec::new();
+    if let Some(shader) = shader {
+        tasks.push(tokio::spawn(run_blur_observer_live(
+            socket.to_path_buf(),
+            rx,
+            shader.to_path_buf(),
+        )));
+    }
+    tasks.push(tokio::spawn(run_style_controller(
         socket.to_path_buf(),
         style.clone(),
-        shader.to_path_buf(),
-    )))
+        overrides_path,
+        tx,
+    )));
+    tasks
 }
 
 #[cfg(test)]
@@ -742,6 +892,117 @@ mod tests {
             dir.path().join("none.glsl"),
         )
         .await;
+    }
+
+    async fn read_n(r: &mut BufReader<tokio::net::UnixStream>, n: usize) -> Vec<String> {
+        let mut got = Vec::new();
+        for _ in 0..n {
+            let mut l = String::new();
+            tokio::time::timeout(Duration::from_secs(5), r.read_line(&mut l))
+                .await
+                .expect("line in time")
+                .unwrap();
+            got.push(l);
+        }
+        got
+    }
+
+    #[tokio::test]
+    async fn controller_lifts_for_mouse_follows_keys_and_saves_overrides() {
+        use crate::subtitle_overrides::SubtitleOverrides;
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("m.sock");
+        let saved = dir.path().join("subtitle-overrides.toml");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut r = BufReader::new(s);
+            // 2 observes + 4 keybinds.
+            let hello = read_n(&mut r, 6).await;
+            let w = r.get_mut();
+            let dims = "{\"event\":\"property-change\",\"name\":\"osd-dimensions\",\"data\":{\"w\":1280,\"h\":720,\"ml\":0,\"mr\":0,\"mt\":0,\"mb\":0}}\n";
+            let moved = "{\"event\":\"property-change\",\"name\":\"mouse-pos\",\"data\":{\"x\":50,\"y\":100,\"hover\":true}}\n";
+            w.write_all(dims.as_bytes()).await.unwrap();
+            w.write_all(moved.as_bytes()).await.unwrap();
+            let lifted = read_n(&mut r, 2).await;
+            let key = "{\"event\":\"client-message\",\"args\":[\"chevren-sub-raise\"]}\n";
+            r.get_mut().write_all(key.as_bytes()).await.unwrap();
+            let osd = read_n(&mut r, 1).await;
+            let left = "{\"event\":\"property-change\",\"name\":\"mouse-pos\",\"data\":{\"x\":0,\"y\":0,\"hover\":false}}\n";
+            r.get_mut().write_all(left.as_bytes()).await.unwrap();
+            let back = read_n(&mut r, 2).await;
+            (hello, lifted, osd, back)
+        });
+        let base = SubtitleStyle {
+            margin: 24,
+            ..SubtitleStyle::default()
+        };
+        let (tx, rx) = tokio::sync::watch::channel(base.clone());
+        let task = tokio::spawn(run_style_controller(
+            sock,
+            base.clone(),
+            Some(saved.clone()),
+            tx,
+        ));
+        let (hello, lifted, osd, back) = server.await.unwrap();
+        assert!(hello[0].contains("mouse-pos") && hello[1].contains("osd-dimensions"));
+        assert!(hello[2].contains("keybind") && hello[2].contains("\"r\""));
+        assert!(lifted[0].contains("sub-margin-y") && lifted[0].contains("\"100\""));
+        assert!(
+            osd[0].contains("show-text") && osd[0].contains("28"),
+            "{osd:?}"
+        );
+        assert!(
+            back[0].contains("sub-margin-y") && back[0].contains("\"28\""),
+            "{back:?}"
+        );
+        assert_eq!(rx.borrow().margin, 28);
+        assert_eq!(
+            SubtitleOverrides::load(&saved).unwrap(),
+            SubtitleOverrides {
+                margin: Some(28),
+                font_size: None
+            }
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn blur_observer_moves_box_when_style_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("m.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut r = BufReader::new(s);
+            read_n(&mut r, 5).await;
+            let t =
+                "{\"event\":\"property-change\",\"id\":1,\"name\":\"sub-text\",\"data\":\"hi\"}\n";
+            let d = "{\"event\":\"property-change\",\"id\":2,\"name\":\"osd-dimensions\",\"data\":{\"w\":960,\"h\":720,\"ml\":0,\"mr\":0,\"mt\":0,\"mb\":0}}\n";
+            r.get_mut().write_all(t.as_bytes()).await.unwrap();
+            r.get_mut().write_all(d.as_bytes()).await.unwrap();
+            // Batch for the assumed frame, then the real one.
+            let before = read_n(&mut r, 24).await;
+            ready_tx.send(()).unwrap();
+            let after = read_n(&mut r, 12).await;
+            (before, after)
+        });
+        let style = SubtitleStyle::default();
+        let (tx, rx) = tokio::sync::watch::channel(style.clone());
+        let task = tokio::spawn(run_blur_observer_live(sock, rx, "/s.glsl".into()));
+        ready_rx.await.unwrap();
+        let mut lifted = style.clone();
+        lifted.margin = 140;
+        tx.send_replace(lifted);
+        let (before, after) = server.await.unwrap();
+        let y1 = |v: &[String]| -> f32 {
+            let l = v.iter().find(|l| l.contains("box_y1=")).unwrap();
+            let n = l.split("box_y1=").nth(1).unwrap();
+            n.split('"').next().unwrap().parse().unwrap()
+        };
+        assert!(y1(&after) < y1(&before[12..]), "{after:?}");
+        task.abort();
     }
 
     #[tokio::test]

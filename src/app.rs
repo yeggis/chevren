@@ -328,8 +328,10 @@ fn duration_ms(secs: Option<f64>) -> Option<u64> {
 
 pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport, AppError> {
     let started = Instant::now();
-    let cfg =
+    let mut cfg =
         Config::load_or_init(&deps.config_path)?.with_langs(opts.from.clone(), opts.to.clone());
+    // Height/size the user adjusted while watching (separate file).
+    cfg.subtitle = crate::subtitle_overrides::merged_style(&deps.config_path, cfg.subtitle);
     // mpv takes seconds to start and load the stream, so it starts now and
     // overlaps with the yt-dlp lookup and the first translation request.
     let socket = socket_path();

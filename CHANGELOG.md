@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows
 - Unfinished runs resume from `<lang>.cues.json` (format version 2: per-cue `translated` flag and a resume key). Finished Whisper windows are not transcribed again, translated lines are kept, and lines left in the source language are translated on the next run.
 - One stderr notice when every translation key and model is spent; Whisper keeps going so its cues are cached for the resume.
 - `CHEVREN_DEBUG=1` notes when the audio stream is reconnected (`-ss` position).
+- Subtitles lift above the player's control bar while it shows; `r`/`R` (height) and `G`/`F` (size) adjust them live and the values persist in `subtitle-overrides.toml` beside `config.toml`.
 
 ## [2.0.0] - 2026-11-30
 

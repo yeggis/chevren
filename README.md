@@ -131,6 +131,8 @@ If the video has burned-in subtitles at the bottom, try `position = "top"`. The 
 
 Invalid colours, opacities, sizes or choices stop chevren with a clear message. The older keys `style`, `back_color` and `margin_y` are still read; the new keys win when both are present.
 
+**While watching.** The subtitle lifts above the player's control bar while the mouse moves over the window (or rests near its bottom edge) and drops back when the bar hides. `r` / `R` move the subtitle up / down, `G` / `F` make it bigger / smaller (the same keys mpv uses for subtitle position and scale); an on-screen message shows the new value. The values are remembered for the next video in `subtitle-overrides.toml` next to `config.toml` (keys `margin`, `font_size`; delete the file to go back to the config). chevren never rewrites `config.toml` itself.
+
 ### Subtitle layout
 
 Translated sentences are laid out the way professional subtitles are (Netflix Timed Text rules): at most 2 lines of 42 characters, long sentences split into consecutive short subtitles (no ellipsis), lines broken at punctuation and before conjunctions, event times snapped to the original caption boundaries, and a minimum of 1 s / maximum of 7 s on screen. The translation prompt asks the model for concise text (about 17 characters per second); set `CHEVREN_DEBUG=1` to see warnings for subtitles that still read too fast.

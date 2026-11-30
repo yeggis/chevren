@@ -316,3 +316,13 @@ pub const ERR_SETUP_BAD_EXE_PATH: &str =
 pub fn err_uninstall_unsafe(path: &str) -> String {
     format!("güvenlik: chevren'e ait görünmeyen yol silinmez: {path}")
 }
+
+pub fn warn_overrides_unreadable(why: &str) -> String {
+    format!("uyarı: altyazı ayar dosyası okunamadı, yok sayıldı: {why}")
+}
+pub fn osd_sub_height(margin: u32) -> String {
+    format!("Altyazı yüksekliği: {margin}")
+}
+pub fn osd_sub_size(size: f32) -> String {
+    format!("Altyazı boyutu: {size:.0}")
+}

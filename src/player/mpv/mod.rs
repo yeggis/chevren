@@ -11,7 +11,7 @@ mod platform;
 #[path = "unsupported.rs"]
 mod platform;
 
-use platform::spawn_observer;
+use platform::spawn_observers;
 pub use platform::{MpvIpc, run_time_pos_observer};
 
 use super::measure::Measure;
@@ -592,6 +592,194 @@ pub fn blur_action(text: &str, active: bool) -> BlurAction {
     }
 }
 
+/// Bottom margin (720-px space) that clears the player's control bar; the
+/// subtitle sits at least this high while the bar is showing.
+pub const OSC_LIFT_MARGIN: u32 = 100;
+/// The bar stays up this long after the mouse last moved (OSC and uosc hide
+/// after about one second of rest).
+const OSC_HOLD: Duration = Duration::from_millis(1500);
+/// Mouse in the bottom part of the window (fraction of its height) keeps the
+/// bar up.
+const OSC_ZONE: f32 = 0.22;
+
+/// Guesses whether the control bar is showing from the mouse alone: mpv
+/// exposes no "bar visible" property that works for both its own OSC and
+/// scripts such as uosc, but all of them show the bar while the mouse moves
+/// over the window or rests near the bottom edge.
+#[derive(Debug, Default)]
+pub struct OscTracker {
+    pos: Option<(i64, i64)>,
+    hover: bool,
+    win_h: f32,
+    last_move: Option<std::time::Instant>,
+}
+
+impl OscTracker {
+    pub fn on_window_height(&mut self, h: f32) {
+        self.win_h = h;
+    }
+
+    /// A `mouse-pos` update (`{"x":..,"y":..,"hover":..}`).
+    pub fn on_mouse(&mut self, v: &serde_json::Value, now: std::time::Instant) {
+        let hover = v["hover"].as_bool().unwrap_or(false);
+        let pos = (
+            v["x"].as_f64().unwrap_or(0.0) as i64,
+            v["y"].as_f64().unwrap_or(0.0) as i64,
+        );
+        if hover && (!self.hover || self.pos != Some(pos)) {
+            self.last_move = Some(now);
+        }
+        if !hover {
+            self.last_move = None;
+        }
+        self.hover = hover;
+        self.pos = Some(pos);
+    }
+
+    fn in_zone(&self) -> bool {
+        self.win_h > 0.0
+            && self
+                .pos
+                .is_some_and(|(_, y)| y as f32 >= self.win_h * (1.0 - OSC_ZONE))
+    }
+
+    pub fn lifted(&self, now: std::time::Instant) -> bool {
+        self.hover
+            && (self.in_zone()
+                || self
+                    .last_move
+                    .is_some_and(|t| now.saturating_duration_since(t) < OSC_HOLD))
+    }
+
+    /// When `lifted` next turns false by itself (the hold running out).
+    pub fn release_at(&self, now: std::time::Instant) -> Option<std::time::Instant> {
+        let t = self.last_move? + OSC_HOLD;
+        (self.hover && !self.in_zone() && t > now).then_some(t)
+    }
+}
+
+/// `style` raised above the control bar while it shows (bottom subtitles only).
+pub fn lifted_style(base: &SubtitleStyle, lifted: bool) -> SubtitleStyle {
+    let mut s = base.clone();
+    if lifted && s.position == Position::Bottom {
+        s.margin = s.margin.max(OSC_LIFT_MARGIN);
+    }
+    s
+}
+
+/// Live adjustments the user can make with the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StyleKey {
+    Raise,
+    Lower,
+    Bigger,
+    Smaller,
+}
+
+const MARGIN_STEP: u32 = 4;
+const FONT_STEP: f32 = 2.0;
+
+/// (mpv key, script-message name, adjustment). The keys keep mpv's own
+/// meaning for `r`/`R` (subtitle up/down) and `G`/`F` (subtitle bigger/smaller).
+pub const STYLE_KEYS: [(&str, &str, StyleKey); 4] = [
+    ("r", "chevren-sub-raise", StyleKey::Raise),
+    ("R", "chevren-sub-lower", StyleKey::Lower),
+    ("G", "chevren-sub-bigger", StyleKey::Bigger),
+    ("F", "chevren-sub-smaller", StyleKey::Smaller),
+];
+
+/// IPC lines that bind the adjustment keys to `script-message`s (which mpv
+/// then reports as `client-message` events).
+pub fn keybind_commands() -> Vec<String> {
+    STYLE_KEYS
+        .iter()
+        .map(|(key, msg, _)| command_json(&["keybind", key, &format!("script-message {msg}")], 0))
+        .collect()
+}
+
+/// The adjustment named by a `client-message` event line.
+pub fn parse_style_key(line: &str) -> Option<StyleKey> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    if v["event"].as_str() != Some("client-message") {
+        return None;
+    }
+    let name = v["args"].get(0)?.as_str()?;
+    STYLE_KEYS.iter().find(|(_, m, _)| *m == name).map(|k| k.2)
+}
+
+/// The new base style after one key press, and the OSD text to show.
+pub fn adjust_style(base: &SubtitleStyle, key: StyleKey) -> (SubtitleStyle, String) {
+    use crate::subtitle_overrides::{FONT_SIZE_MAX, FONT_SIZE_MIN, MARGIN_MAX};
+    let mut s = base.clone();
+    // "Up" moves the text toward the top of the screen.
+    let toward_edge = match (key, s.position) {
+        (StyleKey::Raise, Position::Bottom) | (StyleKey::Lower, Position::Top) => Some(true),
+        (StyleKey::Lower, Position::Bottom) | (StyleKey::Raise, Position::Top) => Some(false),
+        _ => None,
+    };
+    match toward_edge {
+        Some(true) => s.margin = (s.margin + MARGIN_STEP).min(MARGIN_MAX),
+        Some(false) => s.margin = s.margin.saturating_sub(MARGIN_STEP),
+        None => {
+            let d = if key == StyleKey::Bigger {
+                FONT_STEP
+            } else {
+                -FONT_STEP
+            };
+            s.font_size = ((s.font_size + d) * 100.0).round() / 100.0;
+            s.font_size = s.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
+        }
+    }
+    let text = if toward_edge.is_some() {
+        crate::messages::osd_sub_height(s.margin)
+    } else {
+        crate::messages::osd_sub_size(s.font_size)
+    };
+    (s, text)
+}
+
+/// The values to persist for `base`, keeping what was already overridden.
+pub fn overrides_after(
+    prev: crate::subtitle_overrides::SubtitleOverrides,
+    base: &SubtitleStyle,
+    key: StyleKey,
+) -> crate::subtitle_overrides::SubtitleOverrides {
+    let mut o = prev;
+    match key {
+        StyleKey::Raise | StyleKey::Lower => o.margin = Some(base.margin),
+        StyleKey::Bigger | StyleKey::Smaller => o.font_size = Some(base.font_size),
+    }
+    o
+}
+
+/// IPC lines that put `style`'s height and size on screen, and a `show-text`
+/// with `osd` when given.
+pub fn style_commands(style: &SubtitleStyle, osd: Option<&str>) -> Vec<String> {
+    let mut v = vec![
+        command_json(
+            &["set_property", "sub-margin-y", &style.margin.to_string()],
+            0,
+        ),
+        command_json(
+            &[
+                "set_property",
+                "sub-font-size",
+                &style.font_size.to_string(),
+            ],
+            0,
+        ),
+    ];
+    if let Some(t) = osd {
+        v.push(osd_command(t));
+    }
+    v
+}
+
+/// IPC line that shows `text` on mpv's OSD for 1.5 s.
+pub fn osd_command(text: &str) -> String {
+    command_json(&["show-text", text, "1500"], 0)
+}
+
 fn debug_warn(msg: &str) {
     if std::env::var_os("CHEVREN_DEBUG").is_some() {
         eprintln!("chevren: {msg}");
@@ -601,13 +789,13 @@ fn debug_warn(msg: &str) {
 pub struct Mpv {
     child: tokio::process::Child,
     ipc: MpvIpc,
-    observer: Option<tokio::task::JoinHandle<()>>,
+    observers: Vec<tokio::task::JoinHandle<()>>,
     shader_file: Option<std::path::PathBuf>,
 }
 
 impl Drop for Mpv {
     fn drop(&mut self) {
-        if let Some(h) = self.observer.take() {
+        for h in self.observers.drain(..) {
             h.abort();
         }
         if let Some(f) = self.shader_file.take() {
@@ -667,13 +855,15 @@ impl Mpv {
             }
             match MpvIpc::connect(socket).await {
                 Ok(ipc) => {
-                    let observer = shader_file
-                        .as_ref()
-                        .and_then(|f| spawn_observer(socket, style, f));
+                    let overrides = crate::subtitle_overrides::SubtitleOverrides::path_beside(
+                        &crate::config::Config::default_path(),
+                    );
+                    let observers =
+                        spawn_observers(socket, style, shader_file.as_deref(), Some(overrides));
                     return Ok(Mpv {
                         child,
                         ipc,
-                        observer,
+                        observers,
                         shader_file,
                     });
                 }
@@ -723,7 +913,7 @@ impl SubPlayer for Mpv {
     }
     async fn wait(&mut self) {
         let _ = self.child.wait().await;
-        if let Some(h) = self.observer.take() {
+        for h in self.observers.drain(..) {
             h.abort();
         }
         if let Some(f) = self.shader_file.take() {
@@ -1339,5 +1529,145 @@ mod tests {
         // A stale event does not turn later movement into a seek.
         d.on_seek_event(at(200));
         assert_eq!(d.on_time_pos(16_000, at(5_000)), None);
+    }
+
+    fn mouse(x: i64, y: i64, hover: bool) -> serde_json::Value {
+        serde_json::json!({"x": x, "y": y, "hover": hover})
+    }
+
+    #[test]
+    fn lifted_style_raises_only_bottom_subtitles_and_never_lowers() {
+        let mut s = classic();
+        s.margin = 24;
+        assert_eq!(lifted_style(&s, false), s);
+        assert_eq!(lifted_style(&s, true).margin, OSC_LIFT_MARGIN);
+        s.margin = 180;
+        assert_eq!(lifted_style(&s, true).margin, 180);
+        s.position = Position::Top;
+        s.margin = 24;
+        assert_eq!(lifted_style(&s, true).margin, 24);
+    }
+
+    #[test]
+    fn lifted_margin_moves_glass_box_and_blur_band_up() {
+        let s = SubtitleStyle {
+            margin: 24,
+            ..SubtitleStyle::default()
+        };
+        let frame = Frame::filling(1280.0, 720.0);
+        let low = glass_rect("hi", &s, &Measure::estimate(), frame);
+        let up = glass_rect("hi", &lifted_style(&s, true), &Measure::estimate(), frame);
+        assert!(up.y1 < low.y1 && up.y0 < low.y0);
+        let (t0, b0) = band_fractions(2, &s, frame);
+        let (t1, b1) = band_fractions(2, &lifted_style(&s, true), frame);
+        assert!(t1 < t0 && b1 < b0);
+        // Bottom edge sits exactly OSC_LIFT_MARGIN above the frame's bottom
+        // (plus the half-line padding of the band).
+        let line_h = s.font_size * BAND_LINE_HEIGHT;
+        let want = (720.0 - OSC_LIFT_MARGIN as f32 + line_h / 2.0) / 720.0;
+        assert!((b1 - want).abs() < 1e-4, "{b1} vs {want}");
+    }
+
+    #[test]
+    fn osc_tracker_lifts_on_motion_holds_then_releases() {
+        let t0 = std::time::Instant::now();
+        let mut t = OscTracker::default();
+        t.on_window_height(720.0);
+        assert!(!t.lifted(t0));
+        t.on_mouse(&mouse(10, 10, true), t0);
+        assert!(t.lifted(t0));
+        let end = t.release_at(t0).unwrap();
+        assert!(t.lifted(end - Duration::from_millis(1)));
+        assert!(!t.lifted(end));
+        // Same position again is not motion: no new hold.
+        t.on_mouse(&mouse(10, 10, true), end);
+        assert!(!t.lifted(end));
+        t.on_mouse(&mouse(11, 10, true), end);
+        assert!(t.lifted(end));
+    }
+
+    #[test]
+    fn osc_tracker_stays_up_in_bottom_zone_and_drops_when_mouse_leaves() {
+        let t0 = std::time::Instant::now();
+        let later = t0 + Duration::from_secs(60);
+        let mut t = OscTracker::default();
+        t.on_window_height(720.0);
+        t.on_mouse(&mouse(10, 700, true), t0);
+        assert!(t.lifted(later));
+        assert_eq!(t.release_at(later), None);
+        t.on_mouse(&mouse(10, 700, false), later);
+        assert!(!t.lifted(later));
+    }
+
+    #[test]
+    fn keys_map_to_adjustments_and_osd_text() {
+        let mut s = classic();
+        s.margin = 24;
+        s.font_size = 30.0;
+        let (up, osd) = adjust_style(&s, StyleKey::Raise);
+        assert_eq!(up.margin, 28);
+        assert_eq!(osd, crate::messages::osd_sub_height(28));
+        assert_eq!(adjust_style(&s, StyleKey::Lower).0.margin, 20);
+        let (big, osd) = adjust_style(&s, StyleKey::Bigger);
+        assert_eq!(big.font_size, 32.0);
+        assert_eq!(osd, crate::messages::osd_sub_size(32.0));
+        assert_eq!(adjust_style(&s, StyleKey::Smaller).0.font_size, 28.0);
+        // Bounds hold, and on a top subtitle "raise" moves toward the edge.
+        s.margin = 2;
+        assert_eq!(adjust_style(&s, StyleKey::Lower).0.margin, 0);
+        s.margin = crate::subtitle_overrides::MARGIN_MAX;
+        assert_eq!(
+            adjust_style(&s, StyleKey::Raise).0.margin,
+            crate::subtitle_overrides::MARGIN_MAX
+        );
+        s.position = Position::Top;
+        s.margin = 24;
+        assert_eq!(adjust_style(&s, StyleKey::Raise).0.margin, 20);
+    }
+
+    #[test]
+    fn client_messages_parse_to_keys_and_keybinds_cover_all() {
+        let ev = |m: &str| format!("{{\"event\":\"client-message\",\"args\":[\"{m}\"]}}");
+        assert_eq!(
+            parse_style_key(&ev("chevren-sub-raise")),
+            Some(StyleKey::Raise)
+        );
+        assert_eq!(
+            parse_style_key(&ev("chevren-sub-smaller")),
+            Some(StyleKey::Smaller)
+        );
+        assert_eq!(parse_style_key(&ev("other")), None);
+        assert_eq!(parse_style_key("{\"event\":\"idle\"}"), None);
+        let binds = keybind_commands();
+        assert_eq!(binds.len(), 4);
+        assert!(
+            binds[0].contains("\"keybind\"")
+                && binds[0].contains("script-message chevren-sub-raise")
+        );
+    }
+
+    #[test]
+    fn overrides_after_keeps_the_other_field() {
+        use crate::subtitle_overrides::SubtitleOverrides;
+        let mut s = classic();
+        s.margin = 40;
+        s.font_size = 36.0;
+        let prev = SubtitleOverrides {
+            margin: None,
+            font_size: Some(30.0),
+        };
+        let o = overrides_after(prev, &s, StyleKey::Raise);
+        assert_eq!((o.margin, o.font_size), (Some(40), Some(30.0)));
+    }
+
+    #[test]
+    fn style_commands_set_height_and_size_then_osd() {
+        let mut s = classic();
+        s.margin = 55;
+        let c = style_commands(&s, Some("x"));
+        assert!(c[0].contains("sub-margin-y") && c[0].contains("\"55\""));
+        assert!(c[1].contains("sub-font-size"));
+        assert!(c[2].contains("show-text"));
+        assert_eq!(style_commands(&s, None).len(), 2);
     }
 }

@@ -131,6 +131,8 @@ Videoda altta gömülü altyazı varsa `position = "top"` dene. Cam kutu çalı�
 
 Geçersiz renk, opaklık, boyut ya da seçenek açık bir mesajla durdurur. Eski anahtarlar `style`, `back_color`, `margin_y` hâlâ okunur; ikisi birden varsa yenisi geçerlidir.
 
+**İzlerken.** Fare pencere üzerinde hareket ederken (ya da alt kenara yakın dururken) altyazı oynatıcının kontrol çubuğunun üstüne kalkar, çubuk gizlenince geri iner. `r` / `R` altyazıyı yukarı / aşağı, `G` / `F` büyütür / küçültür (mpv'nin altyazı konumu ve ölçeği için kullandığı tuşlar); yeni değer ekranda kısa süre görünür. Değerler bir sonraki video için `config.toml`'ın yanındaki `subtitle-overrides.toml` dosyasında saklanır (anahtarlar `margin`, `font_size`; config'e dönmek için dosyayı sil). chevren `config.toml` dosyasını kendisi hiç değiştirmez.
+
 ### Altyazı yerleşimi
 
 Çevrilen cümleler profesyonel altyazı kurallarına (Netflix Timed Text) göre yerleştirilir: en çok 2 satır, satır başına 42 karakter; uzun cümleler üç nokta kullanılmadan ardışık kısa altyazılara bölünür; satırlar noktalamada ve bağlaçtan önce kırılır; zamanlar özgün altyazı sınırlarına oturtulur; ekranda en az 1 sn, en çok 7 sn kalır. Çeviri isteği modele kısa ve öz yazmasını söyler (saniyede ~17 karakter); yine de çok hızlı okunan altyazılar için uyarı görmek istersen `CHEVREN_DEBUG=1` kullan.

@@ -17,6 +17,7 @@ pub mod schedule;
 pub mod setup;
 pub mod source;
 pub mod subtitle;
+pub mod subtitle_overrides;
 pub mod translate;
 pub mod uninstall;
 pub mod watch;
