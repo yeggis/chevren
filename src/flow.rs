@@ -634,6 +634,7 @@ async fn wait_for_change(
 #[derive(Default)]
 pub struct StageOutcome {
     pub untranslated: usize,
+    /// Whisper windows merged (a batched merge counts every window in it).
     pub merged: usize,
     /// A translation request was already made (only the very first one is
     /// kept small for a fast first subtitle).
@@ -954,7 +955,7 @@ pub async fn translate_stage(
         let clear = w.silent && source.is_empty() && n_held == 0 && mode == Mode::AutoThenWhisper;
         publisher.merge_range(start, end, &translated, now_of(), Some(w.index), clear);
         publisher.mark_windows_done(&extra);
-        out.merged += 1;
+        out.merged += 1 + extra.len();
         if (!translated.is_empty() || clear) && publisher.publish().await.is_break() {
             return out;
         }
@@ -1213,7 +1214,7 @@ mod tests {
         // Window 0 holds the playhead (alone); 1..=4 share one request.
         assert_eq!(seen_sizes(&j), vec![3, 12]);
         assert_eq!(publisher.windows_done(), 5);
-        assert_eq!((out.merged, out.untranslated), (2, 0));
+        assert_eq!((out.merged, out.untranslated), (5, 0));
         let first = j.seen.lock().unwrap()[1][0].clone();
         assert_eq!(first, "w1l0");
         assert_eq!(texts(&publisher).len(), 2);
@@ -1245,7 +1246,7 @@ mod tests {
         assert_eq!(seen_sizes(&j), vec![6], "one request for both");
         drop(tx);
         let out = task.await.unwrap();
-        assert_eq!(out.merged, 1);
+        assert_eq!(out.merged, 2, "one merge, but both windows count");
         assert_eq!(publisher.windows_done(), 2);
     }
 

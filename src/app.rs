@@ -1109,6 +1109,9 @@ mod tests {
     async fn whisper_window_translation_gets_previous_lines_as_context() {
         let mut f = fx(info(&[]), 3, true, false);
         with_whisper(&mut f, 70_000, 0);
+        // One window per request, whatever the scheduling: otherwise queued
+        // windows may share a request and the request count varies.
+        std::fs::write(&f.deps.config_path, "batch_lines = 1\n").unwrap();
         let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
         struct Spy(Arc<Mutex<Vec<Vec<String>>>>);
         #[async_trait::async_trait]
