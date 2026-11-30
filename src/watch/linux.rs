@@ -29,13 +29,17 @@ pub async fn run_watch(
         ));
     }
     let exe = std::env::current_exe().map_err(|e| format!("dosya hatası: {e}"))?;
-    let mut child = tokio::process::Command::new("wl-paste")
-        .args(["--type", "text", "--watch"])
+    let mut cmd = tokio::process::Command::new("wl-paste");
+    cmd.args(["--type", "text", "--watch"])
         .arg(&exe)
         .arg("watch-hook")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    // `run_watch` runs on a runtime worker, which lives as long as the watcher;
+    // a SIGTERM/SIGKILL of the watcher then takes wl-paste (and its hooks) along.
+    crate::child::die_with_parent(&mut cmd);
+    let mut child = cmd
         .spawn()
         .map_err(|e| messages::err_setup_cmd("wl-paste", &e.to_string()))?;
     let stdout = child.stdout.take().ok_or("wl-paste çıktısı alınamadı")?;
@@ -85,6 +89,9 @@ async fn offer(exe: std::path::PathBuf, id: String, name: String) {
     use std::process::Stdio;
     let mut notify = tokio::process::Command::new("notify-send");
     notify.args(notify_args(&messages::watch_question(&name)));
+    // `offer` is a `tokio::spawn` task: it runs on a runtime worker, not a
+    // `spawn_blocking` thread, so the parent-death signal is safe here.
+    crate::child::die_with_parent(&mut notify);
     let Some(out) = stdout_within(notify, NOTIFY_WAIT_LIMIT).await else {
         return;
     };
