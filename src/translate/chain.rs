@@ -15,7 +15,7 @@ use tokio::time::Instant;
 use crate::config::{ConfigError, EngineConfig, EngineKind};
 use crate::schedule::CancelToken;
 
-use super::engine::{Engine, EngineError, request_timeout};
+use super::engine::{Engine, EngineError};
 use super::gemini::GeminiEngine;
 use super::limit::{DAY_SPENT, Ledger, MinuteGate, SlotLimit, key_hash};
 use super::openai::OpenAiCompatEngine;
@@ -33,6 +33,10 @@ const MAX_SPLIT_DEPTH: usize = 1;
 /// retry after a per-minute 429 wait. So the exact bound is
 /// `MAX_BATCH_REQUESTS` counted calls plus at most one uncounted retry per
 /// counted call; beyond the cap, what is left stays in the source language.
+/// A batch sent to a slot in chunks (the slot accepts fewer lines than the
+/// batch has) gets a budget per chunk: the first walk counts at most this
+/// many, and each of the `k` chunks at most this many again, so at most
+/// `MAX_BATCH_REQUESTS * (k + 1)` counted requests in all.
 const MAX_BATCH_REQUESTS: usize = 6;
 /// Longest wait after a per-minute 429.
 const MAX_429_WAIT: Duration = Duration::from_secs(60);
@@ -50,6 +54,15 @@ pub struct Slot {
     pub engine: Arc<dyn Engine>,
     pub model: String,
     pub key: String,
+}
+
+/// Largest request one slot accepts; `None` = no limit of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SlotBatch {
+    /// Lines in the first request.
+    pub first: Option<usize>,
+    /// Lines in any other request (also the cap a request to this slot may reach).
+    pub regular: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +118,8 @@ pub struct EngineChain {
     dead: Mutex<Vec<Dead>>,
     /// How often "every slot is dead" was noticed (the notice prints once).
     exhausted: AtomicUsize,
+    /// Per-slot batch limits (same order as the slots).
+    batch: Vec<SlotBatch>,
     /// Source language = target language: lines pass through, no engine call.
     passthrough: bool,
     ledger: Ledger,
@@ -139,6 +154,9 @@ enum Outcome {
     Exhausted,
     /// Every slot kept returning protocol errors; try splitting.
     Split,
+    /// No slot could take the batch: the live ones left accept at most this
+    /// many lines per request, so it goes out in chunks of that size.
+    Chunk(usize),
 }
 
 fn build_rt(slots: &[Slot], limits: &[SlotLimit], window: Duration) -> Vec<SlotRt> {
@@ -167,6 +185,7 @@ impl EngineChain {
             rt,
             dead,
             exhausted: AtomicUsize::new(0),
+            batch: Vec::new(),
             passthrough: false,
             ledger: Ledger::new(None),
             cancel: Mutex::new(None),
@@ -178,6 +197,29 @@ impl EngineChain {
     pub fn with_limits(mut self, limits: &[SlotLimit]) -> Self {
         self.rt = build_rt(&self.slots, limits, MINUTE);
         self
+    }
+
+    /// Per-slot batch limits (same order as the slots).
+    pub fn with_batch_limits(mut self, batch: Vec<SlotBatch>) -> Self {
+        self.batch = batch;
+        self
+    }
+
+    /// `(first, regular)` request sizes for batches that start on the
+    /// primary (first) slot: its own limits, else the global `cfg` values.
+    pub fn batch_plan(&self, cfg: &crate::config::Config) -> (usize, usize) {
+        let b = self.batch.first().copied().unwrap_or_default();
+        let regular = b.regular.unwrap_or(cfg.batch_lines).max(1);
+        let first = b.first.unwrap_or(cfg.first_batch_lines).max(1);
+        (first, regular)
+    }
+
+    /// Most lines slot `i` takes in one request.
+    fn cap(&self, i: usize) -> usize {
+        self.batch
+            .get(i)
+            .and_then(|b| b.regular)
+            .map_or(usize::MAX, |n| n.max(1))
     }
 
     /// Where the daily request counts are kept (none: not tracked).
@@ -203,8 +245,9 @@ impl EngineChain {
     pub fn from_config(engines: &[EngineConfig]) -> Result<Self, ConfigError> {
         let mut slots = Vec::new();
         let mut limits = Vec::new();
+        let mut batch = Vec::new();
         for cfg in engines {
-            let timeout = request_timeout(cfg.timeout_secs);
+            let timeout = cfg.timeout();
             let engine: Arc<dyn Engine> = match cfg.kind {
                 EngineKind::Gemini => Arc::new(
                     GeminiEngine::new(cfg.base_url.clone(), timeout)
@@ -236,12 +279,17 @@ impl EngineChain {
                         key: key.clone(),
                     });
                     limits.push(limit);
+                    batch.push(SlotBatch {
+                        first: cfg.first_batch_lines_limit(),
+                        regular: cfg.batch_lines_limit(),
+                    });
                 }
             }
         }
         let usage = crate::cache::Cache::default_root().join(USAGE_FILE);
         Ok(Self::new(slots)
             .with_limits(&limits)
+            .with_batch_limits(batch)
             .with_usage_file(Some(usage)))
     }
 
@@ -290,6 +338,26 @@ impl EngineChain {
                     out
                 }
                 Outcome::Exhausted => source_fallback(&req.lines),
+                Outcome::Chunk(size) => {
+                    // Consecutive chunks; the lines before a chunk are its
+                    // context, groups are rebased, so every line stays in
+                    // exactly one group in order. Each chunk has its own
+                    // request budget (`MAX_BATCH_REQUESTS` per chunk).
+                    let mut out = Translation {
+                        groups: Vec::new(),
+                        open_tail: false,
+                    };
+                    let mut from = 0;
+                    while from < n {
+                        let to = (from + size).min(n);
+                        let part = self
+                            .translate_boxed(&sub_request(req, from, to), &Budget::default(), 0)
+                            .await;
+                        append_rebased(&mut out, part, from);
+                        from = to;
+                    }
+                    out
+                }
                 Outcome::Split if n < 2 || depth >= MAX_SPLIT_DEPTH => source_fallback(&req.lines),
                 Outcome::Split => {
                     let mid = n / 2;
@@ -454,8 +522,14 @@ impl EngineChain {
         let expected = req.lines.len();
         // Some slot answered with a reply that could not be used.
         let mut protocol_failed = false;
+        // Largest limit among live slots that are too small for this batch.
+        let mut too_small: Option<usize> = None;
         for (i, slot) in self.slots.iter().enumerate() {
             if self.is_dead(i) {
+                continue;
+            }
+            if self.cap(i) < expected {
+                too_small = too_small.max(Some(self.cap(i)));
                 continue;
             }
             if self.day_spent(i) {
@@ -578,7 +652,9 @@ impl EngineChain {
                 }
             }
         }
-        if protocol_failed {
+        if let Some(size) = too_small {
+            Outcome::Chunk(size)
+        } else if protocol_failed {
             Outcome::Split
         } else {
             Outcome::Exhausted
@@ -1104,6 +1180,9 @@ mod tests {
                 api_keys: vec!["k1".into(), "k2".into()],
                 thinking: None,
                 timeout_secs: None,
+                profile: None,
+                batch_lines: None,
+                first_batch_lines: None,
                 rpm: Default::default(),
                 rpd: Default::default(),
             },
@@ -1114,6 +1193,9 @@ mod tests {
                 api_keys: vec![],
                 thinking: None,
                 timeout_secs: None,
+                profile: None,
+                batch_lines: None,
+                first_batch_lines: None,
                 rpm: Default::default(),
                 rpd: Default::default(),
             },
@@ -1145,6 +1227,9 @@ mod tests {
             api_keys: vec![],
             thinking: None,
             timeout_secs: None,
+            profile: None,
+            batch_lines: None,
+            first_batch_lines: None,
             rpm: Default::default(),
             rpd: Default::default(),
         }];
@@ -1561,5 +1646,162 @@ mod tests {
         let chain = EngineChain::new(vec![slot(&f, "m1", "k"), slot(&f, "m2", "k")]);
         chain.translate(&req(&["a", "b"])).await;
         assert_eq!(calls(&f).len(), 4);
+    }
+
+    /// Engine that records (context, line count) of every request.
+    struct Rec(Mutex<Vec<(Vec<String>, usize)>>);
+
+    #[async_trait::async_trait]
+    impl Engine for Rec {
+        async fn complete(&self, _: &str, _: &str, p: &str) -> Result<String, EngineError> {
+            let v: serde_json::Value =
+                serde_json::from_str(p.rsplit("Input:\n").next().unwrap()).unwrap();
+            let ctx = v["context"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c.as_str().unwrap().to_string())
+                .collect();
+            let lines: Vec<String> = v["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["text"].as_str().unwrap().to_string())
+                .collect();
+            self.0.lock().unwrap().push((ctx, lines.len()));
+            Ok(reply(&lines))
+        }
+    }
+
+    fn lines_n(n: usize) -> BatchRequest {
+        let owned: Vec<String> = (0..n).map(|i| format!("l{i}")).collect();
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let mut r = req(&refs);
+        r.context = vec!["c0".into(), "c1".into()];
+        r
+    }
+
+    #[tokio::test]
+    async fn a_batch_falling_back_to_a_smaller_slot_goes_out_in_chunks() {
+        // Cloud slot (no own limit) dies; the 20-line local slot takes the
+        // 120-line batch in six chunks with context carried, shift = 0.
+        let cloud = fake(|_, _, _| Err(EngineError::Auth));
+        let local = Arc::new(Rec(Mutex::new(Vec::new())));
+        let chain = EngineChain::new(vec![
+            slot(&cloud, "cloud", "k"),
+            Slot {
+                engine: local.clone(),
+                model: "gemma".into(),
+                key: String::new(),
+            },
+        ])
+        .with_batch_limits(vec![
+            SlotBatch::default(),
+            SlotBatch {
+                first: Some(4),
+                regular: Some(20),
+            },
+        ]);
+        let out = chain.translate(&lines_n(120)).await;
+        let rec = local.0.lock().unwrap().clone();
+        assert_eq!(rec.iter().map(|r| r.1).collect::<Vec<_>>(), vec![20; 6]);
+        assert_eq!(rec[0].0, vec!["c0", "c1"]);
+        // Context of chunk 2 = the 2 lines just before it (same length).
+        assert_eq!(rec[1].0, vec!["l18", "l19"]);
+        assert_eq!(rec[5].0, vec!["l98", "l99"]);
+        assert_eq!(out.groups.len(), 120);
+        for (i, g) in out.groups.iter().enumerate() {
+            assert_eq!((g.first, g.last), (i, i));
+            assert_eq!(g.text, format!("tr:l{i}"));
+            assert!(g.translated);
+        }
+        assert!(!out.open_tail);
+        // 1 dead-slot request + 6 chunks: far under the chunked bound.
+        assert_eq!(chain.request_count(), 7);
+    }
+
+    #[tokio::test]
+    async fn a_legitimately_chunked_batch_is_not_cut_short_by_the_budget() {
+        // 200 lines in chunks of 10 = 20 requests, more than the plain cap of
+        // 6, yet nothing stays untranslated.
+        let local = Arc::new(Rec(Mutex::new(Vec::new())));
+        let chain = EngineChain::new(vec![Slot {
+            engine: local.clone(),
+            model: "g".into(),
+            key: String::new(),
+        }])
+        .with_batch_limits(vec![SlotBatch {
+            first: None,
+            regular: Some(10),
+        }]);
+        let out = chain.translate(&lines_n(200)).await;
+        assert_eq!(local.0.lock().unwrap().len(), 20);
+        assert!(out.groups.iter().all(|g| g.translated));
+        assert_eq!(out.groups.len(), 200);
+    }
+
+    #[tokio::test]
+    async fn a_slot_big_enough_is_used_without_chunking() {
+        let f = fake(|_, _, l| Ok(reply(l)));
+        let chain = EngineChain::new(vec![slot(&f, "m", "k")]).with_batch_limits(vec![SlotBatch {
+            first: None,
+            regular: Some(120),
+        }]);
+        chain.translate(&lines_n(120)).await;
+        assert_eq!(calls(&f).len(), 1);
+    }
+
+    #[test]
+    fn batch_plan_uses_the_primary_slot_then_the_global_values() {
+        let f = fake(|_, _, l| Ok(reply(l)));
+        let cfg = crate::config::Config::default();
+        let plain = EngineChain::new(vec![slot(&f, "m", "k")]);
+        assert_eq!(plain.batch_plan(&cfg), (8, 120));
+        let local = EngineChain::new(vec![slot(&f, "m", "k"), slot(&f, "n", "k")])
+            .with_batch_limits(vec![
+                SlotBatch {
+                    first: Some(4),
+                    regular: Some(20),
+                },
+                SlotBatch::default(),
+            ]);
+        assert_eq!(local.batch_plan(&cfg), (4, 20));
+    }
+
+    #[test]
+    fn from_config_gives_each_engine_its_profile_batch_limits() {
+        let mk = |url: Option<&str>, kind: EngineKind| EngineConfig {
+            kind,
+            base_url: url.map(String::from),
+            models: vec!["m".into()],
+            api_keys: vec!["k".into()],
+            thinking: None,
+            timeout_secs: None,
+            profile: None,
+            batch_lines: None,
+            first_batch_lines: None,
+            rpm: BTreeMap::new(),
+            rpd: BTreeMap::new(),
+        };
+        let cfg = crate::config::Config::default();
+        let local = EngineChain::from_config(&[
+            mk(Some("http://localhost:11434/v1"), EngineKind::OpenaiCompat),
+            mk(None, EngineKind::Gemini),
+        ])
+        .unwrap();
+        assert_eq!(local.batch_plan(&cfg), (4, 20));
+        assert_eq!((local.cap(0), local.cap(1)), (20, usize::MAX));
+        let cloud = EngineChain::from_config(&[
+            mk(None, EngineKind::Gemini),
+            mk(Some("http://localhost:11434/v1"), EngineKind::OpenaiCompat),
+        ])
+        .unwrap();
+        assert_eq!(cloud.batch_plan(&cfg), (8, 120));
+        // A global setting is the cloud default and does not touch local.
+        let mut tuned = cfg.clone();
+        tuned.batch_lines = 50;
+        tuned.first_batch_lines = 6;
+        assert_eq!(cloud.batch_plan(&tuned), (6, 50));
+        assert_eq!(local.batch_plan(&tuned), (4, 20));
     }
 }

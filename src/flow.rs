@@ -787,6 +787,8 @@ pub async fn translate_auto_lazy(
         stopped: false,
         held: 0,
     };
+    // Request sizes of the primary engine (a smaller fallback gets chunks).
+    let (first_lines, batch_lines) = chain.batch_plan(cfg);
     // Lines already sent (translated or not): never sent twice.
     let mut sent: Vec<Vec<bool>> = runs.iter().map(|r| vec![false; r.len()]).collect();
     // The next request's first line `(run, index)` and its length, if any.
@@ -831,10 +833,10 @@ pub async fn translate_auto_lazy(
             tail = true;
         }
         let pick = if tail {
-            next(&sent, None, cfg.batch_lines.max(1))
+            next(&sent, None, batch_lines)
         } else {
             let ph = ph_rx.as_mut().map(|r| *r.borrow_and_update());
-            ph.and_then(|ph| next(&sent, Some((ph, AUTO_LEAD_MS)), cfg.batch_lines.max(1)))
+            ph.and_then(|ph| next(&sent, Some((ph, AUTO_LEAD_MS)), batch_lines))
         };
         let Some((r, i, n)) = pick else {
             if tail {
@@ -859,7 +861,7 @@ pub async fn translate_auto_lazy(
         let at = runs[r][i].start_ms;
         let seeked = last_span.is_none_or(|(a, b)| at < a || at > b.saturating_add(SEEK_GAP_MS));
         let n = if !tail && seeked {
-            n.min(cfg.first_batch_lines.max(1))
+            n.min(first_lines)
         } else {
             n
         };
@@ -952,7 +954,7 @@ pub async fn translate_stage(
     playhead: Option<watch::Receiver<u64>>,
 ) -> StageOutcome {
     let mut out = StageOutcome::default();
-    let batch = cfg.batch_lines.max(1);
+    let batch = chain.batch_plan(cfg).1;
     let mut ph_wait = playhead.clone();
     let mut prefix: Vec<String> = Vec::new();
     // Source cues of a sentence cut at the end of the previous window.

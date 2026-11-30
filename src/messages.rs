@@ -11,7 +11,8 @@ pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 # source_lang = "en"
 # target_lang = "tr"
 
-# Çeviri toplu iş boyutları.
+# Çeviri toplu iş boyutları (bulut motorlarının varsayılanı; yerel motorlar
+# kendi profilini kullanır: ilk istek 4, sonrası 20 satır, zaman aşımı 180 sn).
 # batch_lines = 120
 # first_batch_lines = 8
 # context_lines = 5
@@ -76,6 +77,9 @@ pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 # thinking = "low"
 # İstek başına zaman aşımı (sn); dolunca sıradaki modele geçilir. Varsayılan 40.
 # timeout_secs = 40
+# Bu motorun istek boyutları (varsayılan: profil; bulutta yukarıdaki genel değerler).
+# batch_lines = 120
+# first_batch_lines = 8
 # Model başına dakikalık / günlük istek sınırı (0 = sınırsız). Ücretsiz Gemini
 # katmanındaki bilinen modeller için hazır değerler vardır (örn. flash-lite 15/500,
 # diğer flash modeller 5/20); kendi planına göre buradan değiştir. Sınıra gelen
@@ -91,7 +95,12 @@ pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 # base_url = "http://localhost:11434/v1"
 # models = ["YOUR_MODEL_NAME"]
 # api_keys = []
-# timeout_secs = 60
+# localhost / 127.0.0.1 / ::1 adresi "local" profil sayılır (küçük istekler, 180 sn
+# zaman aşımı, istek sınırı yok); başka bir adres için profile = "local" yaz.
+# profile = "local"
+# batch_lines = 20
+# first_batch_lines = 4
+# timeout_secs = 180
 "##;
 
 pub const ERR_NO_CAPTIONS: &str = "bu videoda kullanılabilir altyazı yok; konuşmayı Whisper ile çözmek için ayar dosyasında [whisper] enabled = true yap";
@@ -340,6 +349,7 @@ pub fn osd_sub_height_pending(margin: u32) -> String {
 // `chevren usage`: per-model daily request counts and limits.
 pub const USAGE_COL_ENGINE: &str = "MOTOR";
 pub const USAGE_COL_MODEL: &str = "MODEL";
+pub const USAGE_COL_PROFILE: &str = "PROFİL";
 pub const USAGE_COL_KEY: &str = "ANAHTAR";
 pub const USAGE_COL_USED: &str = "BUGÜN";
 pub const USAGE_COL_REMAINING: &str = "KALAN";

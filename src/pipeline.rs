@@ -64,12 +64,10 @@ where
     F: FnMut(&[Cue]) -> Fut,
     Fut: Future<Output = ControlFlow<()>>,
 {
-    let regular = cfg.batch_lines.max(1);
-    let first = if small_first {
-        cfg.first_batch_lines.max(1)
-    } else {
-        regular
-    };
+    // Batches are sized for the primary engine; a smaller fallback engine
+    // gets them in chunks (see `EngineChain`).
+    let (first_lines, regular) = chain.batch_plan(cfg);
+    let first = if small_first { first_lines } else { regular };
     let mut cues: Vec<Cue> = Vec::with_capacity(source.len());
     // Laid-out events before duration/gap finalization (which needs the next cue).
     let mut laid: Vec<Cue> = Vec::with_capacity(source.len());
@@ -324,6 +322,22 @@ mod tests {
         .await;
         let n = sizes(&f).len();
         assert!(n <= 15, "{n} requests: {:?}", sizes(&f));
+    }
+
+    #[tokio::test]
+    async fn batches_follow_the_primary_slots_limits_not_the_global_ones() {
+        use crate::translate::chain::SlotBatch;
+        let (f, chain) = setup(|_| Ok(()));
+        let chain = chain.with_batch_limits(vec![SlotBatch {
+            first: Some(4),
+            regular: Some(20),
+        }]);
+        let out = translate_cues(&cues(50), &chain, &Config::default(), |_| {
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+        assert_eq!(out.untranslated, 0);
+        assert_eq!(sizes(&f), vec![4, 20, 20, 6]);
     }
 
     #[tokio::test]

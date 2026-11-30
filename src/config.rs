@@ -43,6 +43,56 @@ pub enum EngineKind {
     OpenaiCompat,
 }
 
+/// How an engine is batched and timed: a local model is slow per line but
+/// has no quota (small batches, long timeout); a cloud service has a quota
+/// (few big requests, short timeout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Profile {
+    Local,
+    Cloud,
+}
+
+/// Cloud default for the first request (lines); the global
+/// `first_batch_lines` replaces it when set.
+pub const CLOUD_FIRST_BATCH_LINES: usize = 8;
+/// Cloud default batch size (lines); the global `batch_lines` replaces it.
+pub const CLOUD_BATCH_LINES: usize = 120;
+pub const CLOUD_TIMEOUT_SECS: u64 = 40;
+pub const LOCAL_FIRST_BATCH_LINES: usize = 4;
+pub const LOCAL_BATCH_LINES: usize = 20;
+pub const LOCAL_TIMEOUT_SECS: u64 = 180;
+
+impl Profile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Profile::Local => "local",
+            Profile::Cloud => "cloud",
+        }
+    }
+
+    /// Default request timeout of the profile.
+    pub fn timeout_secs(self) -> u64 {
+        match self {
+            Profile::Local => LOCAL_TIMEOUT_SECS,
+            Profile::Cloud => CLOUD_TIMEOUT_SECS,
+        }
+    }
+}
+
+/// Host part of a URL (`scheme://user@host:port/path`), lowercased, without
+/// brackets around an IPv6 address.
+fn url_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let auth = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
+    let host = match auth.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => auth.split(':').next().unwrap_or(""),
+    };
+    host.to_ascii_lowercase()
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineConfig {
     pub kind: EngineKind,
@@ -55,9 +105,19 @@ pub struct EngineConfig {
     /// Gemini `thinkingLevel` (e.g. "low"); omitted from requests when unset.
     #[serde(default)]
     pub thinking: Option<String>,
-    /// Per-request timeout in seconds (default 40).
+    /// Per-request timeout in seconds (default: 40 cloud, 180 local).
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    /// `"local"` or `"cloud"`; detected from `base_url` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Profile>,
+    /// Lines per request for this engine (default: profile, see
+    /// [`EngineConfig::batch_lines_limit`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_lines: Option<usize>,
+    /// Lines in the first request for this engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_batch_lines: Option<usize>,
     /// Requests per minute allowed per model (`0` = unlimited). Gemini
     /// models in the built-in free-tier table get defaults.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -75,6 +135,9 @@ impl std::fmt::Debug for EngineConfig {
             .field("models", &self.models)
             .field("thinking", &self.thinking)
             .field("timeout_secs", &self.timeout_secs)
+            .field("profile", &self.profile)
+            .field("batch_lines", &self.batch_lines)
+            .field("first_batch_lines", &self.first_batch_lines)
             .field("rpm", &self.rpm)
             .field("rpd", &self.rpd)
             .field(
@@ -82,6 +145,50 @@ impl std::fmt::Debug for EngineConfig {
                 &format_args!("[REDACTED; {}]", self.api_keys.len()),
             )
             .finish()
+    }
+}
+
+impl EngineConfig {
+    /// The explicit `profile`, else `Local` for an `openai_compat` engine
+    /// whose `base_url` host is localhost / 127.0.0.1 / ::1, else `Cloud`.
+    pub fn profile(&self) -> Profile {
+        if let Some(p) = self.profile {
+            return p;
+        }
+        let local = self.kind == EngineKind::OpenaiCompat
+            && self
+                .base_url
+                .as_deref()
+                .is_some_and(|u| matches!(url_host(u).as_str(), "localhost" | "127.0.0.1" | "::1"));
+        if local {
+            Profile::Local
+        } else {
+            Profile::Cloud
+        }
+    }
+
+    /// Request timeout: engine field, else the profile default.
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.timeout_secs.unwrap_or(self.profile().timeout_secs()))
+    }
+
+    /// Lines per request this engine accepts: the engine's own field, else
+    /// the local profile default (20). `None` for a cloud engine without the
+    /// field: the global `batch_lines` (default 120) applies, which is the
+    /// cloud default. The global value never applies to a local engine
+    /// (it was written for quota-bound cloud services), so a config that
+    /// only sets the global value keeps working for cloud and local stays fast.
+    pub fn batch_lines_limit(&self) -> Option<usize> {
+        self.batch_lines
+            .or((self.profile() == Profile::Local).then_some(LOCAL_BATCH_LINES))
+            .map(|n| n.max(1))
+    }
+
+    /// Like [`batch_lines_limit`](Self::batch_lines_limit), for the first request.
+    pub fn first_batch_lines_limit(&self) -> Option<usize> {
+        self.first_batch_lines
+            .or((self.profile() == Profile::Local).then_some(LOCAL_FIRST_BATCH_LINES))
+            .map(|n| n.max(1))
     }
 }
 
@@ -501,7 +608,10 @@ impl TryFrom<RawSubtitle> for SubtitleStyle {
 pub struct Config {
     pub source_lang: String,
     pub target_lang: String,
+    /// Lines per request for cloud engines (default 120). Local engines use
+    /// their own `batch_lines` / the local profile default instead.
     pub batch_lines: usize,
+    /// Lines in the first request for cloud engines (default 8).
     pub first_batch_lines: usize,
     pub context_lines: usize,
     /// Most caption lines grouped into one translated sentence.
@@ -547,8 +657,8 @@ impl Default for Config {
         Config {
             source_lang: "en".into(),
             target_lang: "tr".into(),
-            batch_lines: 120,
-            first_batch_lines: 8,
+            batch_lines: CLOUD_BATCH_LINES,
+            first_batch_lines: CLOUD_FIRST_BATCH_LINES,
             context_lines: 5,
             max_group_lines: 4,
             protected_names: Vec::new(),
@@ -949,6 +1059,9 @@ api_keys = ["K"]
             api_keys: vec!["SECRET_KEY_ONE".into(), "SECRET_KEY_TWO".into()],
             thinking: Some("low".into()),
             timeout_secs: Some(7),
+            profile: None,
+            batch_lines: None,
+            first_batch_lines: None,
             rpm: BTreeMap::new(),
             rpd: BTreeMap::new(),
         };
@@ -974,5 +1087,101 @@ api_keys = ["K"]
         let cfg: Config = toml::from_str("[layout]\nmax_chars_per_line = 35\n").unwrap();
         assert_eq!(cfg.layout.max_chars_per_line, 35);
         assert_eq!(cfg.layout.max_lines, 2);
+    }
+
+    fn engine(kind: EngineKind, url: Option<&str>) -> EngineConfig {
+        EngineConfig {
+            kind,
+            base_url: url.map(String::from),
+            models: vec!["m".into()],
+            api_keys: Vec::new(),
+            thinking: None,
+            timeout_secs: None,
+            profile: None,
+            batch_lines: None,
+            first_batch_lines: None,
+            rpm: BTreeMap::new(),
+            rpd: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn localhost_openai_engines_are_local_everything_else_cloud() {
+        for url in [
+            "http://localhost:11434/v1",
+            "http://LOCALHOST/v1",
+            "http://127.0.0.1:8080/v1",
+            "https://127.0.0.1/v1",
+            "http://[::1]:11434/v1",
+            "http://user:pw@localhost:1/v1",
+        ] {
+            let e = engine(EngineKind::OpenaiCompat, Some(url));
+            assert_eq!(e.profile(), Profile::Local, "{url}");
+        }
+        for url in [
+            "https://api.openai.com/v1",
+            "http://localhost.evil.com/v1",
+            "http://example.com/localhost",
+            "http://evil.com/?h=127.0.0.1",
+            "http://192.168.1.5:11434/v1",
+        ] {
+            let e = engine(EngineKind::OpenaiCompat, Some(url));
+            assert_eq!(e.profile(), Profile::Cloud, "{url}");
+        }
+        // Gemini is always cloud unless said otherwise.
+        let g = engine(EngineKind::Gemini, Some("http://localhost:1"));
+        assert_eq!(g.profile(), Profile::Cloud);
+    }
+
+    #[test]
+    fn explicit_profile_overrides_detection() {
+        let mut e = engine(
+            EngineKind::OpenaiCompat,
+            Some("http://192.168.1.5:11434/v1"),
+        );
+        e.profile = Some(Profile::Local);
+        assert_eq!(e.profile(), Profile::Local);
+        let mut e = engine(EngineKind::OpenaiCompat, Some("http://localhost:11434/v1"));
+        e.profile = Some(Profile::Cloud);
+        assert_eq!(e.profile(), Profile::Cloud);
+        assert_eq!(e.batch_lines_limit(), None);
+    }
+
+    #[test]
+    fn engine_fields_beat_profile_defaults_and_timeouts_follow_the_profile() {
+        let local = engine(EngineKind::OpenaiCompat, Some("http://localhost:11434/v1"));
+        assert_eq!(local.batch_lines_limit(), Some(20));
+        assert_eq!(local.first_batch_lines_limit(), Some(4));
+        assert_eq!(local.timeout().as_secs(), 180);
+        let cloud = engine(EngineKind::Gemini, None);
+        assert_eq!(cloud.batch_lines_limit(), None, "global value applies");
+        assert_eq!(cloud.first_batch_lines_limit(), None);
+        assert_eq!(cloud.timeout().as_secs(), 40);
+        let mut e = local.clone();
+        e.batch_lines = Some(10);
+        e.first_batch_lines = Some(2);
+        e.timeout_secs = Some(7);
+        assert_eq!(e.batch_lines_limit(), Some(10));
+        assert_eq!(e.first_batch_lines_limit(), Some(2));
+        assert_eq!(e.timeout().as_secs(), 7);
+        let mut c = cloud;
+        c.batch_lines = Some(60);
+        assert_eq!(c.batch_lines_limit(), Some(60));
+        c.batch_lines = Some(0);
+        assert_eq!(c.batch_lines_limit(), Some(1));
+    }
+
+    #[test]
+    fn profile_and_batch_fields_parse_from_toml() {
+        let cfg: Config = toml::from_str(
+            "batch_lines = 50\n[[engines]]\nkind = \"openai_compat\"\n\
+             base_url = \"http://box:1/v1\"\nprofile = \"local\"\n\
+             batch_lines = 12\nfirst_batch_lines = 3\n",
+        )
+        .unwrap();
+        let e = &cfg.engines[0];
+        assert_eq!(e.profile(), Profile::Local);
+        assert_eq!((e.batch_lines, e.first_batch_lines), (Some(12), Some(3)));
+        assert_eq!(cfg.batch_lines, 50);
     }
 }

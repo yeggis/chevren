@@ -16,6 +16,7 @@
 //!   "quality_pair": "en-tr",           // optional: pair the quality fields refer to
 //!   "models": [{
 //!     "engine": "gemini",             // "gemini" | "openai_compat"
+//!     "profile": "cloud",             // "cloud" | "local" (batch/timeout profile)
 //!     "model": "gemini-3.5-flash-lite",
 //!     "key": "a1b2c3d4e5f6",          // short key hash, "" when the engine has no key
 //!     "used": 12,                     // requests today; null when exhausted
@@ -47,6 +48,9 @@ pub const SCHEMA_VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelUsage {
     pub engine: String,
+    /// `"cloud"` or `"local"`: the engine's batching/timeout profile.
+    #[serde(default)]
+    pub profile: String,
     pub model: String,
     pub key: String,
     pub used: Option<u32>,
@@ -112,6 +116,7 @@ pub fn build_report(engines: &[EngineConfig], ledger: &Ledger, now_unix: i64) ->
                 let exhausted = count >= DAY_SPENT;
                 models.push(ModelUsage {
                     engine: kind.into(),
+                    profile: cfg.profile().as_str().into(),
                     model: model.clone(),
                     key: if key.is_empty() { String::new() } else { hash },
                     used: (!exhausted).then_some(count),
@@ -180,6 +185,7 @@ where
     let with_quality = report.models.iter().any(|m| m.quality.is_some());
     let mut head: Vec<String> = vec![
         messages::USAGE_COL_MODEL.into(),
+        messages::USAGE_COL_PROFILE.into(),
         messages::USAGE_COL_KEY.into(),
         messages::USAGE_COL_USED.into(),
         messages::USAGE_COL_REMAINING.into(),
@@ -194,6 +200,7 @@ where
     for m in &report.models {
         let mut row = vec![
             m.model.clone(),
+            m.profile.clone(),
             if m.key.is_empty() {
                 "-".into()
             } else {
@@ -265,6 +272,9 @@ mod tests {
             api_keys: keys.iter().map(|s| s.to_string()).collect(),
             thinking: None,
             timeout_secs: None,
+            profile: None,
+            batch_lines: None,
+            first_batch_lines: None,
             rpm: BTreeMap::new(),
             rpd: BTreeMap::new(),
         }

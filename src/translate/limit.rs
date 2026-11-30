@@ -370,6 +370,9 @@ mod tests {
             api_keys: vec![],
             thinking: None,
             timeout_secs: None,
+            profile: None,
+            batch_lines: None,
+            first_batch_lines: None,
             rpm: BTreeMap::new(),
             rpd: BTreeMap::new(),
         }

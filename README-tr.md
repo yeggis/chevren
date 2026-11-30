@@ -92,6 +92,18 @@ api_keys = []
 "gemini-3.6-flash" = 0
 ```
 
+Her motorun bir **profili** vardır: isteklerin büyüklüğünü ve ne kadar bekleneceğini belirler. Bulut hizmetinin kotası vardır, bu yüzden az ve büyük istek ister; yerel modelin kotası yoktur ama satır başına yavaştır, bu yüzden küçük istekler (ilk altyazı çabuk gelsin, GPU Whisper ile paylaşılıyor) ve uzun zaman aşımı ister.
+
+| | `cloud` | `local` |
+|---|---|---|
+| Ne zaman | geri kalan her şey | `base_url` sunucusu `localhost`, `127.0.0.1` ya da `::1` olan `openai_compat` |
+| `first_batch_lines` | 8 | 4 |
+| `batch_lines` | 120 | 20 |
+| `timeout_secs` | 40 | 180 |
+| `rpm` / `rpd` | Gemini için hazır ücretsiz katman tablosu | yok |
+
+Motor başına `profile = "local"` ya da `"cloud"` (algılamayı ezer; ör. başka makinedeki sunucu), `batch_lines`, `first_batch_lines` ve `timeout_secs` yazılabilir. Öncelik: motor alanı, sonra profil varsayılanı. Üst düzey `batch_lines` / `first_batch_lines` eskisi gibi çalışır ve **bulut varsayılanıdır**: bulut motorlarında 120 / 8 yerine geçer, yerel motora asla uygulanmaz (kotalı hizmet için yazılmıştı; yerel motoru ayarlamak için kendi bloğuna yaz). İstekler listedeki ilk motora göre boyutlanır; bir istek `batch_lines` değeri daha küçük bir motora düşerse oraya en çok o büyüklükte ardışık parçalar halinde gider (her parçanın bağlamı önceki satırlardır; hiçbir satır kaymaz ya da atlanmaz). Parçalanan toplu iş toplam 6 yerine parça başına 6 isteğe kadar harcayabilir. `chevren usage` her modelin profilini gösterir.
+
 Daha az istek harcamak için çeviri büyük gruplar halinde gider (`batch_lines`, varsayılan 120; ilk altyazı çabuk gelsin diye ilk istek küçük kalır, `first_batch_lines = 8`) ve izleme noktasının bir dakikadan fazla ilerisindeki Whisper pencereleri bekletilip birlikte çevrilir; izlenen pencere asla bekletilmez.
 
 `CHEVREN_DEBUG=1` çalışma sonunda bir istek özeti basar (model başına istek, 429, bekleme).
