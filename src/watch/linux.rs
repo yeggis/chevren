@@ -1,8 +1,9 @@
 //! Linux clipboard watcher: `wl-paste --watch` plus `notify-send` offers.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{OFFER_TTL, action_is_open, notify_args, offer_for_line};
+use super::{action_is_open, is_startup_event, new_debounce, notify_args, offer_for_line};
 use crate::link::{Debounce, watch_url};
 use crate::messages;
 
@@ -44,8 +45,9 @@ pub async fn run_watch(
         .map_err(|e| messages::err_setup_cmd("wl-paste", &e.to_string()))?;
     let stdout = child.stdout.take().ok_or("wl-paste çıktısı alınamadı")?;
     let mut lines = BufReader::new(stdout).lines();
-    let mut debounce = Debounce::new(OFFER_TTL);
-    let title_of = std::sync::Arc::new(title_of);
+    let debounce = Arc::new(Mutex::new(new_debounce()));
+    let spawned = Instant::now();
+    let mut first = true;
     eprintln!("{}", messages::INFO_WATCH_STARTED);
     loop {
         let line = lines
@@ -53,11 +55,18 @@ pub async fn run_watch(
             .await
             .map_err(|e| format!("dosya hatası: {e}"))?;
         let Some(line) = line else { break };
-        let Some(id) = offer_for_line(&line, &mut debounce, Instant::now()) else {
+        let startup = is_startup_event(first, spawned.elapsed());
+        first = false;
+        if startup {
             continue;
+        }
+        let id = {
+            let mut d = debounce.lock().unwrap_or_else(|e| e.into_inner());
+            offer_for_line(&line, &mut d, Instant::now())
         };
+        let Some(id) = id else { continue };
         let name = title_of(&id).unwrap_or_else(|| id.clone());
-        tokio::spawn(offer(exe.clone(), id, name));
+        tokio::spawn(offer(exe.clone(), id, name, Arc::clone(&debounce)));
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
     Err(messages::err_setup_cmd(
@@ -85,17 +94,20 @@ async fn stdout_within(mut cmd: tokio::process::Command, limit: Duration) -> Opt
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-async fn offer(exe: std::path::PathBuf, id: String, name: String) {
+async fn offer(exe: std::path::PathBuf, id: String, name: String, debounce: Arc<Mutex<Debounce>>) {
     use std::process::Stdio;
     let mut notify = tokio::process::Command::new("notify-send");
     notify.args(notify_args(&messages::watch_question(&name)));
     // `offer` is a `tokio::spawn` task: it runs on a runtime worker, not a
     // `spawn_blocking` thread, so the parent-death signal is safe here.
     crate::child::die_with_parent(&mut notify);
-    let Some(out) = stdout_within(notify, NOTIFY_WAIT_LIMIT).await else {
-        return;
-    };
-    if !action_is_open(&out) {
+    let out = stdout_within(notify, NOTIFY_WAIT_LIMIT).await;
+    let accepted = out.as_deref().is_some_and(action_is_open);
+    debounce
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .finish(&id, accepted, Instant::now());
+    if !accepted {
         return;
     }
     let mut cmd = tokio::process::Command::new(exe);

@@ -5,7 +5,7 @@
 //! stdin, so each copy arrives as exactly one unit. The hook turns it into
 //! one sanitised line; this process reads those lines. (`wl-paste --watch cat`
 //! would glue copies without a trailing newline together and break on
-//! multi-line text.) Debounce state lives here, in the one long-running
+//! multi-line text.) Debounce state (pending / accepted / unanswered) lives here, in the one long-running
 //! process.
 
 use std::io::Read;
@@ -24,8 +24,33 @@ mod platform;
 
 pub use platform::run_watch;
 
-/// Same video is asked about at most once in this time.
+/// A video whose offer was accepted is not asked about again in this time.
 pub const OFFER_TTL: Duration = Duration::from_secs(600);
+/// After an unanswered offer the same link is swallowed this long (a
+/// clipboard manager re-setting the content), then offered again on a copy.
+pub const OFFER_COOLDOWN: Duration = Duration::from_secs(3);
+/// How long an offer notification stays up. Long enough to notice it after
+/// finishing a sentence or leaving fullscreen (15 s was missed in practice),
+/// short enough that a forgotten one does not block re-copying for long.
+pub const OFFER_EXPIRE_SECS: u64 = 60;
+/// The notification may outlive its own expiry by this much (server delays)
+/// before the pending state is dropped.
+pub const OFFER_PENDING_LIMIT: Duration = Duration::from_secs(90);
+/// `wl-paste --watch` runs the hook once at startup for whatever is already
+/// on the clipboard. An event this soon after spawning is that one and is
+/// ignored: logging in with an old link copied must not ask a question.
+pub const STARTUP_WINDOW: Duration = Duration::from_secs(2);
+
+/// True for the first hook line when it arrives within [`STARTUP_WINDOW`] of
+/// spawning `wl-paste` (the clipboard that was already there).
+pub fn is_startup_event(first: bool, since_spawn: Duration) -> bool {
+    first && since_spawn < STARTUP_WINDOW
+}
+
+/// A fresh debounce with the watcher's timings.
+pub fn new_debounce() -> Debounce {
+    Debounce::new(OFFER_TTL, OFFER_COOLDOWN, OFFER_PENDING_LIMIT)
+}
 /// The hook reads at most this many bytes of the clipboard.
 const HOOK_READ_LIMIT: u64 = 4096;
 
@@ -86,7 +111,7 @@ pub fn notify_args(question: &str) -> Vec<String> {
     let mut a = vec![
         format!("--action=open={}", messages::WATCH_ACTION_LABEL),
         "--wait".into(),
-        "--expire-time=15000".into(),
+        format!("--expire-time={}", OFFER_EXPIRE_SECS * 1000),
     ];
     a.extend(notify_text_args(question));
     a
@@ -119,8 +144,8 @@ mod tests {
     }
 
     #[test]
-    fn offers_a_fresh_link_once() {
-        let mut d = Debounce::new(OFFER_TTL);
+    fn offers_a_link_once_while_pending_and_again_after_it_expired() {
+        let mut d = new_debounce();
         let t = Instant::now();
         let url = format!("https://www.youtube.com/watch?v={ID}");
         assert_eq!(offer_for_line(&url, &mut d, t), Some(ID.to_string()));
@@ -134,15 +159,26 @@ mod tests {
             None
         );
         assert_eq!(offer_for_line("hello", &mut d, t), None);
+        d.finish(ID, false, t + Duration::from_secs(60));
         assert_eq!(
-            offer_for_line(&url, &mut d, t + Duration::from_secs(601)),
+            offer_for_line(&url, &mut d, t + Duration::from_secs(70)),
             Some(ID.to_string())
         );
     }
 
     #[test]
+    fn startup_event_is_only_the_first_one_right_after_spawn() {
+        let s = Duration::from_millis;
+        assert!(is_startup_event(true, s(300)));
+        assert!(!is_startup_event(false, s(300)));
+        assert!(!is_startup_event(true, STARTUP_WINDOW));
+        assert!(!is_startup_event(true, Duration::from_secs(30)));
+    }
+
+    #[test]
     fn notify_args_ask_for_the_open_action() {
         let a = notify_args("x çevrilsin mi?");
+        assert!(a.contains(&"--expire-time=60000".to_string()));
         assert_eq!(a[0], "--action=open=Aç");
         assert!(a.contains(&"--wait".to_string()));
         assert_eq!(a[a.len() - 1], "x çevrilsin mi?");

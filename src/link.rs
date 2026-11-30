@@ -109,29 +109,68 @@ pub fn clipboard_video_id(text: &str) -> Option<String> {
     video_id_from_url(t)
 }
 
-/// Remembers which ids were offered lately so a link is asked about once.
+enum Offer {
+    /// A notification for this id is on screen (or being waited for).
+    Pending,
+    /// The user pressed the action; the id is not asked about again for `ttl`.
+    Accepted,
+    /// The notification expired or was dismissed unanswered; only a short
+    /// cooldown (spam guard), so copying the link again offers it again.
+    Declined,
+}
+
+/// Remembers which ids were offered lately.
+///
+/// - While an offer for an id is pending, the same id is never offered again.
+/// - An accepted id is not offered again for `ttl`.
+/// - An unanswered (expired/dismissed) id is offered again as soon as
+///   `cooldown` has passed, which only exists to absorb a clipboard manager
+///   that re-sets the same content right after the user's copy.
+/// - A pending entry that is never finished is dropped after `pending_limit`.
 pub struct Debounce {
     ttl: Duration,
-    seen: HashMap<String, Instant>,
+    cooldown: Duration,
+    pending_limit: Duration,
+    seen: HashMap<String, (Offer, Instant)>,
 }
 
 impl Debounce {
-    pub fn new(ttl: Duration) -> Self {
+    pub fn new(ttl: Duration, cooldown: Duration, pending_limit: Duration) -> Self {
         Self {
             ttl,
+            cooldown,
+            pending_limit,
             seen: HashMap::new(),
         }
     }
 
-    /// True the first time `id` shows up within the TTL.
+    /// True when `id` should be offered now; it is then marked pending until
+    /// [`Debounce::finish`].
     pub fn should_offer(&mut self, id: &str, now: Instant) -> bool {
-        let ttl = self.ttl;
-        self.seen.retain(|_, at| now.duration_since(*at) < ttl);
+        let (ttl, cooldown, limit) = (self.ttl, self.cooldown, self.pending_limit);
+        self.seen.retain(|_, (kind, at)| {
+            let max = match kind {
+                Offer::Pending => limit,
+                Offer::Accepted => ttl,
+                Offer::Declined => cooldown,
+            };
+            now.duration_since(*at) < max
+        });
         if self.seen.contains_key(id) {
             return false;
         }
-        self.seen.insert(id.to_string(), now);
+        self.seen.insert(id.to_string(), (Offer::Pending, now));
         true
+    }
+
+    /// Records how the offer for `id` ended.
+    pub fn finish(&mut self, id: &str, accepted: bool, now: Instant) {
+        let kind = if accepted {
+            Offer::Accepted
+        } else {
+            Offer::Declined
+        };
+        self.seen.insert(id.to_string(), (kind, now));
     }
 }
 
@@ -272,15 +311,48 @@ mod tests {
         }
     }
 
+    fn debounce() -> Debounce {
+        Debounce::new(
+            Duration::from_secs(600),
+            Duration::from_secs(3),
+            Duration::from_secs(90),
+        )
+    }
+
     #[test]
-    fn debounce_offers_an_id_once_per_ttl() {
-        let mut d = Debounce::new(Duration::from_secs(600));
+    fn debounce_blocks_the_same_id_while_pending() {
+        let mut d = debounce();
         let t0 = Instant::now();
         assert!(d.should_offer("a", t0));
         assert!(!d.should_offer("a", t0 + Duration::from_secs(1)));
-        assert!(!d.should_offer("a", t0 + Duration::from_secs(599)));
+        assert!(!d.should_offer("a", t0 + Duration::from_secs(60)));
         assert!(d.should_offer("b", t0 + Duration::from_secs(5)));
-        assert!(d.should_offer("a", t0 + Duration::from_secs(601)));
-        assert!(!d.should_offer("a", t0 + Duration::from_secs(602)));
+        // A pending entry nobody finished does not block forever.
+        assert!(d.should_offer("a", t0 + Duration::from_secs(91)));
+    }
+
+    #[test]
+    fn debounce_accepted_is_quiet_for_the_ttl() {
+        let mut d = debounce();
+        let t0 = Instant::now();
+        assert!(d.should_offer("a", t0));
+        d.finish("a", true, t0 + Duration::from_secs(10));
+        assert!(!d.should_offer("a", t0 + Duration::from_secs(300)));
+        assert!(!d.should_offer("a", t0 + Duration::from_secs(609)));
+        assert!(d.should_offer("a", t0 + Duration::from_secs(611)));
+    }
+
+    #[test]
+    fn debounce_unanswered_offer_can_be_repeated_after_the_cooldown() {
+        let mut d = debounce();
+        let t0 = Instant::now();
+        assert!(d.should_offer("a", t0));
+        let end = t0 + Duration::from_secs(60);
+        d.finish("a", false, end);
+        // Immediate re-set of the same clipboard content: swallowed.
+        assert!(!d.should_offer("a", end + Duration::from_secs(1)));
+        // A real re-copy later: offered again.
+        assert!(d.should_offer("a", end + Duration::from_secs(4)));
+        assert!(!d.should_offer("a", end + Duration::from_secs(5)));
     }
 }

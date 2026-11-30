@@ -229,7 +229,7 @@ Bağlantılar sıkı doğrulanır: yalnız `open`, 11 karakterlik video kimliği
 
 ## Pano izleyici
 
-`chevren watch` (Linux, Wayland; `wl-clipboard` ve `notify-send` gerekir) ön planda bekler. Bir YouTube linki kopyalayınca bildirim "çevrilsin mi?" diye sorar ve "Aç" düğmesi gösterir; düğme `chevren <link>` komutunu başlatır. Aynı link 10 dakikada bir kez sorulur. Her oturumda arka planda çalışması için: `chevren setup --watch` bir systemd kullanıcı servisi (`~/.config/systemd/user/chevren-watch.service`) kurar ve başlatır; `chevren setup --watch --remove` durdurup siler. Bu komutu çalıştırmadıkça servis açılmaz.
+`chevren watch` (Linux, Wayland; `wl-clipboard` ve `notify-send` gerekir) ön planda bekler. Bir YouTube linki kopyalayınca bildirim "çevrilsin mi?" diye sorar ve "Aç" düğmesi gösterir; düğme `chevren <link>` komutunu başlatır. Bildirim 60 saniye ekranda kalır. Görünürken aynı linki yeniden kopyalamak bir şey yapmaz; süresi dolunca ya da kapatılınca linki yeniden kopyalarsan yine sorar; "Aç"a basınca aynı link 10 dakika sorulmaz. İzleyici başlarken panoda zaten duran link sorulmaz. Her oturumda arka planda çalışması için: `chevren setup --watch` bir systemd kullanıcı servisi (`~/.config/systemd/user/chevren-watch.service`) kurar ve başlatır; `chevren setup --watch --remove` durdurup siler. Bu komutu çalıştırmadıkça servis açılmaz.
 
 ## Önbellek
 
