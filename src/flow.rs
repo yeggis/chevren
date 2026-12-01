@@ -1320,6 +1320,169 @@ mod tests {
             .collect()
     }
 
+    /// One group per line; reports a cut sentence when the last line does not
+    /// end in sentence punctuation (like a real engine would).
+    struct PerLine;
+
+    #[async_trait::async_trait]
+    impl Engine for PerLine {
+        async fn complete(&self, _m: &str, _k: &str, p: &str) -> Result<String, EngineError> {
+            let v: serde_json::Value =
+                serde_json::from_str(p.rsplit("Input:\n").next().unwrap()).unwrap();
+            let lines: Vec<String> = v["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["text"].as_str().unwrap().to_string())
+                .collect();
+            let groups: Vec<_> = lines
+                .iter()
+                .enumerate()
+                .map(|(i, l)| serde_json::json!({"ids": [i + 1], "text": format!("tr:{l}")}))
+                .collect();
+            let open = !lines
+                .last()
+                .is_some_and(|l| l.ends_with('.') || l.ends_with('?') || l.ends_with('"'));
+            Ok(serde_json::json!({"groups": groups, "open_tail": open}).to_string())
+        }
+    }
+
+    /// Windows shaped like the live run of dh0pJdgY6Lc (the segments each
+    /// window owns after `owned_segments`).
+    fn live_windows() -> Vec<WindowOut> {
+        vec![
+            win(
+                0,
+                0,
+                10_000,
+                vec![
+                    cue(
+                        3980,
+                        8000,
+                        "Our third finalist is Emily Johnston from the School of Pharmacy and Medical",
+                    ),
+                    cue(8520, 8880, "Sciences."),
+                ],
+            ),
+            win(
+                1,
+                10_000,
+                40_000,
+                vec![
+                    cue(11_990, 12_160, "Lives with"),
+                    cue(12_210, 14_070, "Pantyhose and Paperclips."),
+                    cue(
+                        22_434,
+                        29_100,
+                        "I came to Australia to study the deadliest animal in the world. Now there may be",
+                    ),
+                    cue(29_100, 29_320, "some"),
+                    cue(
+                        29_330,
+                        34_100,
+                        "Australian audience members thinking, \"Struce, science has finally recognised the",
+                    ),
+                    cue(34_100, 34_520, "importance"),
+                    cue(
+                        34_530,
+                        40_160,
+                        "of the drop bears.\" But I'm not studying drop bears because around the world by",
+                    ),
+                ],
+            ),
+            win(
+                2,
+                40_000,
+                70_000,
+                vec![
+                    cue(
+                        40_450,
+                        42_760,
+                        "by transmitting diseases like malaria and dengue fever,",
+                    ),
+                    cue(
+                        43_190,
+                        45_500,
+                        "mosquitoes kill more than a million people every year,",
+                    ),
+                    cue(
+                        45_930,
+                        47_390,
+                        "making them the deadliest animal on the planet.",
+                    ),
+                    cue(
+                        48_570,
+                        52_020,
+                        "Now, in Australia, the most common mosquito-borne disease is Ross River virus,",
+                    ),
+                    cue(
+                        52_280,
+                        54_920,
+                        "and it occurs at high rates in some areas but not others.",
+                    ),
+                    cue(55_470, 56_500, "My question is why."),
+                ],
+            ),
+        ]
+    }
+
+    async fn run_live(ph: Option<u64>) -> Vec<(u64, u64, String)> {
+        let dir = tempfile::tempdir().unwrap();
+        let chain = EngineChain::new(vec![Slot {
+            engine: Arc::new(PerLine),
+            model: "m".into(),
+            key: "k".into(),
+        }]);
+        let publisher = Publisher::new(
+            dir.path().join("x.srt"),
+            Cache::new(dir.path().join("cache")),
+            "v".into(),
+            "tr".into(),
+            false,
+            None,
+            Instant::now(),
+            CancelToken::new(),
+        );
+        let (tx, rx) = mpsc::channel(8);
+        for w in live_windows() {
+            tx.send(w).await.unwrap();
+        }
+        drop(tx);
+        let cfg = Config::default();
+        let (_ph_tx, ph_rx) = watch::channel(ph.unwrap_or(0));
+        translate_stage(
+            rx,
+            &chain,
+            &cfg,
+            Mode::WhisperOnly,
+            &publisher,
+            ph.map(|_| ph_rx),
+        )
+        .await;
+        texts(&publisher)
+    }
+
+    /// Window 1 was passed by the playhead while window 0 translated (slow
+    /// local engine): it waits behind the playhead's windows but is never
+    /// dropped; once the stream ends it is translated and merged in order.
+    #[tokio::test]
+    async fn a_window_the_playhead_passed_is_translated_last_not_dropped() {
+        for ph in [None, Some(0), Some(50_000)] {
+            let t = run_live(ph).await;
+            let all: String = t.iter().map(|c| c.2.as_str()).collect::<Vec<_>>().join(" ");
+            for needle in [
+                "Lives with",
+                "Pantyhose",
+                "Australia",
+                "importance",
+                "drop bears",
+            ] {
+                assert!(all.contains(needle), "ph {ph:?} lost {needle}: {t:?}");
+            }
+            assert!(t.windows(2).all(|p| p[0].1 <= p[1].0), "{t:?}");
+        }
+    }
+
     #[tokio::test]
     async fn sentence_cut_at_a_window_edge_is_translated_whole() {
         // Only the 2-line request (window 0 alone) reports a cut sentence.
