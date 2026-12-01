@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use eframe::{egui, egui_glow};
+use eframe::{egui, egui_glow, glow};
 
 use super::mpv_ffi::MpvLib;
 use super::video::EmbeddedMpv;
@@ -30,6 +30,14 @@ impl GuiApp {
 }
 
 impl eframe::App for GuiApp {
+    fn on_exit(&mut self, _gl: Option<&glow::Context>) {
+        // GL context is current here; free mpv's GL objects before it dies.
+        if let Some(video) = self.video.take() {
+            // SAFETY: GL thread, context current, no paint in flight.
+            unsafe { video.free_render() };
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -45,7 +53,9 @@ impl eframe::App for GuiApp {
                     ui.painter().add(egui::PaintCallback {
                         rect,
                         callback: Arc::new(egui_glow::CallbackFn::new(move |_info, painter| {
-                            video.paint(painter.gl(), None, w, h);
+                            // SAFETY: egui_glow runs paint callbacks on the GL thread
+                            // with the context current; `free_render` also runs there.
+                            unsafe { video.paint(painter.gl(), None, w, h) };
                         })),
                     });
                 }

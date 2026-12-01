@@ -3,7 +3,8 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use eframe::egui;
 use eframe::glow::{self, HasContext};
@@ -23,12 +24,21 @@ const EMBED_OPTIONS: &[(&str, &str)] = &[
 pub struct EmbeddedMpv {
     lib: Arc<MpvLib>,
     handle: *mut MpvHandle,
-    render: *mut MpvRenderContext,
+    /// Null once freed by `free_render` (idempotent, GL thread only).
+    render: AtomicPtr<MpvRenderContext>,
+    /// Heap home of the GL loader handed to mpv; emptied right after
+    /// `mpv_render_context_create` and freed after the render context.
+    _loader: Box<LoaderCell>,
     /// Owned by us, handed to mpv as the update-callback context; freed only
     /// after the render context is gone.
     repaint: *mut egui::Context,
     first_frame_logged: AtomicBool,
 }
+
+/// Holds the (lifetime-erased) GL loader only while `mpv_render_context_create`
+/// runs; afterwards it is cleared so a late mpv call gets a null pointer.
+type GlLoader = &'static dyn Fn(&CStr) -> *const c_void;
+struct LoaderCell(Mutex<Option<GlLoader>>);
 
 // SAFETY: libmpv's client API is thread-safe. The render context is only
 // used from the GL (paint) thread, which is the single thread that calls
@@ -44,10 +54,15 @@ unsafe extern "C" fn on_update(ctx: *mut c_void) {
 }
 
 unsafe extern "C" fn get_proc(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
-    // SAFETY: `ctx` points at the `&dyn Fn` alive for the duration of
-    // `mpv_render_context_create`, and `name` is a NUL-terminated string.
-    let f = unsafe { &*(ctx as *const &dyn Fn(&CStr) -> *const c_void) };
-    f(unsafe { CStr::from_ptr(name) }) as *mut c_void
+    // SAFETY: `ctx` is the boxed `LoaderCell`, alive until after the render
+    // context is freed; `name` is a NUL-terminated string.
+    let cell = unsafe { &*(ctx as *const LoaderCell) };
+    let f = *cell.0.lock().unwrap_or_else(|e| e.into_inner());
+    match f {
+        // SAFETY: see above for `name`.
+        Some(f) => f(unsafe { CStr::from_ptr(name) }) as *mut c_void,
+        None => ptr::null_mut(),
+    }
 }
 
 impl EmbeddedMpv {
@@ -89,10 +104,14 @@ impl EmbeddedMpv {
         }
 
         let mut api = *b"opengl\0";
-        let loader: &dyn Fn(&CStr) -> *const c_void = get_proc_address;
+        // SAFETY: the erased reference is only reachable through `loader`,
+        // which is emptied right after `mpv_render_context_create` returns,
+        // i.e. before the borrowed closure can dangle.
+        let erased: GlLoader = unsafe { std::mem::transmute(get_proc_address) };
+        let loader = Box::new(LoaderCell(Mutex::new(Some(erased))));
         let mut init = MpvOpenglInitParams {
             get_proc_address: Some(get_proc),
-            get_proc_address_ctx: &loader as *const &dyn Fn(&CStr) -> *const c_void as *mut c_void,
+            get_proc_address_ctx: &*loader as *const LoaderCell as *mut c_void,
         };
         let mut params = [
             MpvRenderParam {
@@ -112,6 +131,7 @@ impl EmbeddedMpv {
         // SAFETY: params is a type-0 terminated array whose pointees outlive
         // the call; the GL context is current (caller contract).
         let rc = unsafe { (lib.render_context_create)(&mut render, handle, params.as_mut_ptr()) };
+        *loader.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Err(e) = lib.check(rc) {
             destroy(&lib);
             return Err(e);
@@ -128,7 +148,8 @@ impl EmbeddedMpv {
         Ok(EmbeddedMpv {
             lib,
             handle,
-            render,
+            render: AtomicPtr::new(render),
+            _loader: loader,
             repaint,
             first_frame_logged: AtomicBool::new(false),
         })
@@ -146,10 +167,32 @@ impl EmbeddedMpv {
             .check(unsafe { (self.lib.command)(self.handle, argv.as_mut_ptr()) })
     }
 
+    /// Frees the render context (idempotent). mpv releases GL objects here, so
+    /// call it on the GL thread with the context current (eframe `on_exit`).
+    /// After this, `paint` is a no-op.
+    ///
+    /// # Safety
+    /// GL thread only, GL context current, and no `paint` running concurrently.
+    pub unsafe fn free_render(&self) {
+        let render = self.render.swap(ptr::null_mut(), Ordering::AcqRel);
+        if !render.is_null() {
+            // SAFETY: non-null, freed exactly once thanks to the swap.
+            unsafe { (self.lib.render_context_free)(render) };
+        }
+    }
+
     /// Renders the current frame into `fbo` (call from a GL paint callback).
-    pub fn paint(&self, gl: &glow::Context, fbo: Option<i32>, w: i32, h: i32) {
-        // SAFETY: render context is valid until Drop; called on the GL thread.
-        let flags = unsafe { (self.lib.render_context_update)(self.render) };
+    ///
+    /// # Safety
+    /// Must be called on the GL thread with the GL context current, never
+    /// concurrently with itself or `free_render`.
+    pub unsafe fn paint(&self, gl: &glow::Context, fbo: Option<i32>, w: i32, h: i32) {
+        let render = self.render.load(Ordering::Acquire);
+        if render.is_null() || w <= 0 || h <= 0 {
+            return;
+        }
+        // SAFETY: `render` is live (checked above, GL-thread-only contract).
+        let flags = unsafe { (self.lib.render_context_update)(render) };
         let fbo = fbo.unwrap_or_else(|| {
             // SAFETY: GL context is current inside a paint callback.
             unsafe { gl.get_parameter_i32(glow::FRAMEBUFFER_BINDING) }
@@ -176,7 +219,7 @@ impl EmbeddedMpv {
             },
         ];
         // SAFETY: valid context; params terminated and alive for the call.
-        let rc = unsafe { (self.lib.render_context_render)(self.render, params.as_mut_ptr()) };
+        let rc = unsafe { (self.lib.render_context_render)(render, params.as_mut_ptr()) };
         if rc >= 0
             && flags & MPV_RENDER_UPDATE_FRAME != 0
             && !self.first_frame_logged.swap(true, Ordering::Relaxed)
@@ -189,10 +232,11 @@ impl EmbeddedMpv {
 
 impl Drop for EmbeddedMpv {
     fn drop(&mut self) {
-        // SAFETY: render context first (stops callbacks), then the client
-        // handle, then the callback context both were holding.
+        // SAFETY: if `free_render` was not called (it should have been, on the
+        // GL thread) free here as a fallback; then the client handle, then the
+        // callback context both were holding.
         unsafe {
-            (self.lib.render_context_free)(self.render);
+            self.free_render();
             (self.lib.terminate_destroy)(self.handle);
             drop(Box::from_raw(self.repaint));
         }
