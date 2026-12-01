@@ -47,6 +47,19 @@ fn volume_after(before: Option<f64>, step: f64) -> Option<u32> {
     before.map(|v| (v + step).clamp(0.0, 130.0).round() as u32)
 }
 
+/// How often the model box's quota numbers are read again.
+const MODEL_ROWS_EVERY: Duration = Duration::from_secs(10);
+
+/// The model box's rows for a direction, with today's requests left.
+fn model_rows(cfg: &Config, from: &str, to: &str) -> Vec<super::player_ui::ModelRow> {
+    use crate::translate::limit::{Ledger, now_unix};
+    let ledger = Ledger::new(Some(
+        Cache::default_root().join(crate::translate::chain::USAGE_FILE),
+    ));
+    let usage = crate::usage::build_report(&cfg.engines, &ledger, now_unix());
+    models_from_config(cfg, from, to, Some(&usage))
+}
+
 /// How the video is shown.
 enum Playback {
     /// libmpv inside this window.
@@ -105,6 +118,8 @@ struct GuiApp {
     extra_lift: u32,
     /// The last `Aa` choice, until it is written.
     sub_save: SubSave,
+    /// When the model box's rows were last built.
+    rows_at: Instant,
 }
 
 /// `Aa` changes are written this long after the last one (a drag is one write).
@@ -291,6 +306,7 @@ impl GuiApp {
             chrome_up: false,
             extra_lift: 0,
             sub_save: SubSave::default(),
+            rows_at: Instant::now(),
         };
         app.status = default_status(&app.playback);
         if let Some(input) = start {
@@ -339,11 +355,14 @@ impl GuiApp {
         self.flush_sub_save();
         let cfg = Config::load_or_init(&self.config_path).unwrap_or_else(|_| self.cfg.clone());
         let style = merged_style(&self.config_path, cfg.subtitle.clone());
-        self.ui.begin(models_from_config(&cfg), style, pin_model);
-        self.langs = (
+        let langs = (
             langs.0.unwrap_or_else(|| cfg.source_lang.clone()),
             langs.1.unwrap_or_else(|| cfg.target_lang.clone()),
         );
+        self.ui
+            .begin(model_rows(&cfg, &langs.0, &langs.1), style, pin_model);
+        self.rows_at = Instant::now();
+        self.langs = langs;
         self.cfg = cfg;
         self.input = input;
         self.playing = true;
@@ -990,7 +1009,13 @@ impl eframe::App for GuiApp {
                 .is_some_and(|id| self.cache.has_prev(id, &self.langs.1));
             self.prev_check = (Instant::now(), has);
         }
-        let models = models_from_config(&self.cfg);
+        // Today's requests left change slowly; the ledger is read now and then.
+        if self.rows_at.elapsed() >= MODEL_ROWS_EVERY {
+            self.rows_at = Instant::now();
+            self.ui
+                .set_models(model_rows(&self.cfg, &self.langs.0, &self.langs.1));
+        }
+        let models = self.ui.models().to_vec();
         let tokens = self.tokens;
         let env = Env {
             t: &tokens,

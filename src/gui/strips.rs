@@ -180,15 +180,31 @@ pub fn clock_at<Tz: TimeZone>(unix: i64, tz: &Tz) -> (u32, u32) {
     }
 }
 
-/// A short human name for a model id: `gemini-3.1-flash-lite` is
-/// "Flash-Lite", `gemma4:e4b` is "Gemma 4"; anything unknown stays as is.
+/// A short human name for a model id that keeps the version, so two models
+/// of one family never look alike: `gemini-3.1-flash-lite` is
+/// "Gemini 3.1 Flash-Lite", `gemma4:e4b` is "Gemma 4"; anything unknown
+/// stays as is.
 pub fn display_name(model: &str) -> String {
     let m = model.rsplit('/').next().unwrap_or(model).to_lowercase();
-    if m.contains("flash-lite") {
-        return "Flash-Lite".into();
-    }
-    if m.contains("flash") {
-        return "Flash".into();
+    if let Some(rest) = m.strip_prefix("gemini-") {
+        let mut parts = rest.split('-').peekable();
+        let version = parts
+            .next_if(|p| p.starts_with(|c: char| c.is_ascii_digit()))
+            .map(str::to_string);
+        let tier: Vec<&str> = parts
+            .filter(|p| matches!(*p, "flash" | "lite" | "pro"))
+            .map(|p| match p {
+                "flash" => "Flash",
+                "lite" => "Lite",
+                _ => "Pro",
+            })
+            .collect();
+        if !tier.is_empty() {
+            return match version {
+                Some(v) => format!("Gemini {v} {}", tier.join("-")),
+                None => format!("Gemini {}", tier.join("-")),
+            };
+        }
     }
     if let Some(rest) = m.strip_prefix("gemma") {
         let digits: String = rest
@@ -207,10 +223,12 @@ pub fn display_name(model: &str) -> String {
 /// `name` with the genitive suffix, for the names the interface knows;
 /// `None` for a name whose vowel harmony is not worth guessing.
 fn genitive(name: &str) -> Option<String> {
-    let suffix = match name {
-        "Flash-Lite" | "Flash" => "ın",
-        "Gemma 4" => "ün",
-        _ => return None,
+    let suffix = if name.ends_with("Flash-Lite") || name.ends_with("Flash") {
+        "ın"
+    } else if name == "Gemma 4" {
+        "ün"
+    } else {
+        return None;
     };
     Some(format!("{name}'{suffix}"))
 }
@@ -373,8 +391,8 @@ mod tests {
     #[test]
     fn quota_text_matches_the_design() {
         assert_eq!(
-            quota_text("Flash-Lite", (11, 0), Some("Gemma 4")),
-            "Flash-Lite'ın bugünkü hakkı bitti, 11.00'de yenilenir. Gemma 4 ile sürüyor."
+            quota_text("Gemini 3.1 Flash-Lite", (11, 0), Some("Gemma 4")),
+            "Gemini 3.1 Flash-Lite'ın bugünkü hakkı bitti, 11.00'de yenilenir. Gemma 4 ile sürüyor."
         );
         assert_eq!(
             quota_text("Qwen", (10, 0), None),
@@ -402,8 +420,18 @@ mod tests {
 
     #[test]
     fn model_names_are_short_and_human() {
-        assert_eq!(display_name("gemini-3.1-flash-lite"), "Flash-Lite");
-        assert_eq!(display_name("models/gemini-2.5-flash"), "Flash");
+        assert_eq!(
+            display_name("gemini-3.1-flash-lite"),
+            "Gemini 3.1 Flash-Lite"
+        );
+        assert_eq!(display_name("models/gemini-2.5-flash"), "Gemini 2.5 Flash");
+        assert_eq!(display_name("gemini-3-flash"), "Gemini 3 Flash");
+        assert_eq!(display_name("gemini-2.5-pro"), "Gemini 2.5 Pro");
+        // Different models never share a name.
+        assert_ne!(
+            display_name("gemini-2.5-flash"),
+            display_name("gemini-3-flash")
+        );
         assert_eq!(display_name("gemma4:e4b"), "Gemma 4");
         assert_eq!(display_name("qwen3:8b"), "qwen3:8b");
     }

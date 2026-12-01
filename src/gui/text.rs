@@ -144,7 +144,25 @@ pub fn wait_rate_limit(secs: u64) -> String {
 // Player: model box.
 pub const MODEL_CLOUD: &str = "Bulut";
 pub const MODEL_LOCAL: &str = "Bu bilgisayarda";
-pub const MODEL_LOCAL_FIRST: &str = "ilk satır ~45 sn";
+pub const MODEL_BEST: &str = "Önerilen";
+pub const MODEL_BEST_QUALITY: &str = "en iyi kalite";
+pub const MODEL_BEST_QUALITY_SPEED: &str = "en iyi kalite ve hız";
+pub const MODEL_SLOWER_OFFLINE: &str = "Daha yavaş, internetsiz çalışır";
+pub const MODEL_OFFLINE: &str = "İnternetsiz çalışır";
+pub const MODEL_LOWER_QUALITY: &str = "Önerilenden düşük kalite";
+pub const MODEL_UNMEASURED: &str = "Kalitesi ölçülmedi";
+pub const MODEL_QUOTA_SPENT: &str = "bugünkü hak bitti";
+/// "kalite 7,9": a measured score.
+pub fn model_quality(overall: f64) -> String {
+    format!("kalite {}", format!("{overall:.1}").replace('.', ","))
+}
+/// "20 satır ~1 sn": the measured time of a 20-line request.
+pub fn model_secs(secs: &str) -> String {
+    format!("20 satır {secs} sn")
+}
+pub fn model_quota_left(n: u32) -> String {
+    format!("bugün {n} hak")
+}
 pub const MODEL_DIRECTION: &str = "Çeviri yönü";
 pub const MODEL_SWAP: &str = "Yönü çevir";
 pub const RETRANSLATE: &str = "Bu modelle yeniden çevir";

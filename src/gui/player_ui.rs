@@ -32,6 +32,8 @@ const BAR_H: f32 = 72.0;
 const TOP_H: f32 = 56.0;
 const SIDE: f32 = 16.0;
 const BTN: f32 = 32.0;
+/// A model row: name, why to pick it, where it runs.
+const MODEL_ROW_H: f32 = 72.0;
 /// How long a card for an incoming link waits for an answer.
 const INCOMING_SECS: u64 = 12;
 const ALREADY_OPEN_SECS: f32 = 1.4;
@@ -57,25 +59,145 @@ pub struct ModelRow {
     pub local: bool,
     /// Lines per request, for the cost of a retranslation.
     pub batch: usize,
+    /// Measured quality (1-10) for the video's direction, when measured.
+    pub quality: Option<f64>,
+    /// Measured seconds of a 20-line request ("~1", "27-54"), when measured.
+    pub secs: Option<String>,
+    /// Requests left today; `None` when unlimited or unknown.
+    pub remaining: Option<u32>,
+    /// The best measured model that still has requests today.
+    pub recommended: bool,
+    /// Why to pick it (second line of the row).
+    pub reason: String,
+    /// Where it runs, how fast, what is left today (third line).
+    pub detail: String,
 }
 
-/// The configured models in chain order, each once.
-pub fn models_from_config(cfg: &Config) -> Vec<ModelRow> {
+/// The first number of a measured time ("~1", "27-54" give 1, 27).
+fn secs_low(s: &str) -> Option<f64> {
+    let digits: String = s
+        .trim_start_matches(|c: char| !c.is_ascii_digit())
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    digits.parse().ok()
+}
+
+/// The configured models in chain order, each distinct model once, with what
+/// is known about each (measured quality and time for `from` -> `to`, today's
+/// requests left from `usage`). Nothing is guessed: an unknown stays unsaid.
+pub fn models_from_config(
+    cfg: &Config,
+    from: &str,
+    to: &str,
+    usage: Option<&crate::usage::UsageReport>,
+) -> Vec<ModelRow> {
     let mut rows: Vec<ModelRow> = Vec::new();
     for e in &cfg.engines {
+        let kind = match e.kind {
+            crate::config::EngineKind::Gemini => "gemini",
+            crate::config::EngineKind::OpenaiCompat => "openai_compat",
+        };
         for m in &e.models {
             if rows.iter().any(|r| &r.model == m) {
                 continue;
             }
+            let q = crate::model_quality::lookup(kind, m, from, to);
+            // Keys of one model add up; one unlimited key makes it unlimited.
+            let slots: Vec<_> = usage
+                .map(|u| {
+                    u.models
+                        .iter()
+                        .filter(|x| x.engine == kind && &x.model == m)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let remaining = (!slots.is_empty() && slots.iter().all(|x| x.remaining.is_some()))
+                .then(|| slots.iter().filter_map(|x| x.remaining).sum());
             rows.push(ModelRow {
                 model: m.clone(),
                 name: display_name(m),
                 local: e.profile() == Profile::Local,
                 batch: e.batch_lines_limit().unwrap_or(cfg.batch_lines).max(1),
+                quality: q.and_then(|q| q.overall),
+                secs: q.and_then(|q| q.secs_per_20_lines.clone()),
+                remaining,
+                recommended: false,
+                reason: String::new(),
+                detail: String::new(),
             });
         }
     }
+    // Two ids that read alike (unknown families) are told apart by the id.
+    let names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
+    for r in &mut rows {
+        if names.iter().filter(|n| **n == r.name).count() > 1 {
+            r.name = format!("{} ({})", r.name, r.model);
+        }
+    }
+    describe(&mut rows);
     rows
+}
+
+/// Marks the recommended row and writes each row's two hint lines.
+fn describe(rows: &mut [ModelRow]) {
+    let best = (rows.len() > 1)
+        .then(|| {
+            rows.iter()
+                .enumerate()
+                .filter(|(_, r)| r.remaining != Some(0))
+                .filter_map(|(i, r)| r.quality.map(|q| (i, q)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(i, _)| i)
+        })
+        .flatten();
+    let fastest = rows
+        .iter()
+        .filter_map(|r| r.secs.as_deref().and_then(secs_low))
+        .fold(f64::INFINITY, f64::min);
+    let best_secs = best.and_then(|i| rows[i].secs.as_deref().and_then(secs_low));
+    let best_quality = best.and_then(|i| rows[i].quality);
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.recommended = best == Some(i);
+        let my_secs = r.secs.as_deref().and_then(secs_low);
+        r.reason = if r.recommended {
+            let both = my_secs.is_some_and(|s| s <= fastest);
+            format!(
+                "{} · {}",
+                text::MODEL_BEST,
+                if both {
+                    text::MODEL_BEST_QUALITY_SPEED
+                } else {
+                    text::MODEL_BEST_QUALITY
+                }
+            )
+        } else {
+            let slower = my_secs.zip(best_secs).is_some_and(|(m, b)| m > b);
+            let lower = r.quality.zip(best_quality).is_some_and(|(m, b)| m < b);
+            match (r.local, r.quality) {
+                (true, _) if slower => text::MODEL_SLOWER_OFFLINE.to_string(),
+                (true, None) => format!("{} · {}", text::MODEL_OFFLINE, text::MODEL_UNMEASURED),
+                (true, Some(_)) => text::MODEL_OFFLINE.to_string(),
+                (false, None) => text::MODEL_UNMEASURED.to_string(),
+                (false, Some(_)) if lower => text::MODEL_LOWER_QUALITY.to_string(),
+                (false, Some(_)) => String::new(),
+            }
+        };
+        let mut parts = vec![if r.local {
+            text::MODEL_LOCAL.to_string()
+        } else {
+            text::MODEL_CLOUD.to_string()
+        }];
+        if let Some(s) = &r.secs {
+            parts.push(text::model_secs(s));
+        }
+        match r.remaining {
+            Some(0) => parts.push(text::MODEL_QUOTA_SPENT.to_string()),
+            Some(n) if !r.local => parts.push(text::model_quota_left(n)),
+            _ => {}
+        }
+        r.detail = parts.join(" · ");
+    }
 }
 
 /// Requests a retranslation of `lines` lines takes at `batch` lines each.
@@ -383,6 +505,15 @@ impl PlayerUi {
             translating: true,
             ..PlayerUi::default()
         };
+    }
+
+    /// The rows read again (today's requests left moved).
+    pub fn set_models(&mut self, models: Vec<ModelRow>) {
+        self.models = models;
+    }
+
+    pub fn models(&self) -> &[ModelRow] {
+        &self.models
     }
 
     /// The model that translates now (after a pick, or a quota fallback).
@@ -1118,7 +1249,7 @@ impl PlayerUi {
     /// Height of the model box's content: rows, direction line, the wide
     /// button and the optional restore line, each with the 8 px between items.
     fn model_content_height(&self, env: &Env) -> f32 {
-        let rows = self.models.len() as f32 * (52.0 + 8.0);
+        let rows = self.models.len() as f32 * (MODEL_ROW_H + 8.0);
         let prev = if env.has_prev { 36.0 + 4.0 + 8.0 } else { 0.0 };
         rows + 8.0 + (36.0 + 8.0) + 8.0 + (40.0 + 8.0) + prev + 24.0 + 4.0
     }
@@ -1220,7 +1351,7 @@ impl PlayerUi {
             .clone()
             .or_else(|| self.active_model.clone());
         for (i, row) in self.models.clone().iter().enumerate() {
-            let (rect, resp) = ui.allocate_exact_size(vec2(width, 52.0), Sense::CLICK);
+            let (rect, resp) = ui.allocate_exact_size(vec2(width, MODEL_ROW_H), Sense::CLICK);
             let p = ui.painter();
             if resp.hovered() {
                 p.rect_filled(rect, 6.0, t.hover);
@@ -1243,16 +1374,32 @@ impl PlayerUi {
                 FontId::new(14.0, FontFamily::Name(text::FAMILY_MEDIUM.into())),
                 t.text,
             );
-            let sub = if row.local {
-                format!("{} · {}", text::MODEL_LOCAL, text::MODEL_LOCAL_FIRST)
-            } else {
-                text::MODEL_CLOUD.to_string()
-            };
+            if let Some(q) = row.quality {
+                p.text(
+                    pos2(rect.right() - 8.0, rect.top() + 17.0),
+                    Align2::RIGHT_CENTER,
+                    text::model_quality(q),
+                    FontId::new(13.0, FontFamily::Name(text::FAMILY_REGULAR.into())),
+                    t.text2,
+                );
+            }
+            let small = FontId::new(13.0, FontFamily::Name(text::FAMILY_REGULAR.into()));
+            let mut y = rect.top() + 36.0;
+            if !row.reason.is_empty() {
+                p.text(
+                    pos2(rect.left() + 38.0, y),
+                    Align2::LEFT_CENTER,
+                    &row.reason,
+                    small.clone(),
+                    if row.recommended { t.text } else { t.text2 },
+                );
+                y += 18.0;
+            }
             p.text(
-                pos2(rect.left() + 38.0, rect.top() + 36.0),
+                pos2(rect.left() + 38.0, y),
                 Align2::LEFT_CENTER,
-                sub,
-                FontId::new(13.0, FontFamily::Name(text::FAMILY_REGULAR.into())),
+                &row.detail,
+                small,
                 t.text2,
             );
             if resp.clicked() {
@@ -2011,16 +2158,113 @@ mod tests {
             ],
             ..Default::default()
         };
-        let rows = models_from_config(&cfg);
+        let rows = models_from_config(&cfg, "en", "tr", None);
         assert_eq!(rows.len(), 3);
         assert_eq!(
             (rows[0].name.as_str(), rows[0].local, rows[0].batch),
-            ("Flash-Lite", false, 120)
+            ("Gemini 3.1 Flash-Lite", false, 120)
         );
         assert_eq!(
             (rows[2].name.as_str(), rows[2].local, rows[2].batch),
             ("Gemma 4", true, 20)
         );
+    }
+
+    #[test]
+    fn two_flash_models_do_not_look_alike() {
+        let cfg = Config {
+            engines: vec![engine(
+                "",
+                &[
+                    "gemini-2.5-flash",
+                    "gemini-3-flash",
+                    "gemini-3.1-flash-lite",
+                ],
+                None,
+            )],
+            ..Default::default()
+        };
+        let names: Vec<_> = models_from_config(&cfg, "en", "tr", None)
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Gemini 2.5 Flash",
+                "Gemini 3 Flash",
+                "Gemini 3.1 Flash-Lite"
+            ]
+        );
+    }
+
+    fn usage_of(model: &str, remaining: Option<u32>) -> crate::usage::ModelUsage {
+        crate::usage::ModelUsage {
+            engine: "gemini".into(),
+            profile: "cloud".into(),
+            model: model.into(),
+            key: String::new(),
+            used: Some(0),
+            rpd: remaining,
+            rpm: None,
+            remaining,
+            exhausted: remaining == Some(0),
+            quality: None,
+        }
+    }
+
+    fn report(models: Vec<crate::usage::ModelUsage>) -> crate::usage::UsageReport {
+        crate::usage::UsageReport {
+            schema: 1,
+            day: String::new(),
+            now_unix: 0,
+            resets_at_unix: 0,
+            resets_in_secs: 0,
+            local_counter_only: true,
+            models,
+            quality_pair: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_best_measured_model_is_recommended_with_its_known_numbers() {
+        let cfg = Config {
+            engines: vec![
+                engine("", &["gemini-3.5-flash-lite"], None),
+                engine("http://localhost:11434/v1", &["gemma4:e4b"], None),
+            ],
+            ..Default::default()
+        };
+        let u = report(vec![usage_of("gemini-3.5-flash-lite", Some(412))]);
+        let rows = models_from_config(&cfg, "en", "tr", Some(&u));
+        assert!(rows[0].recommended && !rows[1].recommended);
+        assert_eq!(rows[0].quality, Some(7.94));
+        assert_eq!(rows[0].reason, "Önerilen · en iyi kalite ve hız");
+        assert_eq!(rows[0].detail, "Bulut · 20 satır ~1 sn · bugün 412 hak");
+        assert_eq!(rows[1].reason, "Daha yavaş, internetsiz çalışır");
+        assert_eq!(rows[1].detail, "Bu bilgisayarda · 20 satır 27-54 sn");
+    }
+
+    #[test]
+    fn a_spent_model_is_not_recommended_and_unmeasured_is_not_invented() {
+        let cfg = Config {
+            engines: vec![
+                engine("", &["gemini-3.5-flash-lite", "gemini-9-flash"], None),
+                engine("http://localhost:11434/v1", &["gemma4:e4b"], None),
+            ],
+            ..Default::default()
+        };
+        let u = report(vec![usage_of("gemini-3.5-flash-lite", Some(0))]);
+        let rows = models_from_config(&cfg, "en", "tr", Some(&u));
+        assert!(!rows[0].recommended);
+        assert!(rows[2].recommended, "the next best that still has requests");
+        assert!(rows[0].detail.ends_with("bugünkü hak bitti"));
+        assert_eq!(rows[1].quality, None);
+        assert_eq!(rows[1].reason, "Kalitesi ölçülmedi");
+        assert_eq!(rows[1].detail, "Bulut");
+        // Another direction has no measurements: no recommendation at all.
+        let none = models_from_config(&cfg, "tr", "en", None);
+        assert!(none.iter().all(|r| !r.recommended && r.quality.is_none()));
     }
 
     #[test]
