@@ -11,8 +11,8 @@ mod platform;
 #[path = "unsupported.rs"]
 mod platform;
 
-use platform::spawn_observers;
 pub use platform::{MpvIpc, run_time_pos_observer};
+use platform::{run_end_watcher, spawn_observers};
 
 use super::measure::Measure;
 use super::{PlayerError, SubPlayer};
@@ -227,6 +227,36 @@ fn sub_args(style: &SubtitleStyle, shader: bool) -> Vec<String> {
         args.push(format!("--sub-shadow-offset={shadow}"));
     }
     args
+}
+
+/// Whether an event line says playback of the loaded file is over. `playing`
+/// tracks whether a file has started since the watcher began: mpv reports
+/// `idle-active` true while nothing is loaded yet, which is not an end.
+pub fn is_end_event(line: &str, playing: &mut bool) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+        return false;
+    };
+    match v["event"].as_str() {
+        Some("start-file" | "file-loaded") => {
+            *playing = true;
+            false
+        }
+        Some("end-file") => {
+            // `redirect` hands over to another entry of the same playlist.
+            *playing && v["reason"].as_str() != Some("redirect")
+        }
+        Some("property-change") if v["name"].as_str() == Some("idle-active") => {
+            match v["data"].as_bool() {
+                Some(false) => {
+                    *playing = true;
+                    false
+                }
+                Some(true) => *playing,
+                None => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 /// The glass shader, embedded in the binary.
@@ -959,6 +989,8 @@ fn debug_warn(msg: &str) {
 pub struct Mpv {
     /// `None` when mpv is embedded in the GUI and only reached over its socket.
     child: Option<tokio::process::Child>,
+    /// Embedded only: resolves when mpv reports our file ended or went idle.
+    end_watch: Option<tokio::task::JoinHandle<()>>,
     ipc: MpvIpc,
     observers: Vec<tokio::task::JoinHandle<()>>,
     shader_file: Option<std::path::PathBuf>,
@@ -966,6 +998,9 @@ pub struct Mpv {
 
 impl Drop for Mpv {
     fn drop(&mut self) {
+        if let Some(h) = self.end_watch.take() {
+            h.abort();
+        }
         for h in self.observers.drain(..) {
             h.abort();
         }
@@ -1036,6 +1071,7 @@ impl Mpv {
                     );
                     return Ok(Mpv {
                         child: Some(child),
+                        end_watch: None,
                         ipc,
                         observers,
                         shader_file,
@@ -1074,6 +1110,7 @@ impl Mpv {
                         spawn_observers(socket, style, None, Some(overrides.to_path_buf()));
                     return Ok(Mpv {
                         child: None,
+                        end_watch: Some(tokio::spawn(run_end_watcher(socket.to_path_buf()))),
                         ipc,
                         observers,
                         shader_file: None,
@@ -1130,11 +1167,15 @@ impl SubPlayer for Mpv {
                     }
                 }
             }
-            // Embedded: there is no process to wait for; the observers end
-            // when the socket closes (the GUI's mpv went away).
+            // Embedded: there is no process to wait for. The file ending or
+            // mpv going idle (or the socket closing) ends the wait; mpv itself
+            // is never told to quit.
             None => {
-                for h in self.observers.drain(..) {
+                if let Some(h) = self.end_watch.take() {
                     let _ = h.await;
+                }
+                for h in self.observers.drain(..) {
+                    h.abort();
                 }
             }
         }

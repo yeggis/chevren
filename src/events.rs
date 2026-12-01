@@ -96,13 +96,15 @@ impl crate::asr::model::Answer for EventAnswer {
     async fn confirm_download(&mut self, model: &str, size_bytes: u64, _question: &str) -> bool {
         let (reply, rx) = tokio::sync::oneshot::channel();
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(reply);
-        send(
-            &self.tx,
-            RunEvent::WhisperMissing {
-                model: model.to_string(),
-                size_bytes,
-            },
-        );
+        let Some(tx) = &self.tx else { return false };
+        let event = RunEvent::WhisperMissing {
+            model: model.to_string(),
+            size_bytes,
+        };
+        // Nobody listens any more: decline instead of waiting forever.
+        if tx.send(event).is_err() {
+            return false;
+        }
         rx.await.unwrap_or(false)
     }
 
@@ -184,6 +186,17 @@ mod tests {
         drop(pending.lock().unwrap().take());
         assert!(!task.await.unwrap());
         assert!(!EventAnswer::new(None, pending).can_ask());
+    }
+
+    #[tokio::test]
+    async fn gui_answer_closed_channel_is_no() {
+        use crate::asr::model::Answer;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        drop(rx);
+        let mut a = EventAnswer::new(Some(tx), PendingReply::default());
+        assert!(!a.confirm_download("tiny", 1, "?").await);
+        let mut none = EventAnswer::new(None, PendingReply::default());
+        assert!(!none.confirm_download("tiny", 1, "?").await);
     }
 
     #[test]

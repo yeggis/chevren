@@ -140,6 +140,34 @@ pub async fn run_time_pos_observer(
     }
 }
 
+/// Returns when mpv reports the loaded file ended or went idle, or the socket
+/// closes. Sends nothing but the property subscription.
+pub(super) async fn run_end_watcher(socket: std::path::PathBuf) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let Ok(stream) = tokio::net::UnixStream::connect(&socket).await else {
+        return;
+    };
+    let (rd, mut wr) = stream.into_split();
+    let cmd = "{\"command\":[\"observe_property\",5,\"idle-active\"]}\n";
+    if wr.write_all(cmd.as_bytes()).await.is_err() {
+        return;
+    }
+    let mut rd = tokio::io::BufReader::new(rd);
+    let mut line = String::new();
+    let mut playing = false;
+    loop {
+        line.clear();
+        match rd.read_line(&mut line).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {
+                if is_end_event(&line, &mut playing) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 fn passes_query() -> String {
     let v =
         serde_json::json!({"command":["get_property","vo-passes"],"request_id":PASSES_REQUEST_ID});
@@ -606,6 +634,56 @@ mod tests {
         assert!(mpv.child.is_none());
         assert!(mpv.shader_file.is_none());
         let (_peer, _) = listener.accept().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn embedded_wait_ends_on_end_file() {
+        use crate::player::SubPlayer;
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("gui.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        // Fake mpv: answers the idle-active subscription with a start and an
+        // end of file; every other connection just stays open.
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let (rd, mut wr) = s.into_split();
+                    let mut r = BufReader::new(rd);
+                    let mut l = String::new();
+                    while r.read_line(&mut l).await.is_ok_and(|n| n > 0) {
+                        if l.contains("idle-active") {
+                            let ev = "{\"event\":\"property-change\",\"name\":\"idle-active\",\"data\":true}\n\
+                                {\"event\":\"start-file\"}\n{\"event\":\"end-file\",\"reason\":\"eof\"}\n";
+                            wr.write_all(ev.as_bytes()).await.unwrap();
+                        }
+                        l.clear();
+                    }
+                });
+            }
+        });
+        let mut mpv = Mpv::attach(
+            &sock,
+            &crate::config::Preset::Classic.base(),
+            &dir.path().join("o.toml"),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), SubPlayer::wait(&mut mpv))
+            .await
+            .expect("wait must end on end-file");
+    }
+
+    #[test]
+    fn end_events_ignore_the_initial_idle() {
+        let mut playing = false;
+        let idle = r#"{"event":"property-change","name":"idle-active","data":true}"#;
+        assert!(!is_end_event(idle, &mut playing));
+        assert!(!is_end_event(
+            r#"{"event":"end-file","reason":"stop"}"#,
+            &mut playing
+        ));
+        assert!(!is_end_event(r#"{"event":"start-file"}"#, &mut playing));
+        assert!(is_end_event(idle, &mut playing));
     }
 
     #[tokio::test]

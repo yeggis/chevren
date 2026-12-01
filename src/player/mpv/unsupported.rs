@@ -38,3 +38,5 @@ pub(super) fn spawn_observers(
 ) -> Vec<tokio::task::JoinHandle<()>> {
     Vec::new()
 }
+
+pub(super) async fn run_end_watcher(_socket: std::path::PathBuf) {}

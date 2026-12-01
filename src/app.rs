@@ -2139,6 +2139,41 @@ mod tests {
         assert!(!sock.exists() && !sock.with_extension("glsl").exists());
     }
 
+    /// A player whose `wait` never returns (an embedded mpv still playing).
+    struct WaitingPlayer {
+        waiting: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl SubPlayer for WaitingPlayer {
+        async fn add_sub(&mut self, _p: &Path) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn reload_sub(&mut self) -> Result<(), PlayerError> {
+            Ok(())
+        }
+        async fn wait(&mut self) {
+            self.waiting.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_signal_ends_a_run_waiting_on_the_player() {
+        let mut f = fx(info(&["en"]), 3, true, false);
+        let waiting = Arc::new(tokio::sync::Notify::new());
+        let w = waiting.clone();
+        f.deps.player = Box::new(move |_, _, _, _, _| {
+            let p = WaitingPlayer { waiting: w.clone() };
+            Box::pin(async move { Ok(Box::new(p) as Box<dyn SubPlayer>) })
+        });
+        let stop = async { waiting.notified().await };
+        let out = run_until("u", RunOptions::default(), &f.deps, stop)
+            .await
+            .unwrap();
+        assert!(matches!(out, Outcome::Interrupted), "{out:?}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn stop_signal_interrupts_a_no_play_run_too() {
         // No player exists: the run ends as Interrupted only because `stop`
