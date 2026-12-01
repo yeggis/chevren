@@ -6,6 +6,7 @@ pub mod cache;
 pub mod child;
 pub mod config;
 pub mod cue;
+pub mod events;
 pub mod flow;
 #[cfg(feature = "gui")]
 pub mod gui;

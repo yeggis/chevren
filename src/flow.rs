@@ -81,6 +81,10 @@ pub struct Publisher {
     /// Set while the newest write is not yet loaded by the player.
     pub stale: Mutex<bool>,
     state: Mutex<Merged>,
+    /// Progress listener (the GUI); none in the CLI.
+    events: Mutex<Option<crate::events::EventTx>>,
+    /// `FirstSub` goes out once.
+    first_event_sent: std::sync::atomic::AtomicBool,
     /// Serialises the SRT and cue-cache writes, so a slower writer holding an
     /// older snapshot can never land after (and over) a newer one.
     write_lock: tokio::sync::Mutex<()>,
@@ -119,7 +123,47 @@ impl Publisher {
                 key: None,
             }),
             write_lock: tokio::sync::Mutex::new(()),
+            events: Mutex::new(None),
+            first_event_sent: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Reports `FirstSub` and `Translated` after successful publishes.
+    pub fn set_events(&self, tx: crate::events::EventTx) {
+        *self.events.lock().unwrap() = Some(tx);
+    }
+
+    /// Tells the listener that a publish succeeded.
+    fn announce(&self) {
+        use crate::events::{RunEvent, merge_ranges, send};
+        let tx = self.events.lock().unwrap().clone();
+        if tx.is_none() {
+            return;
+        }
+        if !self
+            .first_event_sent
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            send(&tx, RunEvent::FirstSub);
+        }
+        let st = self.state.lock().unwrap();
+        let ranges: Vec<(u64, u64)> = st
+            .cues
+            .iter()
+            .filter(|c| !c.untranslated)
+            .map(|c| (c.start_ms, c.end_ms))
+            .collect();
+        let done = ranges.len();
+        let total = st.cues.len();
+        drop(st);
+        send(
+            &tx,
+            RunEvent::Translated {
+                ranges: merge_ranges(&ranges),
+                done,
+                total,
+            },
+        );
     }
 
     /// Takes a newer cumulative auto-caption translation: Whisper-owned
@@ -311,6 +355,8 @@ impl Publisher {
         crate::app::stage(self.started, "batch translated");
         let mut guard = self.player.lock().await;
         let Some(p) = guard.as_mut() else {
+            drop(guard);
+            self.announce();
             return ControlFlow::Continue(());
         };
         let first = self.first_sub.lock().unwrap().is_none();
@@ -327,6 +373,8 @@ impl Publisher {
                     *self.first_sub.lock().unwrap() = Some(d);
                     eprintln!("{}: {:.1} sn", messages::INFO_FIRST_SUB, d.as_secs_f64());
                 }
+                drop(guard);
+                self.announce();
                 ControlFlow::Continue(())
             }
             Err(PlayerError::Closed) => {
@@ -342,6 +390,8 @@ impl Publisher {
                 if std::env::var_os("CHEVREN_DEBUG").is_some() {
                     eprintln!("chevren: sub-reload skipped: {e}");
                 }
+                drop(guard);
+                self.announce();
                 ControlFlow::Continue(())
             }
             Err(e) => {

@@ -17,6 +17,7 @@ use crate::asr::{AsrError, Transcriber};
 use crate::cache::{Cache, ResumeKey};
 use crate::config::{Config, ConfigError, SubtitleStyle, WhisperConfig};
 use crate::cue::{Cue, Origin};
+use crate::events::{RunEvent, Stage, send};
 use crate::flow::{
     AbortOnDrop, AsrParams, FIRST_WINDOW_MS, Mode, Publisher, asr_stage, retranslate_pending,
     translate_auto_lazy, translate_auto_runs, translate_stage,
@@ -88,6 +89,10 @@ pub struct RunOptions {
     pub refresh_whisper: bool,
     /// Start playing (and, with Whisper, transcribing) this many seconds in.
     pub start_secs: u64,
+    /// Progress listener (the GUI); the CLI passes none.
+    pub events: Option<crate::events::EventTx>,
+    /// Ask this model first (it must be among the configured ones).
+    pub pin_model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -362,7 +367,32 @@ pub async fn run_until(
 }
 
 pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport, AppError> {
+    let events = opts.events.clone();
+    let res = run_inner(input, opts, deps).await;
+    match &res {
+        Ok(r) => send(&events, RunEvent::Finished(r.clone())),
+        Err(e) => send(
+            &events,
+            RunEvent::Error {
+                message: e.user_message(),
+            },
+        ),
+    }
+    res
+}
+
+async fn run_inner(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport, AppError> {
     let started = Instant::now();
+    let events = opts.events.clone();
+    let stage_event = |stage: Stage| {
+        send(
+            &events,
+            RunEvent::Stage {
+                stage,
+                since: Instant::now(),
+            },
+        )
+    };
     let mut cfg =
         Config::load_or_init(&deps.config_path)?.with_langs(opts.from.clone(), opts.to.clone());
     // Height/size the user adjusted while watching (separate file).
@@ -375,6 +405,14 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         has_player.then(|| spawn_player(deps, input, &socket, &cfg.subtitle, opts.start_secs));
     let info = (deps.info)(input).await?;
     stage(started, "info");
+    send(
+        &events,
+        RunEvent::VideoInfo {
+            video_id: info.id.clone(),
+            title: info.title.clone(),
+            duration_secs: duration_ms(info.duration).map(|ms| ms / 1000),
+        },
+    );
     let lang = cfg.target_lang.clone();
     let srt = deps.cache.srt_path(&info.id, &lang);
     let source_name = as_local_file(input)
@@ -417,6 +455,7 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     let mut mode: Option<Mode> = None;
     let track: Option<(String, Origin)> = match plan {
         SourcePlan::ChannelOnly(TrackChoice::Ready { url, .. }) => {
+            stage_event(Stage::FetchingCaptions);
             let cues = parse_track(&(deps.fetch)(&url).await?, Origin::Channel, false)?;
             write_srt_atomic(&srt, &cues)?;
             deps.cache
@@ -453,16 +492,25 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         Some(c) => c,
         None => {
             cfg.require_engine()?;
-            built = EngineChain::from_config(&cfg.engines)?;
+            let mut c = EngineChain::from_config(&cfg.engines)?;
+            if let Some(model) = &opts.pin_model {
+                // A model that is not configured leaves the order as is.
+                c.pin(model);
+            }
+            built = c;
             &built
         }
     };
     if chain.is_empty() {
         return Err(ConfigError::NoEngine.into());
     }
+    if let Some(tx) = &events {
+        chain.set_events(tx.clone());
+    }
     let track_origin = track.as_ref().map(|t| t.1);
     let source = match track {
         Some((url, origin)) => {
+            stage_event(Stage::FetchingCaptions);
             match parse_track(
                 &(deps.fetch)(&url).await?,
                 origin,
@@ -509,6 +557,11 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     let cancel = CancelToken::new();
     let lost = CancelToken::new();
     // Model download/load overlaps with mpv's start-up.
+    if mode.is_some() {
+        stage_event(Stage::Preparing {
+            model: cfg.whisper.model.clone(),
+        });
+    }
     let loader = mode.map(|_| spawn_load(deps, &cfg.whisper));
 
     let player = match launch {
@@ -540,6 +593,9 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     let publisher = &publisher;
     chain.set_cancel(cancel.clone());
     publisher.set_key(key);
+    if let Some(tx) = &events {
+        publisher.set_events(tx.clone());
+    }
     // Continue where an earlier, unfinished run stopped: its subtitles show
     // at once, only what is missing is transcribed and translated.
     let pending_runs = resumed
@@ -564,6 +620,10 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
         }
     }
 
+    if mode.is_some() {
+        stage_event(Stage::Transcribing);
+    }
+    stage_event(Stage::Translating);
     // Cancelled once the Whisper stages are over (whatever they ended with).
     let whisper_done = CancelToken::new();
     let auto_fut = async {
@@ -933,6 +993,95 @@ mod tests {
     fn read(f: &Fx) -> Vec<Cue> {
         let p = f.deps.cache.srt_path("vid1", "tr");
         parse_srt(&std::fs::read_to_string(p).unwrap(), Origin::Channel).unwrap()
+    }
+
+    #[tokio::test]
+    async fn events_channel_sees_first_sub_and_finished() {
+        use crate::events::{RunEvent, Stage};
+        let f = fx(info(&["en"]), 3, true, false);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let opts = RunOptions {
+            events: Some(tx),
+            ..no_play()
+        };
+        let report = run("u", opts, &f.deps).await.unwrap();
+        let mut events = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            events.push(e);
+        }
+        assert!(matches!(
+            &events[0],
+            RunEvent::VideoInfo { video_id, title, duration_secs: None } if video_id == "vid1" && title == "t"
+        ));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            RunEvent::Stage {
+                stage: Stage::Translating,
+                ..
+            }
+        )));
+        let first = events
+            .iter()
+            .position(|e| *e == RunEvent::FirstSub)
+            .unwrap();
+        let translated = events
+            .iter()
+            .position(|e| matches!(e, RunEvent::Translated { .. }))
+            .unwrap();
+        assert!(first < translated);
+        match &events[translated] {
+            RunEvent::Translated {
+                ranges,
+                done,
+                total,
+            } => {
+                assert_eq!((*done, *total), (3, 3));
+                assert!(!ranges.is_empty());
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(events.last(), Some(&RunEvent::Finished(report)));
+    }
+
+    #[tokio::test]
+    async fn events_channel_reports_error_message() {
+        use crate::events::RunEvent;
+        let f = fx(info(&[]), 3, true, false);
+        std::fs::write(&f.deps.config_path, "[whisper]\nenabled = false\n").unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let err = run(
+            "u",
+            RunOptions {
+                events: Some(tx),
+                ..no_play()
+            },
+            &f.deps,
+        )
+        .await
+        .unwrap_err();
+        let mut last = None;
+        while let Ok(e) = rx.try_recv() {
+            last = Some(e);
+        }
+        assert_eq!(
+            last,
+            Some(RunEvent::Error {
+                message: err.user_message()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_events_channel_does_not_disturb_the_run() {
+        let f = fx(info(&["en"]), 3, true, false);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        drop(rx);
+        let opts = RunOptions {
+            events: Some(tx),
+            ..no_play()
+        };
+        run("u", opts, &f.deps).await.unwrap();
+        assert_eq!(read(&f).len(), 3);
     }
 
     #[tokio::test]

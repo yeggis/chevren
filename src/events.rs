@@ -1,0 +1,112 @@
+//! Progress events a run reports to a listener (the GUI). The CLI passes no
+//! channel and behaves as before; sending on a closed channel is ignored.
+
+use std::time::Instant;
+
+pub type EventTx = tokio::sync::mpsc::UnboundedSender<RunEvent>;
+
+/// Largest gap (ms) between two ranges that still counts as one.
+const MERGE_GAP_MS: u64 = 500;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stage {
+    /// Loading the speech model.
+    Preparing {
+        model: String,
+    },
+    FetchingCaptions,
+    Transcribing,
+    Translating,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RunEvent {
+    Stage {
+        stage: Stage,
+        since: Instant,
+    },
+    VideoInfo {
+        video_id: String,
+        title: String,
+        duration_secs: Option<u64>,
+    },
+    /// The first subtitle file is written (and loaded by the player, if any).
+    FirstSub,
+    /// Time ranges (ms) that already have translated text.
+    Translated {
+        ranges: Vec<(u64, u64)>,
+        done: usize,
+        total: usize,
+    },
+    RateLimited {
+        model: String,
+        wait_secs: u64,
+    },
+    DailyQuotaHit {
+        model: String,
+        resets_at_unix: i64,
+        next_model: Option<String>,
+    },
+    EngineUnreachable {
+        model: String,
+    },
+    WhisperMissing {
+        model: String,
+        size_bytes: u64,
+    },
+    Error {
+        message: String,
+    },
+    Finished(crate::app::RunReport),
+}
+
+/// Sends `event` when there is a listener; a closed channel is ignored.
+pub fn send(tx: &Option<EventTx>, event: RunEvent) {
+    if let Some(tx) = tx {
+        let _ = tx.send(event);
+    }
+}
+
+/// Joins ranges that touch, overlap or lie at most 500 ms apart.
+pub fn merge_ranges(cues: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut sorted = cues.to_vec();
+    sorted.sort_unstable();
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for (s, e) in sorted {
+        match out.last_mut() {
+            Some(last) if s <= last.1.saturating_add(MERGE_GAP_MS) => last.1 = last.1.max(e),
+            _ => out.push((s, e)),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_ranges_joins_adjacent() {
+        assert_eq!(
+            merge_ranges(&[(0, 1000), (1200, 2000), (5000, 6000)]),
+            vec![(0, 2000), (5000, 6000)]
+        );
+    }
+
+    #[test]
+    fn merge_ranges_handles_overlap_and_unsorted() {
+        assert_eq!(
+            merge_ranges(&[(5000, 6000), (0, 3000), (1000, 2000)]),
+            vec![(0, 3000), (5000, 6000)]
+        );
+        assert!(merge_ranges(&[]).is_empty());
+    }
+
+    #[test]
+    fn send_on_closed_channel_is_ignored() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        drop(rx);
+        send(&Some(tx), RunEvent::FirstSub);
+        send(&None, RunEvent::FirstSub);
+    }
+}

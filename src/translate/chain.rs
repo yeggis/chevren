@@ -13,6 +13,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::config::{ConfigError, EngineConfig, EngineKind};
+use crate::events::{EventTx, RunEvent};
 use crate::schedule::CancelToken;
 
 use super::engine::{Engine, EngineError};
@@ -127,6 +128,10 @@ pub struct EngineChain {
     /// Stops every wait (player closed / run cancelled).
     cancel: Mutex<Option<CancelToken>>,
     stats: Mutex<Stats>,
+    /// Progress listener (the GUI); none in the CLI.
+    events: Mutex<Option<EventTx>>,
+    /// Unix time source (replaced in tests).
+    now_unix: fn() -> i64,
 }
 
 /// Bookkeeping shared by every request made for one original batch.
@@ -207,7 +212,50 @@ impl EngineChain {
             ledger: Ledger::new(None),
             cancel: Mutex::new(None),
             stats: Mutex::new(Stats::default()),
+            events: Mutex::new(None),
+            now_unix: super::limit::now_unix,
         }
+    }
+
+    /// Reports rate-limit, quota and connection events to `tx`.
+    pub fn set_events(&self, tx: EventTx) {
+        *self.events.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    }
+
+    fn emit(&self, event: RunEvent) {
+        if let Some(tx) = self
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            let _ = tx.send(event);
+        }
+    }
+
+    /// Moves the slots of `model` to the front (their order and the order of
+    /// the rest kept). False when no slot uses that model.
+    pub fn pin(&mut self, model: &str) -> bool {
+        if !self.slots.iter().any(|s| s.model == model) {
+            return false;
+        }
+        let mut order: Vec<usize> = (0..self.slots.len()).collect();
+        order.sort_by_key(|&i| self.slots[i].model != model);
+        let dead = self.dead.get_mut().unwrap_or_else(|e| e.into_inner());
+        let old_dead = dead.clone();
+        *dead = order.iter().map(|&i| old_dead[i]).collect();
+        self.slots = order.iter().map(|&i| self.slots[i].clone()).collect();
+        let mut rt: Vec<Option<SlotRt>> =
+            std::mem::take(&mut self.rt).into_iter().map(Some).collect();
+        self.rt = order.iter().filter_map(|&i| rt[i].take()).collect();
+        if !self.batch.is_empty() {
+            let old = std::mem::take(&mut self.batch);
+            self.batch = order
+                .iter()
+                .map(|&i| old.get(i).copied().unwrap_or_default())
+                .collect();
+        }
+        true
     }
 
     /// Per-slot request limits (same order as the slots).
@@ -612,6 +660,18 @@ impl EngineChain {
                                 self.stats().rate_limited += 1;
                                 self.ledger.spend(&rt.hash, &slot.model);
                                 self.mark_dead(i);
+                                let next_model = self.slots[i + 1..]
+                                    .iter()
+                                    .enumerate()
+                                    .find(|(j, s)| {
+                                        s.model != slot.model && !self.is_dead(i + 1 + j)
+                                    })
+                                    .map(|(_, s)| s.model.clone());
+                                self.emit(RunEvent::DailyQuotaHit {
+                                    model: slot.model.clone(),
+                                    resets_at_unix: super::limit::next_reset_unix((self.now_unix)()),
+                                    next_model,
+                                });
                             }
                             EngineError::Auth => self.mark_dead(i),
                             // Overloaded / unreachable / timed out: once more
@@ -633,6 +693,11 @@ impl EngineChain {
                                 }
                                 counted = false;
                                 continue;
+                            }
+                            EngineError::Network(_) => {
+                                self.emit(RunEvent::EngineUnreachable {
+                                    model: slot.model.clone(),
+                                });
                             }
                             _ => {}
                         }
@@ -688,6 +753,10 @@ impl EngineChain {
     async fn wait_after_429(&self, model: &str, delay: Option<Duration>) -> bool {
         let d = delay.unwrap_or(DEFAULT_429_WAIT).min(MAX_429_WAIT);
         eprintln!("{}", crate::messages::info_rate_wait(model, d.as_secs()));
+        self.emit(RunEvent::RateLimited {
+            model: model.to_string(),
+            wait_secs: d.as_secs(),
+        });
         self.pause(d).await
     }
 }
@@ -1263,6 +1332,112 @@ mod tests {
     }
 
     // ---- pacing and 429 handling (virtual time) ----
+
+    fn events_chain(
+        slots: Vec<Slot>,
+    ) -> (
+        EngineChain,
+        tokio::sync::mpsc::UnboundedReceiver<crate::events::RunEvent>,
+    ) {
+        let chain = EngineChain::new(slots);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        chain.set_events(tx);
+        (chain, rx)
+    }
+
+    #[test]
+    fn pin_moves_model_first_keeps_order() {
+        let f = fake(|_, _, lines| Ok(reply(lines)));
+        let mut chain = EngineChain::new(vec![
+            slot(&f, "a", "k"),
+            slot(&f, "b", "k"),
+            slot(&f, "c", "k"),
+        ]);
+        let order =
+            |c: &EngineChain| -> Vec<String> { c.slots.iter().map(|s| s.model.clone()).collect() };
+        assert!(chain.pin("c"));
+        assert_eq!(order(&chain), vec!["c", "a", "b"]);
+        assert!(!chain.pin("x"));
+        assert_eq!(order(&chain), vec!["c", "a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn pinned_model_is_asked_first() {
+        let f = fake(|_, _, lines| Ok(reply(lines)));
+        let mut chain = EngineChain::new(vec![slot(&f, "a", "k"), slot(&f, "b", "k")]);
+        assert!(chain.pin("b"));
+        chain.translate(&req(&["x"])).await;
+        let models: Vec<String> = calls(&f).into_iter().map(|c| c.0).collect();
+        assert_eq!(models, vec!["b"]);
+    }
+
+    #[tokio::test]
+    async fn daily_quota_event_has_reset_time() {
+        let f = fake(|m, _, lines| {
+            if m == "m1" {
+                Err(EngineError::RateLimitedDay)
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let (mut chain, mut rx) = events_chain(vec![slot(&f, "m1", "k"), slot(&f, "m2", "k")]);
+        // 2026-12-01 12:00 Turkey time; the next Pacific midnight (PST) is
+        // 2026-12-02 08:00 UTC.
+        chain.now_unix = || 1_796_115_600;
+        chain.translate(&req(&["a"])).await;
+        let ev = rx.try_recv().expect("quota event");
+        assert_eq!(
+            ev,
+            RunEvent::DailyQuotaHit {
+                model: "m1".into(),
+                resets_at_unix: 1_796_198_400,
+                next_model: Some("m2".into()),
+            }
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn minute_429_emits_rate_limited() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        let f = fake(move |_, _, lines| {
+            if n2.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(EngineError::RateLimitedMinute(Some(Duration::from_secs(5))))
+            } else {
+                Ok(reply(lines))
+            }
+        });
+        let (chain, mut rx) = events_chain(vec![slot(&f, "m", "k")]);
+        chain.translate(&req(&["a"])).await;
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            RunEvent::RateLimited {
+                model: "m".into(),
+                wait_secs: 5
+            }
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn network_failure_after_retry_emits_unreachable() {
+        let f = fake(|_, _, _| Err(EngineError::Network("down".into())));
+        let (chain, mut rx) = events_chain(vec![slot(&f, "m", "k")]);
+        chain.translate(&req(&["a"])).await;
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            RunEvent::EngineUnreachable { model: "m".into() }
+        );
+        assert!(rx.try_recv().is_err(), "one event, after the retry");
+    }
+
+    #[tokio::test]
+    async fn closed_event_channel_is_ignored() {
+        let f = fake(|_, _, _| Err(EngineError::RateLimitedDay));
+        let (chain, rx) = events_chain(vec![slot(&f, "m", "k")]);
+        drop(rx);
+        let out = chain.translate(&req(&["a"])).await;
+        assert_eq!(out.groups, vec![g(0, 0, "a", false)]);
+    }
 
     fn limit(rpm: Option<u32>, rpd: Option<u32>) -> SlotLimit {
         SlotLimit { rpm, rpd }

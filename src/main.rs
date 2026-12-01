@@ -407,6 +407,8 @@ async fn main() -> ExitCode {
                 refresh: cli.refresh,
                 refresh_whisper: cli.refresh_whisper,
                 start_secs: cli.start.or(link_start).unwrap_or(0),
+                events: None,
+                pin_model: None,
             };
             // SIGTERM/SIGINT/SIGHUP (Ctrl-C on Windows) end the run like
             // closing mpv does; a failed registration only loses that.
