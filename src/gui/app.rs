@@ -41,6 +41,24 @@ fn detached_props(
     ]
 }
 
+/// Whether the window's buffer swap waits for the display.
+///
+/// Not on Wayland: there a vsync'd swap waits for the compositor's frame
+/// callback, and a hidden window (another workspace, scrolled off) gets none.
+/// The NVIDIA EGL driver then blocks the UI thread inside `eglSwapBuffers`,
+/// reading only its own event queue, so the compositor's pings go unanswered
+/// and it reports the app as not responding. Frames are paced by the video
+/// (mpv's update callback) and egui's repaint requests instead.
+fn waits_for_vsync(wayland: bool) -> bool {
+    !wayland
+}
+
+/// The window runs on Wayland (winit picks Wayland whenever it is there).
+fn on_wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
+        || std::env::var_os("WAYLAND_SOCKET").is_some()
+}
+
 /// The volume (percent) after a step of `step` from `before`, as mpv clamps it
 /// (`volume-max` is 130 by default); `None` while the volume is not known.
 fn volume_after(before: Option<f64>, step: f64) -> Option<u32> {
@@ -1124,6 +1142,7 @@ pub fn run_gui_dev(start: Option<String>, dev_play: Option<String>) -> ExitCode 
         viewport: egui::ViewportBuilder::default()
             .with_title("chevren")
             .with_inner_size([960.0, 540.0]),
+        vsync: waits_for_vsync(on_wayland()),
         ..Default::default()
     };
     let mut slot = Some((forwarded, guard));
@@ -1150,6 +1169,14 @@ pub fn run_gui_dev(start: Option<String>, dev_play: Option<String>) -> ExitCode 
 #[cfg(test)]
 mod status_tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_wayland_window_never_waits_for_a_frame_callback() {
+        // A vsync'd swap on Wayland blocks the UI thread while the window is
+        // hidden (compositor: "not responding"); elsewhere vsync stays on.
+        assert!(!waits_for_vsync(true));
+        assert!(waits_for_vsync(false));
+    }
 
     #[test]
     fn the_system_theme_follows_the_desktop() {
