@@ -239,16 +239,31 @@ fn socket_path() -> PathBuf {
 }
 
 /// Plays a finished subtitle file and waits for the player to exit.
-async fn play_static(launch: PlayerLaunch, socket: &Path, srt: &Path) -> Result<(), AppError> {
+async fn play_static(
+    launch: PlayerLaunch,
+    socket: &Path,
+    srt: &Path,
+    events: &Option<crate::events::EventTx>,
+) -> Result<(), AppError> {
     let mut player = launch.await?;
     let res = player.add_sub(srt).await;
     match res {
-        Ok(()) => player.wait().await,
+        Ok(()) => {
+            announce_ready(events);
+            player.wait().await
+        }
         Err(PlayerError::Closed) => {}
         Err(e) => return Err(e.into()),
     }
     let _ = std::fs::remove_file(socket);
     Ok(())
+}
+
+/// A finished track is on screen: the window shows it as it is and stops
+/// saying "translating" for the whole time the video plays.
+fn announce_ready(events: &Option<crate::events::EventTx>) {
+    send(events, RunEvent::FirstSub);
+    send(events, RunEvent::TranslationDone);
 }
 
 /// A player launched in the background while metadata is still loading.
@@ -460,8 +475,9 @@ async fn run_inner(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunRepo
             .write_meta(&info.id, &info.title, &source_name, &lang, None)?;
         save_duration(&deps.cache, &info.id, duration_ms(info.duration));
         report.from_cache = true;
-        if let Some(l) = launch {
-            play_static(l, &socket, &srt).await?;
+        match launch {
+            Some(l) => play_static(l, &socket, &srt, &events).await?,
+            None => announce_ready(&events),
         }
         return Ok(report);
     }
@@ -482,8 +498,9 @@ async fn run_inner(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunRepo
                 .write_meta(&info.id, &info.title, &source_name, &lang, Some("channel"))?;
             save_duration(&deps.cache, &info.id, duration_ms(info.duration));
             deps.cache.mark_complete(&info.id, &lang)?;
-            if let Some(l) = launch {
-                play_static(l, &socket, &srt).await?;
+            match launch {
+                Some(l) => play_static(l, &socket, &srt, &events).await?,
+                None => announce_ready(&events),
             }
             return Ok(report);
         }
@@ -765,6 +782,7 @@ async fn run_inner(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunRepo
     }
     report.untranslated = untranslated;
     report.first_sub_after = *publisher.first_sub.lock().unwrap();
+    send(&events, RunEvent::TranslationDone);
     if let Some(p) = publisher.player.lock().await.as_mut() {
         p.wait().await;
     }
@@ -2183,6 +2201,65 @@ mod tests {
             self.waiting.notify_one();
             std::future::pending().await
         }
+    }
+
+    /// Runs until the player starts waiting (the video plays on) and returns
+    /// the events seen by then.
+    async fn events_when_player_waits(f: &mut Fx) -> Vec<RunEvent> {
+        let waiting = Arc::new(tokio::sync::Notify::new());
+        let w = waiting.clone();
+        f.deps.player = Box::new(move |_, _, _, _, _| {
+            let p = WaitingPlayer { waiting: w.clone() };
+            Box::pin(async move { Ok(Box::new(p) as Box<dyn SubPlayer>) })
+        });
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let opts = RunOptions {
+            events: Some(tx),
+            ..RunOptions::default()
+        };
+        let stop = async { waiting.notified().await };
+        run_until("u", opts, &f.deps, stop).await.unwrap();
+        let mut seen = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            seen.push(e);
+        }
+        seen
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn translation_is_reported_done_before_the_video_ends() {
+        // Ready track, cache hit and a finished translation all wait for the
+        // player afterwards; the window must hear "done" first, or it shows
+        // "translating" over a video that has its subtitles.
+        for subs in [&["tr"][..], &["en"][..]] {
+            let mut f = fx(info(subs), 4, true, false);
+            let seen = events_when_player_waits(&mut f).await;
+            assert!(
+                seen.contains(&RunEvent::TranslationDone),
+                "{subs:?}: {seen:?}"
+            );
+        }
+        let mut f = fx(info(&["en"]), 4, true, false);
+        run("u", no_play(), &f.deps).await.unwrap();
+        let seen = events_when_player_waits(&mut f).await;
+        assert!(seen.contains(&RunEvent::TranslationDone), "cache: {seen:?}");
+        assert!(seen.contains(&RunEvent::FirstSub), "cache: {seen:?}");
+        // Without a player (translate only) a ready track says so as well.
+        let f = fx(info(&["tr"]), 4, true, false);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let opts = RunOptions {
+            events: Some(tx),
+            ..no_play()
+        };
+        run("u", opts, &f.deps).await.unwrap();
+        let mut seen = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            seen.push(e);
+        }
+        assert!(
+            seen.contains(&RunEvent::TranslationDone),
+            "no_play: {seen:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

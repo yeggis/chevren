@@ -61,6 +61,7 @@ pub const CONNECT_BAD_KEY: &str = "Bu anahtar kabul edilmedi. Kopyalarken eksik 
 pub const CONNECT_NETWORK: &str = "Bağlantı kurulamadı.";
 
 // Launcher.
+pub const TRANSLATION_DONE: &str = "Çeviri hazır.";
 pub const OPENING: &str = "Açılıyor…";
 pub const BACK: &str = "Başlatıcıya dön";
 pub const RECENT: &str = "Son izlenenler";

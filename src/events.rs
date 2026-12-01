@@ -32,6 +32,10 @@ pub enum RunEvent {
     },
     /// The first subtitle file is written (and loaded by the player, if any).
     FirstSub,
+    /// Nothing more will be translated for this video (it was ready, cached,
+    /// or the run is over); the player may still be playing. The window stops
+    /// saying "translating" and shows what it has.
+    TranslationDone,
     /// Time ranges (ms) that already have translated text.
     ///
     /// `done` and `total` count published cues (translated / all published),

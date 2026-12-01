@@ -493,12 +493,20 @@ impl PlayerUi {
                 self.video_id = Some(video_id.clone());
                 self.title = title.clone();
             }
+            // Events queued before a stop arrive after it; they must not
+            // bring "translating" back (a new video starts from `begin`).
+            RunEvent::Stage { .. } | RunEvent::RateLimited { .. } if self.stopped_note => {}
             RunEvent::Stage { stage, since } => {
                 self.stage = Some((stage.clone(), *since));
                 self.translating = true;
-                self.stopped_note = false;
             }
             RunEvent::FirstSub => self.first_sub = true,
+            RunEvent::TranslationDone => {
+                self.first_sub = true;
+                self.translating = false;
+                self.stage = None;
+                self.rate = None;
+            }
             RunEvent::Translated { ranges, total, .. } => {
                 self.ranges = ranges.clone();
                 self.total = *total;
@@ -515,6 +523,8 @@ impl PlayerUi {
                 self.rate = None;
             }
             RunEvent::Error { .. } => {
+                self.translating = false;
+                self.stage = None;
                 self.rate = None;
             }
             _ => {}
@@ -997,6 +1007,95 @@ enum StripAct {
 }
 
 impl PlayerUi {
+    /// Carries out what strip buttons asked for (last strip first, so the
+    /// indexes stay valid).
+    fn run_strip_acts(&mut self, acts: Vec<(usize, StripAct)>, out: &mut Vec<Cmd>) {
+        for (i, a) in acts.into_iter().rev() {
+            match a {
+                StripAct::Dismiss => self.strips.dismiss(i),
+                StripAct::Stop => {
+                    out.push(Cmd::StopTranslation);
+                    self.strips.dismiss(i);
+                }
+                StripAct::Download => {
+                    self.strips.whisper_downloading();
+                    out.push(Cmd::AnswerWhisper(true));
+                }
+                StripAct::Decline => {
+                    out.push(Cmd::AnswerWhisper(false));
+                    self.strips.dismiss(i);
+                }
+                StripAct::Retry(model) => {
+                    out.push(Cmd::Retry(model));
+                    self.strips.dismiss(i);
+                }
+                StripAct::Copy(text) => out.push(Cmd::CopyLog(text)),
+            }
+        }
+    }
+
+    /// The questions the run waits on, as plain rows for the screen without
+    /// an embedded video (external player, no playback): the speech-model
+    /// download, a used-up allowance, an unreachable model. Errors are shown
+    /// by the caller's status line.
+    pub fn simple_strips(&mut self, ui: &mut Ui) -> Vec<Cmd> {
+        let mut acts: Vec<(usize, StripAct)> = Vec::new();
+        for (i, s) in self.strips.items().iter().enumerate() {
+            let downloading = matches!(
+                s.kind,
+                StripKind::Whisper {
+                    downloading: true,
+                    ..
+                }
+            );
+            if matches!(s.kind, StripKind::Error) {
+                continue;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if downloading {
+                    text::STRIP_DOWNLOADING
+                } else {
+                    s.text.as_str()
+                });
+                if downloading {
+                    return;
+                }
+                match &s.kind {
+                    StripKind::Whisper { .. } => {
+                        if ui.button(text::STRIP_DOWNLOAD).clicked() {
+                            acts.push((i, StripAct::Download));
+                        }
+                        if ui.button(text::STRIP_CLOSE).clicked() {
+                            acts.push((i, StripAct::Decline));
+                        }
+                    }
+                    StripKind::Quota { .. } => {
+                        if ui.button(text::STOP).clicked() {
+                            acts.push((i, StripAct::Stop));
+                        }
+                        if ui.button(text::STRIP_CLOSE).clicked() {
+                            acts.push((i, StripAct::Dismiss));
+                        }
+                    }
+                    StripKind::Unreachable => {
+                        if ui.button(text::STRIP_RETRY).clicked() {
+                            acts.push((i, StripAct::Retry(s.model.clone().unwrap_or_default())));
+                        }
+                        if ui.button(text::STRIP_CLOSE).clicked() {
+                            acts.push((i, StripAct::Dismiss));
+                        }
+                    }
+                    StripKind::Error => {}
+                }
+            });
+        }
+        let mut out = Vec::new();
+        self.run_strip_acts(acts, &mut out);
+        out
+    }
+}
+
+impl PlayerUi {
     /// Height of the model box's content: rows, direction line, the wide
     /// button and the optional restore line, each with the 8 px between items.
     fn model_content_height(&self, env: &Env) -> f32 {
@@ -1412,28 +1511,7 @@ impl PlayerUi {
             };
             y += h + 8.0;
         }
-        for (i, a) in acts.into_iter().rev() {
-            match a {
-                StripAct::Dismiss => self.strips.dismiss(i),
-                StripAct::Stop => {
-                    out.push(Cmd::StopTranslation);
-                    self.strips.dismiss(i);
-                }
-                StripAct::Download => {
-                    self.strips.whisper_downloading();
-                    out.push(Cmd::AnswerWhisper(true));
-                }
-                StripAct::Decline => {
-                    out.push(Cmd::AnswerWhisper(false));
-                    self.strips.dismiss(i);
-                }
-                StripAct::Retry(model) => {
-                    out.push(Cmd::Retry(model));
-                    self.strips.dismiss(i);
-                }
-                StripAct::Copy(text) => out.push(Cmd::CopyLog(text)),
-            }
-        }
+        self.run_strip_acts(acts, out);
         // A short note at the top middle (volume, subtitle size...).
         if let Some((s, at)) = &self.toast {
             if now.saturating_duration_since(*at).as_secs_f32() >= TOAST_SECS {
@@ -2077,6 +2155,70 @@ mod tests {
         // The speech-model question is answered "no" when Esc closes it.
         assert_eq!(ui.back(), Some(vec![Cmd::AnswerWhisper(false)]));
         assert_eq!(ui.back(), None);
+    }
+
+    #[test]
+    fn done_and_error_end_the_translating_state() {
+        let stage = RunEvent::Stage {
+            stage: Stage::FetchingCaptions,
+            since: Instant::now(),
+        };
+        let mut ui = PlayerUi::default();
+        ui.begin(Vec::new(), SubtitleStyle::default(), None);
+        ui.on_event(&stage);
+        assert!(ui.translating && !ui.first_sub);
+        ui.on_event(&RunEvent::TranslationDone);
+        assert!(!ui.translating && ui.first_sub && ui.stage.is_none());
+        assert_eq!(waiting_lines(&ui.wait_input(Instant::now(), 0)), None);
+
+        ui.begin(Vec::new(), SubtitleStyle::default(), None);
+        ui.on_event(&stage);
+        ui.on_event(&RunEvent::Error {
+            message: "x".into(),
+        });
+        assert!(!ui.translating && ui.stage.is_none());
+    }
+
+    #[test]
+    fn a_stage_queued_before_stop_does_not_reopen_translating() {
+        let mut ui = PlayerUi::default();
+        ui.begin(Vec::new(), SubtitleStyle::default(), None);
+        ui.note_stopped();
+        ui.on_event(&RunEvent::Stage {
+            stage: Stage::Translating,
+            since: Instant::now(),
+        });
+        ui.on_event(&RunEvent::RateLimited {
+            model: "m".into(),
+            wait_secs: 30,
+        });
+        assert!(!ui.translating && ui.stopped_note && ui.rate.is_none());
+    }
+
+    #[test]
+    fn strip_buttons_answer_the_speech_model_question() {
+        let ask = RunEvent::WhisperMissing {
+            model: "small".into(),
+            size_bytes: 1_000_000,
+        };
+        let mut ui = PlayerUi::default();
+        ui.on_event(&ask);
+        let mut out = Vec::new();
+        ui.run_strip_acts(vec![(0, StripAct::Download)], &mut out);
+        assert_eq!(out, vec![Cmd::AnswerWhisper(true)]);
+        assert!(matches!(
+            ui.strips.items()[0].kind,
+            StripKind::Whisper {
+                downloading: true,
+                ..
+            }
+        ));
+        let mut ui = PlayerUi::default();
+        ui.on_event(&ask);
+        let mut out = Vec::new();
+        ui.run_strip_acts(vec![(0, StripAct::Decline)], &mut out);
+        assert_eq!(out, vec![Cmd::AnswerWhisper(false)]);
+        assert!(ui.strips.is_empty());
     }
 
     #[test]

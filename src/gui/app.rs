@@ -111,6 +111,16 @@ fn open_command(r: Forwarded) -> Command {
     }
 }
 
+/// The line shown beside "back" while a video plays without the embedded
+/// player: where the video is, or why there is none.
+fn default_status(p: &Playback) -> String {
+    match p {
+        Playback::External => messages::INFO_VIDEO_EXTERNAL.to_string(),
+        Playback::Unsupported => text::NO_PLAYBACK.to_string(),
+        Playback::Embedded(_) => String::new(),
+    }
+}
+
 /// First engine's first model, for display.
 fn model_label(cfg: &Config) -> Option<String> {
     cfg.engines.iter().find_map(|e| e.models.first().cloned())
@@ -223,11 +233,7 @@ impl GuiApp {
             run_attached: false,
             chrome_up: false,
         };
-        app.status = match app.playback {
-            Playback::External => messages::INFO_VIDEO_EXTERNAL.to_string(),
-            Playback::Unsupported => text::NO_PLAYBACK.to_string(),
-            Playback::Embedded(_) => String::new(),
-        };
+        app.status = default_status(&app.playback);
         if let Some(input) = start {
             app.open(input);
         }
@@ -240,10 +246,7 @@ impl GuiApp {
                 self.status_is_error = false;
                 self.send_open(open_command(r));
             }
-            None => {
-                self.status = text::BAD_LINK.to_string();
-                self.status_is_error = true;
-            }
+            None => self.launcher.set_error(text::BAD_LINK.to_string()),
         }
     }
 
@@ -285,8 +288,10 @@ impl GuiApp {
         self.playing = true;
         self.run_attached = true;
         self.video_started = false;
-        self.status.clear();
+        self.status = default_status(&self.playback);
         self.status_is_error = false;
+        // The last video's waiting line or preview must not outlive it.
+        self.mpv(&["osd-overlay", OVERLAY_ID, "none", ""]);
     }
 
     /// The same video again (a retranslation): keep its title, start the
@@ -343,19 +348,39 @@ impl GuiApp {
                 RunEvent::Error { message } => {
                     self.run_attached = false;
                     if self.playing && !self.video_started {
-                        // Nothing to watch: say it on the launcher instead.
-                        self.playing = false;
-                        self.ui = PlayerUi::default();
-                        self.launcher.entered(ctx);
+                        // Nothing to watch: stop whatever the player began
+                        // loading and say why on the launcher.
+                        self.close_video(ctx);
                         self.launcher.set_error(message);
                     } else if !matches!(self.playback, Playback::Embedded(_)) {
                         self.status = message;
                         self.status_is_error = true;
                     }
                 }
+                RunEvent::Finished(report) => {
+                    // The run (and its style controller) is over; the
+                    // window places the subtitle from here on.
+                    self.run_attached = false;
+                    if !matches!(self.playback, Playback::Embedded(_))
+                        && report.untranslated == 0
+                        && !self.status_is_error
+                    {
+                        self.status = format!(
+                            "{} {}",
+                            text::TRANSLATION_DONE,
+                            default_status(&self.playback)
+                        );
+                    }
+                }
                 RunEvent::VideoInfo { video_id, .. } => {
                     self.video_started = true;
                     self.seed_from_cache(&video_id);
+                }
+                // The run's style controller connects some time after the
+                // run starts and knows nothing of what came before: tell it
+                // where the controls are now.
+                RunEvent::FirstSub | RunEvent::TranslationDone if self.run_attached => {
+                    self.send_controls();
                 }
                 _ => {}
             }
@@ -423,6 +448,15 @@ impl GuiApp {
                 self.mpv(&["set", name, &value.to_string()]);
             }
         }
+    }
+
+    /// Tells the run's style controller whether the window's controls are up.
+    fn send_controls(&self) {
+        self.mpv(&[
+            "script-message",
+            crate::player::mpv::MSG_CONTROLS,
+            if self.chrome_up { "1" } else { "0" },
+        ]);
     }
 
     /// Keeps `Aa`'s choice for the next video (merged into the overrides file).
@@ -611,11 +645,7 @@ impl GuiApp {
             Cmd::Controls(up) => {
                 self.chrome_up = up;
                 if self.run_attached {
-                    self.mpv(&[
-                        "script-message",
-                        crate::player::mpv::MSG_CONTROLS,
-                        if up { "1" } else { "0" },
-                    ]);
+                    self.send_controls();
                 } else {
                     self.sync_detached_style();
                 }
@@ -898,6 +928,7 @@ impl GuiApp {
             self.close_video(ctx);
             return;
         }
+        let mut cmds = Vec::new();
         egui::TopBottomPanel::top("back").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button(text::BACK).clicked() {
@@ -915,7 +946,13 @@ impl GuiApp {
                     ui.label(egui::RichText::new(&self.status).color(color));
                 }
             });
+            // The run's questions (speech model download, used-up
+            // allowance) need their buttons here too, or it waits forever.
+            cmds = self.ui.simple_strips(ui);
         });
+        for c in cmds {
+            self.apply(ctx, c);
+        }
         egui::CentralPanel::default().show(ctx, |_| {});
     }
 }
@@ -972,6 +1009,20 @@ pub fn run_gui_dev(start: Option<String>, dev_play: Option<String>) -> ExitCode 
             eprintln!("chevren: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn each_playback_without_a_window_player_explains_itself() {
+        assert_eq!(
+            default_status(&Playback::External),
+            messages::INFO_VIDEO_EXTERNAL
+        );
+        assert_eq!(default_status(&Playback::Unsupported), text::NO_PLAYBACK);
     }
 }
 
