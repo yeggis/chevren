@@ -142,6 +142,11 @@ pub async fn run_time_pos_observer(
 
 /// Returns when mpv reports the loaded file ended or went idle, or the socket
 /// closes. Sends nothing but the property subscription.
+///
+/// Only [`Mpv::attach`] starts it, after the window's mpv reported the file
+/// loaded: an `idle-active` of `true` is then already the end (a clip that
+/// finished before the subscription), not the idle before the load, so the
+/// watcher starts as "playing".
 pub(super) async fn run_end_watcher(socket: std::path::PathBuf) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let Ok(stream) = tokio::net::UnixStream::connect(&socket).await else {
@@ -154,7 +159,7 @@ pub(super) async fn run_end_watcher(socket: std::path::PathBuf) {
     }
     let mut rd = tokio::io::BufReader::new(rd);
     let mut line = String::new();
-    let mut playing = false;
+    let mut playing = true;
     loop {
         line.clear();
         match rd.read_line(&mut line).await {
@@ -652,6 +657,30 @@ mod tests {
         assert!(mpv.child.is_none());
         assert!(mpv.shader_file.is_none());
         let (_peer, _) = listener.accept().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_clip_already_over_when_the_watcher_connects_ends_the_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("gui.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        // The first thing mpv says about `idle-active` is that it is idle:
+        // the file ended before the subscription. No start-file follows.
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let (rd, mut wr) = s.into_split();
+            let mut r = BufReader::new(rd);
+            let mut l = String::new();
+            r.read_line(&mut l).await.unwrap();
+            let ev = "{\"event\":\"property-change\",\"name\":\"idle-active\",\"data\":true}\n";
+            wr.write_all(ev.as_bytes()).await.unwrap();
+            // Stays open, as mpv does.
+            std::future::pending::<()>().await;
+        });
+        // A bound only so a regression fails instead of hanging.
+        tokio::time::timeout(Duration::from_secs(10), run_end_watcher(sock))
+            .await
+            .expect("the watcher returns");
     }
 
     #[tokio::test]

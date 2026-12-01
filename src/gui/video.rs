@@ -65,8 +65,10 @@ unsafe extern "C" fn get_proc(ctx: *mut c_void, name: *const c_char) -> *mut c_v
     // SAFETY: `ctx` is the boxed `LoaderCell`, alive until after the render
     // context is freed; `name` is a NUL-terminated string.
     let cell = unsafe { &*(ctx as *const LoaderCell) };
-    let f = *cell.0.lock().unwrap_or_else(|e| e.into_inner());
-    match f {
+    // The lock is held across the call: clearing the loader (once `new`
+    // returns) waits for a lookup in flight instead of freeing it under it.
+    let guard = cell.0.lock().unwrap_or_else(|e| e.into_inner());
+    match *guard {
         // SAFETY: see above for `name`.
         Some(f) => f(unsafe { CStr::from_ptr(name) }) as *mut c_void,
         None => ptr::null_mut(),
@@ -365,6 +367,12 @@ impl EmbeddedMpv {
     }
 }
 
+/// An `end-file` with this reason (`None`: unknown) means the awaited load
+/// failed or was cut. A redirect only swaps the entry for its expansion.
+fn ends_load(reason: Option<c_int>) -> bool {
+    reason != Some(MPV_END_FILE_REASON_REDIRECT)
+}
+
 /// Feeds start/loaded/end-of-file events to the load gate until `stop`.
 fn read_events(lib: &MpvLib, handle: *mut MpvHandle, gate: &LoadGate, stop: &AtomicBool) {
     while !stop.load(Ordering::Acquire) {
@@ -379,7 +387,17 @@ fn read_events(lib: &MpvLib, handle: *mut MpvHandle, gate: &LoadGate, stop: &Ato
             MPV_EVENT_SHUTDOWN => return,
             MPV_EVENT_START_FILE => gate.on_start_file(),
             MPV_EVENT_FILE_LOADED => gate.on_file_loaded(),
-            MPV_EVENT_END_FILE => gate.on_end_file(),
+            MPV_EVENT_END_FILE => {
+                // SAFETY: for this event `data` is a `mpv_event_end_file`
+                // (valid until the next `wait_event`), `reason` its first field.
+                let reason = unsafe {
+                    let d = (*ev).data as *const c_int;
+                    (!d.is_null()).then(|| *d)
+                };
+                if ends_load(reason) {
+                    gate.on_end_file();
+                }
+            }
             _ => {}
         }
     }
@@ -411,7 +429,7 @@ impl Drop for EmbeddedMpv {
 
 #[cfg(test)]
 mod load_tests {
-    use super::load_commands;
+    use super::{MPV_END_FILE_REASON_REDIRECT, ends_load, load_commands};
 
     fn opt(k: &str, v: &str) -> (String, String) {
         (k.into(), v.into())
@@ -440,5 +458,15 @@ mod load_tests {
                 vec!["loadfile", "u", "replace"]
             ]
         );
+    }
+
+    #[test]
+    fn only_a_redirect_leaves_the_awaited_load_standing() {
+        assert!(!ends_load(Some(MPV_END_FILE_REASON_REDIRECT)));
+        // eof (0), stop (2), quit (3), error (4) and unknown end it.
+        for r in [0, 2, 3, 4] {
+            assert!(ends_load(Some(r)));
+        }
+        assert!(ends_load(None));
     }
 }

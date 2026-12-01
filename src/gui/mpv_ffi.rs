@@ -47,6 +47,9 @@ pub const MPV_EVENT_SHUTDOWN: c_int = 1;
 pub const MPV_EVENT_START_FILE: c_int = 6;
 pub const MPV_EVENT_END_FILE: c_int = 7;
 pub const MPV_EVENT_FILE_LOADED: c_int = 8;
+/// `mpv_end_file_reason` of a redirect: the entry was replaced by others
+/// of the same playlist (a link that expands), not a failed load.
+pub const MPV_END_FILE_REASON_REDIRECT: c_int = 5;
 /// `MPV_FORMAT_FLAG` (a C int, 0 or 1).
 pub const MPV_FORMAT_FLAG: c_int = 3;
 /// `MPV_FORMAT_DOUBLE`.
