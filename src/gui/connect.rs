@@ -23,6 +23,8 @@ pub enum ConnectError {
 fn client(timeout: Duration) -> Result<reqwest::Client, ConnectError> {
     reqwest::Client::builder()
         .timeout(timeout)
+        // The key header must never follow a redirect to another host.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| ConnectError::Network)
 }
@@ -122,6 +124,28 @@ mod tests {
         assert_eq!(reqs.len(), 1);
         assert!(!reqs[0].url.as_str().contains("SECRET"));
         assert_eq!(reqs[0].headers.get("x-goog-api-key").unwrap(), "SECRET");
+    }
+
+    #[tokio::test]
+    async fn gemini_redirect_is_not_followed() {
+        let s = MockServer::start().await;
+        let other = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&other)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1beta/models"))
+            .respond_with(
+                ResponseTemplate::new(302).insert_header("location", other.uri().as_str()),
+            )
+            .mount(&s)
+            .await;
+        assert_eq!(
+            test_gemini("SECRET", &s.uri()).await,
+            Err(ConnectError::Network)
+        );
+        assert!(other.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]

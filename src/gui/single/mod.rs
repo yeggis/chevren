@@ -27,12 +27,23 @@ pub fn parse_line(line: &str) -> Option<Forwarded> {
     })
 }
 
+/// The outcome of [`listen`].
+pub enum Listen {
+    /// This window is the one; dropping the guard stops listening.
+    Active(Guard),
+    /// Another live window already listens: forward to it and exit.
+    Busy,
+    /// No single instance here (other OS, no runtime dir, socket failure):
+    /// carry on without one.
+    Unavailable,
+}
+
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod platform;
 #[cfg(not(target_os = "linux"))]
 mod platform {
-    use super::Forwarded;
+    use super::{Forwarded, Listen};
     use std::sync::mpsc::Sender;
 
     pub struct Guard;
@@ -40,8 +51,8 @@ mod platform {
     pub fn try_forward(_input: &str) -> bool {
         false
     }
-    pub fn listen(_tx: Sender<Forwarded>, _wake: impl Fn() + Send + 'static) -> Option<Guard> {
-        None
+    pub fn listen(_tx: Sender<Forwarded>, _wake: impl Fn() + Send + Sync + 'static) -> Listen {
+        Listen::Unavailable
     }
 }
 
@@ -54,13 +65,11 @@ pub fn try_forward(input: &str) -> bool {
 }
 
 /// Starts listening for forwarded inputs; each valid one goes to `tx` and
-/// `wake` is called (to repaint). `None` when another window already listens,
-/// the socket cannot be made, or this OS has no single instance. Dropping the
-/// guard stops listening and removes the socket.
+/// `wake` is called (to repaint).
 pub fn listen(
     tx: std::sync::mpsc::Sender<Forwarded>,
-    wake: impl Fn() + Send + 'static,
-) -> Option<Guard> {
+    wake: impl Fn() + Send + Sync + 'static,
+) -> Listen {
     platform::listen(tx, wake)
 }
 

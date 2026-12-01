@@ -2,14 +2,14 @@
 //! translation session. The launcher and settings screens come on top of this.
 
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::{Arc, OnceLock};
 
 use eframe::{egui, egui_glow, glow};
 
 use super::mpv_ffi::MpvLib;
 use super::session::{Command, PlayerCommand, Session, embedded_deps, gui_socket_path};
-use super::single::{self, Forwarded};
+use super::single::{self, Forwarded, Listen};
 use super::video::EmbeddedMpv;
 use super::{socket, text, theme};
 use crate::app::Deps;
@@ -36,6 +36,7 @@ struct GuiApp {
     generation: Option<u64>,
     forwarded: mpsc::Receiver<Forwarded>,
     _single: Option<single::Guard>,
+    tokens: theme::Tokens,
     /// Temporary entry (the launcher replaces it): the link being typed.
     url_input: String,
     status: String,
@@ -93,10 +94,13 @@ impl GuiApp {
         cc: &eframe::CreationContext<'_>,
         start: Option<&str>,
         dev_play: Option<&str>,
+        forwarded: mpsc::Receiver<Forwarded>,
+        guard: Option<single::Guard>,
     ) -> Result<Self, String> {
         let settings = AppSettings::load(&AppSettings::path_beside(&Config::default_path()))
             .unwrap_or_default();
-        theme::install(&cc.egui_ctx, settings.theme != Theme::Light);
+        let dark = settings.theme != Theme::Light;
+        theme::install(&cc.egui_ctx, dark);
 
         let (playback, socket_path) = start_playback(cc);
         if let (Some(file), Playback::Embedded(m)) = (dev_play, &playback) {
@@ -109,15 +113,13 @@ impl GuiApp {
             },
             cc.egui_ctx.clone(),
         );
-        let (tx, forwarded) = mpsc::channel();
-        let ctx = cc.egui_ctx.clone();
-        let guard = single::listen(tx, move || ctx.request_repaint());
         let mut app = GuiApp {
             playback,
             session: Some(session),
             generation: None,
             forwarded,
             _single: guard,
+            tokens: theme::Tokens::for_mode(dark),
             url_input: String::new(),
             status: String::new(),
             status_is_error: false,
@@ -155,12 +157,8 @@ impl GuiApp {
         for cmd in session.take_player_commands() {
             let stop = matches!(cmd, PlayerCommand::Stop);
             if let Playback::Embedded(m) = &self.playback {
-                let loaded = m.handle(cmd);
-                if stop {
-                    self.generation = None;
-                } else if loaded.is_some() {
-                    self.generation = loaded;
-                }
+                // A stop or a failed load leaves no file to report a position for.
+                self.generation = m.handle(cmd).filter(|_| !stop);
             }
         }
         if let (Playback::Embedded(m), Some(generation)) = (&self.playback, self.generation) {
@@ -222,7 +220,7 @@ impl eframe::App for GuiApp {
                 }
             });
             if !self.status.is_empty() {
-                let t = theme::Tokens::dark();
+                let t = self.tokens;
                 let color = if self.status_is_error {
                     t.danger
                 } else {
@@ -264,17 +262,40 @@ pub fn run_gui(start: Option<String>) -> ExitCode {
 /// As `run_gui`, optionally playing a local file straight into the embedded
 /// player (developer spike; not a user-facing feature).
 pub fn run_gui_dev(start: Option<String>, dev_play: Option<String>) -> ExitCode {
+    // Take the single-instance slot before anything touches the player's
+    // socket: a second window must not unlink the first one's mpv socket.
+    let (tx, forwarded) = mpsc::channel();
+    let ctx_cell: Arc<OnceLock<egui::Context>> = Arc::new(OnceLock::new());
+    let cell = ctx_cell.clone();
+    let guard = match single::listen(tx, move || {
+        if let Some(c) = cell.get() {
+            c.request_repaint();
+        }
+    }) {
+        Listen::Active(g) => Some(g),
+        Listen::Unavailable => None,
+        Listen::Busy => {
+            // A window is already open: hand the link over and leave.
+            if let Some(input) = &start {
+                let _ = single::try_forward(input.trim());
+            }
+            return ExitCode::SUCCESS;
+        }
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("chevren")
             .with_inner_size([960.0, 540.0]),
         ..Default::default()
     };
+    let mut slot = Some((forwarded, guard));
     let result = eframe::run_native(
         "chevren",
         options,
         Box::new(move |cc| {
-            GuiApp::new(cc, start.as_deref(), dev_play.as_deref())
+            let _ = ctx_cell.set(cc.egui_ctx.clone());
+            let (forwarded, guard) = slot.take().ok_or("başlatıcı iki kez çağrıldı")?;
+            GuiApp::new(cc, start.as_deref(), dev_play.as_deref(), forwarded, guard)
                 .map(|a| Box::new(a) as Box<dyn eframe::App>)
                 .map_err(Into::into)
         }),

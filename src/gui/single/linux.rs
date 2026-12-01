@@ -7,13 +7,13 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::{Forwarded, MAX_LINE, parse_line};
+use super::{Forwarded, Listen, MAX_LINE, parse_line};
 
-/// A peer that sends nothing (or half a line) is dropped after this.
+/// A peer gets this long in total to send its line (not per read).
 const IO_TIMEOUT: Duration = Duration::from_millis(1500);
 
 fn socket_path() -> Option<PathBuf> {
@@ -51,6 +51,9 @@ fn forward_to(path: &Path, input: &str) -> bool {
     BufReader::new(&s).read_line(&mut ans).is_ok() && ans.trim_end() == "ok"
 }
 
+/// Connections served at the same time; more are dropped unanswered.
+const MAX_CONNS: usize = 8;
+
 pub struct Guard {
     path: PathBuf,
     stop: Arc<AtomicBool>,
@@ -60,7 +63,8 @@ pub struct Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        // Wake the blocking accept so the thread sees the flag.
+        // Wake the blocking accept so the thread sees the flag. Connections
+        // are served on their own threads, so the join is prompt.
         let _ = UnixStream::connect(&self.path);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -69,32 +73,70 @@ impl Drop for Guard {
     }
 }
 
-pub fn listen(tx: Sender<Forwarded>, wake: impl Fn() + Send + 'static) -> Option<Guard> {
-    listen_at(&socket_path()?, tx, wake)
+pub fn listen(tx: Sender<Forwarded>, wake: impl Fn() + Send + Sync + 'static) -> Listen {
+    match socket_path() {
+        Some(p) => listen_at(&p, tx, wake, IO_TIMEOUT),
+        None => Listen::Unavailable,
+    }
+}
+
+/// Holds an exclusive `flock` on `path` until dropped.
+#[allow(dead_code)] // held only for its Drop (releases the lock)
+struct FileLock(std::fs::File);
+
+impl FileLock {
+    fn acquire(path: &Path) -> Option<FileLock> {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .ok()?;
+        // SAFETY: a valid open descriptor; flock has no memory effects.
+        (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(FileLock(f))
+    }
 }
 
 fn listen_at(
     path: &Path,
     tx: Sender<Forwarded>,
-    wake: impl Fn() + Send + 'static,
-) -> Option<Guard> {
-    private_dir(path.parent()?).ok()?;
+    wake: impl Fn() + Send + Sync + 'static,
+    deadline: Duration,
+) -> Listen {
+    let Some(dir) = path.parent() else {
+        return Listen::Unavailable;
+    };
+    if private_dir(dir).is_err() {
+        return Listen::Unavailable;
+    }
+    // Two windows starting together must not both judge the socket stale.
+    let Some(_lock) = FileLock::acquire(&dir.join("gui.lock")) else {
+        return Listen::Unavailable;
+    };
     let listener = match UnixListener::bind(path) {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             // A live window answers; a leftover file from a crash does not.
             if UnixStream::connect(path).is_ok() {
-                return None;
+                return Listen::Busy;
             }
-            std::fs::remove_file(path).ok()?;
-            UnixListener::bind(path).ok()?
+            if std::fs::remove_file(path).is_err() {
+                return Listen::Unavailable;
+            }
+            match UnixListener::bind(path) {
+                Ok(l) => l,
+                Err(_) => return Listen::Unavailable,
+            }
         }
-        Err(_) => return None,
+        Err(_) => return Listen::Unavailable,
     };
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
-    let thread = std::thread::Builder::new()
+    let wake = Arc::new(wake);
+    let live = Arc::new(AtomicUsize::new(0));
+    let spawned = std::thread::Builder::new()
         .name("chevren-single".into())
         .spawn(move || {
             for conn in listener.incoming() {
@@ -102,43 +144,73 @@ fn listen_at(
                     return;
                 }
                 let Ok(conn) = conn else { continue };
-                if let Some(req) = serve(conn) {
-                    if tx.send(req).is_err() {
-                        return;
-                    }
-                    wake();
+                if live.fetch_add(1, Ordering::AcqRel) >= MAX_CONNS {
+                    live.fetch_sub(1, Ordering::AcqRel);
+                    continue;
+                }
+                let (tx, wake, live) = (tx.clone(), wake.clone(), live.clone());
+                let handled = std::thread::Builder::new()
+                    .name("chevren-single-conn".into())
+                    .spawn(move || {
+                        if let Some(req) = serve(conn, deadline)
+                            && tx.send(req).is_ok()
+                        {
+                            wake();
+                        }
+                        live.fetch_sub(1, Ordering::AcqRel);
+                    });
+                if handled.is_err() {
+                    // The closure (and its counter decrement) never ran.
+                    return;
                 }
             }
-        })
-        .ok()?;
-    Some(Guard {
-        path: path.to_path_buf(),
-        stop,
-        thread: Some(thread),
-    })
+        });
+    match spawned {
+        Ok(thread) => Listen::Active(Guard {
+            path: path.to_path_buf(),
+            stop,
+            thread: Some(thread),
+        }),
+        Err(_) => {
+            let _ = std::fs::remove_file(path);
+            Listen::Unavailable
+        }
+    }
 }
 
 /// Reads one line, answers "ok"/"no". Returns the request when it was valid.
-fn serve(mut conn: UnixStream) -> Option<Forwarded> {
-    let _ = conn.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = conn.set_write_timeout(Some(IO_TIMEOUT));
-    let req = read_line(&conn).and_then(|l| parse_line(&l));
+fn serve(mut conn: UnixStream, deadline: Duration) -> Option<Forwarded> {
+    let end = Instant::now() + deadline;
+    let _ = conn.set_write_timeout(Some(deadline));
+    let req = read_line(&mut conn, end).and_then(|l| parse_line(&l));
     let _ = conn.write_all(if req.is_some() { b"ok\n" } else { b"no\n" });
     req
 }
 
-/// One `\n`-terminated UTF-8 line of at most `MAX_LINE` bytes; anything else
-/// (too long, half line, bad UTF-8, timeout) is `None`.
-fn read_line(conn: &UnixStream) -> Option<String> {
+/// One `\n`-terminated UTF-8 line of at most `MAX_LINE` bytes that arrives
+/// before `end`; anything else (too long, half line, bad UTF-8, too slow) is
+/// `None`. The deadline covers the whole line, not each read.
+fn read_line(conn: &mut UnixStream, end: Instant) -> Option<String> {
     let mut buf = Vec::new();
-    // One byte more than allowed: a longer line cannot hide behind the cap.
-    let n = BufReader::new(conn.take(MAX_LINE as u64 + 2))
-        .read_until(b'\n', &mut buf)
-        .ok()?;
-    if n == 0 || buf.last() != Some(&b'\n') {
-        return None;
+    let mut chunk = [0u8; 512];
+    loop {
+        let left = end.checked_duration_since(Instant::now())?;
+        conn.set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .ok()?;
+        let n = conn.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+            // Bytes after the first newline are ignored.
+            buf.truncate(pos);
+            break;
+        }
+        if buf.len() > MAX_LINE {
+            return None;
+        }
     }
-    buf.pop();
     if buf.len() > MAX_LINE {
         return None;
     }
@@ -151,6 +223,44 @@ mod tests {
     use std::sync::mpsc;
 
     const URL: &str = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+
+    fn active(l: Listen) -> Guard {
+        match l {
+            Listen::Active(g) => g,
+            _ => panic!("not active"),
+        }
+    }
+
+    #[test]
+    fn slow_peer_is_cut_at_deadline() {
+        let (_t, p) = setup();
+        let (tx, rx) = mpsc::channel();
+        let g = active(listen_at(&p, tx, || {}, Duration::from_millis(300)));
+        // A peer that drips one byte at a time must not hold the listener.
+        let drip_path = p.clone();
+        let drip = std::thread::spawn(move || {
+            let mut s = UnixStream::connect(&drip_path).unwrap();
+            let t0 = Instant::now();
+            while t0.elapsed() < Duration::from_secs(2) {
+                if s.write_all(b"h").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            t0.elapsed()
+        });
+        // Meanwhile (and promptly) a good forward still goes through.
+        assert!(forward_to(&p, URL));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap().url, URL);
+        // The drip is dropped near the deadline, long before its 2 s.
+        assert!(drip.join().unwrap() < Duration::from_millis(1200));
+        let t0 = Instant::now();
+        drop(g);
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "close must not hang"
+        );
+    }
 
     fn setup() -> (tempfile::TempDir, PathBuf) {
         let t = tempfile::tempdir().unwrap();
@@ -172,7 +282,7 @@ mod tests {
     fn forward_reaches_the_listener_and_dir_is_private() {
         let (_t, p) = setup();
         let (tx, rx) = mpsc::channel();
-        let _g = listen_at(&p, tx, || {}).unwrap();
+        let _g = active(listen_at(&p, tx, || {}, IO_TIMEOUT));
         let mode = std::fs::metadata(p.parent().unwrap())
             .unwrap()
             .permissions()
@@ -188,7 +298,7 @@ mod tests {
     fn bad_lines_get_no_and_never_reach_the_window() {
         let (_t, p) = setup();
         let (tx, rx) = mpsc::channel();
-        let _g = listen_at(&p, tx, || {}).unwrap();
+        let _g = active(listen_at(&p, tx, || {}, IO_TIMEOUT));
         let long = format!("{URL}&{}\n", "a".repeat(3000));
         for bytes in [
             b"https://example.com/\n".to_vec(),
@@ -224,8 +334,8 @@ mod tests {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         drop(UnixListener::bind(&p).unwrap());
         let (tx, _rx) = mpsc::channel();
-        let g = listen_at(&p, tx.clone(), || {}).unwrap();
-        assert!(listen_at(&p, tx, || {}).is_none());
+        let g = active(listen_at(&p, tx.clone(), || {}, IO_TIMEOUT));
+        assert!(matches!(listen_at(&p, tx, || {}, IO_TIMEOUT), Listen::Busy));
         drop(g);
         assert!(!p.exists(), "guard removes the socket");
     }
