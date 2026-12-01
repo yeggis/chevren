@@ -9,6 +9,7 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
 - Plan 1b/1c/1d (cümle gruplama, altyazı standardı, cam kutu): `docs/superpowers/plans/2026-11-29-plan-1{b,c,d}-*.md` — Plan 1b satır kayması kuralını grup tanımıyla değiştirir.
 - Plan 2 (Whisper): `docs/superpowers/plans/2026-11-29-plan-2-whisper.md` (tamam).
 - Plan 3 (tek tıkla açma, önbellek yönetimi, paketleme): `docs/superpowers/plans/2026-11-29-plan-3-kullanim-paketleme.md` (tamam).
+- Plan 5a (arayüz: pencere, gömülü libmpv, başlatıcı, oynatıcı, ayarlar): `docs/superpowers/plans/2026-12-01-plan-5a-arayuz.md`; tasarım `docs/superpowers/specs/2026-12-01-plan-5-arayuz-design.md`.
 - Sürüm: `docs/release/v2.0.0-pr.md`, `docs/release/RELEASE-STEPS.md`; değişiklik günlüğü `CHANGELOG.md`.
 - İlerleme defterleri (git dışı): `.superpowers/sdd/<plan>/progress.md` — oturum devrinde önce bunları oku.
 

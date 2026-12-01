@@ -52,6 +52,7 @@ chevren uninstall-data --yes    # no question
 
 - `yt-dlp`, `mpv` (with the `gpu-next` video output, only for the experimental glass subtitle box) and, for Whisper, `ffmpeg`/`ffprobe` on the `PATH`.
 - Whisper GPU builds: `--features cuda` needs the CUDA toolkit and `cmake` at build time; `--features vulkan` needs `cmake`, the Vulkan headers and `glslc`/`shaderc`. The default build is CPU-only: it works anywhere but is far slower than real time on the default model, so use a smaller one (`model = "small"`) if you stay on the CPU.
+- The window (`chevren` with no arguments) plays video inside itself through `libmpv` (Linux: `libmpv.so.2`, found at run time; on Arch it comes with `mpv`, on Debian/Ubuntu `libmpv2`, on Fedora `mpv-libs`). Without it, or with "Open videos in an external mpv" on, the video opens in an ordinary mpv window and the window says so ("Video ayrı pencerede açıldı."). On Windows the window runs the translation but does not play video yet (it says so and the subtitles are written to the cache); use the terminal command there.
 - Disk and memory: the default model is ~574 MB on disk. On the author's machine (RTX 2070, 8 GB) a run used about 1.1 to 1.7 GB of extra GPU memory for Whisper (peak 3.6 GB in use with the desktop's own 2.5 GB, 4.2 GB with mpv's glass box playing), far below the card's limit.
 
 ## Configuration
@@ -232,7 +233,7 @@ Links are validated strictly: only `open` with an 11-character video id and an o
 
 ## The window
 
-`chevren` with no arguments opens the window. With no video open it shows the launcher: a link field (focused on open; paste a YouTube link and press Enter, or just press Ctrl+V), a one-line offer when the clipboard holds a YouTube link, the model in use at the top right, and **Recently watched** with a thumbnail, title, length and a line for where you stopped. A row shows a note only when something is unusual (unfinished translation, more than one translation, YouTube's own captions). The `...` menu on a row: go back to the previous translation, translate again, rewrite with speech recognition, delete from the cache (asks first), open the folder. Esc leaves a video and returns to the launcher.
+`chevren` with no arguments opens the window (the `gui` feature, on by default). With no video open it shows the launcher: a link field (focused on open; paste a YouTube link and press Enter, or just press Ctrl+V), a one-line offer when the clipboard holds a YouTube link, the model in use at the top right, and **Recently watched** with a thumbnail, title, length and a line for where you stopped. A row shows a note only when something is unusual (unfinished translation, more than one translation, YouTube's own captions). The `...` menu on a row: go back to the previous translation, translate again, rewrite with speech recognition, delete from the cache (asks first), open the folder. Esc leaves a video and returns to the launcher.
 
 On the first run, with no usable translation engine, the window asks how to translate: **Cloud** (paste a Gemini key and press Try; it is saved only when the test passes) or **On this computer** (Ollama is looked for at `localhost:11434` and its models are listed). **Not now** skips it: videos that already have human-written Turkish subtitles still open. The choice goes to `app.toml` next to `config.toml` (owner-only permissions); `config.toml` is never rewritten.
 
@@ -255,7 +256,7 @@ Open with the **Settings** button at the top right of the launcher, or Ctrl+, ; 
 - **Playback:** clipboard watcher on/off (Linux; installs or removes the user service), open videos in an external mpv (next start), default translation direction.
 - **Look:** theme (system, dark, light) and reduce motion, applied at once.
 
-Everything lands in `app.toml` (owner-only permissions). Network tests, downloads, deletes and the service setup run in the background; the window never waits for them.
+Everything lands in `app.toml` (owner-only permissions, written atomically, next to `config.toml`; `chevren config path` shows the folder). Its keys: `[[engines]]` (connections with keys; when present they replace the `engines` of `config.toml` for both the window and the CLI), `external_player`, `clipboard_watch`, `theme` (`System`, `Dark`, `Light`), `reduce_motion`, `default_from`, `default_to`. A file that cannot be read is reported, never silently ignored. Network tests, downloads, deletes and the service setup run in the background; the window never waits for them.
 
 ## Clipboard watcher
 

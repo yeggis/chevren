@@ -339,6 +339,13 @@ fn spawn_load(
     (guard, load)
 }
 
+/// Remembers the video length for the launcher (best effort).
+fn save_duration(cache: &Cache, video_id: &str, ms: Option<u64>) {
+    if let Some(ms) = ms {
+        let _ = cache.set_duration(video_id, ms / 1000);
+    }
+}
+
 /// Milliseconds from yt-dlp/ffprobe seconds; `None` for missing, negative,
 /// NaN or infinite values.
 fn duration_ms(secs: Option<f64>) -> Option<u64> {
@@ -451,6 +458,7 @@ async fn run_inner(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunRepo
     if deps.cache.is_complete(&info.id, &lang) {
         deps.cache
             .write_meta(&info.id, &info.title, &source_name, &lang, None)?;
+        save_duration(&deps.cache, &info.id, duration_ms(info.duration));
         report.from_cache = true;
         if let Some(l) = launch {
             play_static(l, &socket, &srt).await?;
@@ -472,6 +480,7 @@ async fn run_inner(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunRepo
             write_srt_atomic(&srt, &cues)?;
             deps.cache
                 .write_meta(&info.id, &info.title, &source_name, &lang, Some("channel"))?;
+            save_duration(&deps.cache, &info.id, duration_ms(info.duration));
             deps.cache.mark_complete(&info.id, &lang)?;
             if let Some(l) = launch {
                 play_static(l, &socket, &srt).await?;
@@ -548,6 +557,7 @@ async fn run_inner(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunRepo
     };
     deps.cache
         .write_meta(&info.id, &info.title, &source_name, &lang, Some(kind))?;
+    save_duration(&deps.cache, &info.id, duration_ms(info.duration));
 
     let window_ms = cfg.whisper.window_secs.max(1).saturating_mul(1000);
     let key = ResumeKey {

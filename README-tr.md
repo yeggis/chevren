@@ -52,6 +52,7 @@ chevren uninstall-data --yes    # soru sormaz
 
 - `PATH` üzerinde `yt-dlp`, `mpv` (cam altyazı kutusu için `gpu-next` video çıkışıyla) ve Whisper için `ffmpeg`/`ffprobe`.
 - Whisper GPU derlemeleri: `--features cuda` derleme sırasında CUDA araç takımı ve `cmake` ister; `--features vulkan` için `cmake`, Vulkan başlıkları ve `glslc`/`shaderc` gerekir. Varsayılan derleme yalnız CPU kullanır: her yerde çalışır ama varsayılan modelde gerçek zamandan çok yavaştır; CPU'da kalacaksan daha küçük bir model seç (`model = "small"`).
+- Pencere (`chevren` argümansız) videoyu `libmpv` ile kendi içinde oynatır (Linux: `libmpv.so.2`, çalışma anında aranır; Arch'ta `mpv` ile gelir, Debian/Ubuntu'da `libmpv2`, Fedora'da `mpv-libs`). Yoksa ya da "Videoyu harici mpv'de aç" açıksa video sıradan bir mpv penceresinde açılır ve pencere bunu söyler ("Video ayrı pencerede açıldı."). Windows'ta pencere çeviriyi yürütür ama video henüz oynatmaz (bunu söyler, altyazı önbelleğe yazılır); orada terminal komutunu kullan.
 - Disk ve bellek: varsayılan model diskte ~574 MB. Yazarın makinesinde (RTX 2070, 8 GB) bir çalışma Whisper için yaklaşık 1,1 ile 1,7 GB ek GPU belleği kullandı (masaüstünün kendi 2,5 GB'ıyla birlikte tepe 3,6 GB; mpv'nin cam kutusu da oynarken 4,2 GB), kartın sınırının çok altında.
 
 ## Ayar
@@ -232,7 +233,7 @@ Bağlantılar sıkı doğrulanır: yalnız `open`, 11 karakterlik video kimliği
 
 ## Pencere
 
-`chevren` argümansız çalışınca pencere açılır. Açık video yokken başlatıcıyı gösterir: bağlantı alanı (açılışta odaklı; YouTube bağlantısını yapıştırıp Enter'a bas ya da doğrudan Ctrl+V yap), panoda YouTube bağlantısı varsa tek satırlık öneri, sağ üstte kullanılan model ve **Son izlenenler**: küçük resim, başlık, süre ve kaldığın yeri gösteren çizgi. Satırda yalnız olağandışı bir durum varsa not görünür (yarım kalan çeviri, birden çok çeviri, YouTube'un kendi altyazısı). Satırdaki `...` menüsü: önceki çeviriye dön, yeniden çevir, konuşma tanımayla yeniden yaz, önbellekten sil (önce sorar), klasörü aç. Esc videodan çıkıp başlatıcıya döner.
+`chevren` argümansız çalışınca pencere açılır (`gui` özelliği, varsayılan açık). Açık video yokken başlatıcıyı gösterir: bağlantı alanı (açılışta odaklı; YouTube bağlantısını yapıştırıp Enter'a bas ya da doğrudan Ctrl+V yap), panoda YouTube bağlantısı varsa tek satırlık öneri, sağ üstte kullanılan model ve **Son izlenenler**: küçük resim, başlık, süre ve kaldığın yeri gösteren çizgi. Satırda yalnız olağandışı bir durum varsa not görünür (yarım kalan çeviri, birden çok çeviri, YouTube'un kendi altyazısı). Satırdaki `...` menüsü: önceki çeviriye dön, yeniden çevir, konuşma tanımayla yeniden yaz, önbellekten sil (önce sorar), klasörü aç. Esc videodan çıkıp başlatıcıya döner.
 
 İlk açılışta kullanılabilir bir çeviri yolu yoksa pencere nasıl çevireceğini sorar: **Bulut** (Gemini anahtarını yapıştır, Dene'ye bas; test geçmeden kaydedilmez) ya da **Bu bilgisayarda** (Ollama `localhost:11434` adresinde aranır, modelleri listelenir). **Şimdilik geç** atlar: insan yazımı Türkçe altyazısı olan videolar yine açılır. Seçim `config.toml`'un yanındaki `app.toml` dosyasına yazılır (yalnız sahibi okur); `config.toml` hiç yeniden yazılmaz.
 
@@ -255,7 +256,7 @@ Başlatıcının sağ üstündeki **Ayarlar** düğmesiyle ya da Ctrl+, ile aç�
 - **Oynatma:** pano izleyici açık/kapalı (Linux; kullanıcı hizmetini kurar ya da kaldırır), videoyu harici mpv'de açma (sonraki açılışta), varsayılan çeviri yönü.
 - **Görünüm:** tema (sistem, koyu, açık) ve hareketi azalt; hemen uygulanır.
 
-Hepsi `app.toml`'a yazılır (yalnız sahibi okur). Ağ denemeleri, indirmeler, silmeler ve hizmet kurulumu arka planda çalışır; pencere beklemez.
+Hepsi `app.toml`'a yazılır (yalnız sahibi okur, atomik yazılır, `config.toml`'un yanındadır; klasörü `chevren config path` gösterir). Anahtarlar: `[[engines]]` (anahtarlı bağlantılar; varsa hem pencere hem CLI için `config.toml`'un `engines`'inin yerine geçer), `external_player`, `clipboard_watch`, `theme` (`System`, `Dark`, `Light`), `reduce_motion`, `default_from`, `default_to`. Okunamayan dosya bildirilir, sessizce yok sayılmaz. Ağ denemeleri, indirmeler, silmeler ve hizmet kurulumu arka planda çalışır; pencere beklemez.
 
 ## Pano izleyici
 

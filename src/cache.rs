@@ -380,6 +380,19 @@ impl Cache {
         write_atomic(&self.meta_path(video_id), &json)
     }
 
+    /// Saves the video length in seconds (meta must exist).
+    pub fn set_duration(&self, video_id: &str, secs: u64) -> io::Result<()> {
+        let Some(mut m) = self.read_meta(video_id) else {
+            return Err(not_found(messages::err_cache_not_found(video_id)));
+        };
+        if m.duration_secs == Some(secs) {
+            return Ok(());
+        }
+        m.duration_secs = Some(secs);
+        let json = serde_json::to_vec_pretty(&m).map_err(io::Error::other)?;
+        write_atomic(&self.meta_path(video_id), &json)
+    }
+
     /// Whether `<lang>.prev.srt` exists (a restorable earlier version).
     pub fn has_prev(&self, video_id: &str, lang: &str) -> bool {
         self.lang_file(video_id, lang, ".prev.srt").is_file()
@@ -1261,6 +1274,9 @@ mod gui_fields_tests {
         c.set_position("abcdefghijk", 42).unwrap();
         assert_eq!(c.read_meta("abcdefghijk").unwrap().position_secs, 42);
         assert_eq!(c.listing().unwrap()[0].position_secs, 42);
+        c.set_duration("abcdefghijk", 213).unwrap();
+        assert_eq!(c.listing().unwrap()[0].duration_secs, Some(213));
+        assert_eq!(c.read_meta("abcdefghijk").unwrap().position_secs, 42);
     }
 
     #[test]
