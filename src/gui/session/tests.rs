@@ -309,10 +309,43 @@ fn position_saved_on_close() {
     let s = Session::start(factory, eframe::egui::Context::default());
     s.send(open("vid1"));
     reached(&rig);
-    s.set_playhead(Some(42));
+    s.set_playhead(s.playhead_generation(), Some(42));
     s.send(Command::Close);
     s.flush();
     assert_eq!(rig.cache.read_meta("vid1").unwrap().position_secs, 42);
+}
+
+#[test]
+fn position_saved_on_quit() {
+    let (rig, factory) = rig(0);
+    let s = Session::start(factory, eframe::egui::Context::default());
+    s.send(open("vid1"));
+    reached(&rig);
+    s.set_playhead(s.playhead_generation(), Some(33));
+    // Closing the window: the session is dropped with the run still going.
+    drop(s);
+    assert_eq!(rig.cache.read_meta("vid1").unwrap().position_secs, 33);
+    assert!(!rig.cache.is_complete("vid1", "tr"));
+}
+
+#[test]
+fn stale_playhead_not_saved_for_new_video() {
+    let (rig, factory) = rig(0);
+    let s = Session::start(factory, eframe::egui::Context::default());
+    s.send(open("vid1"));
+    reached(&rig);
+    s.flush();
+    let old = s.playhead_generation();
+    s.set_playhead(old, Some(100));
+    s.send(open("vid2"));
+    reached(&rig);
+    s.flush();
+    // The old file keeps reporting until the window loads the new one.
+    assert_ne!(old, s.playhead_generation());
+    s.set_playhead(old, Some(100));
+    s.send(Command::Close);
+    s.flush();
+    assert_eq!(rig.cache.read_meta("vid2").unwrap().position_secs, 0);
 }
 
 #[test]
@@ -342,7 +375,7 @@ fn stopped_runs_video_still_gets_its_position_on_close() {
     s.send(open("vid1"));
     reached(&rig);
     s.send(Command::Stop);
-    s.set_playhead(Some(9));
+    s.set_playhead(s.playhead_generation(), Some(9));
     s.send(Command::Close);
     s.flush();
     assert_eq!(rig.cache.read_meta("vid1").unwrap().position_secs, 9);
@@ -417,7 +450,7 @@ async fn position_is_saved_every_ten_seconds_while_playing() {
         n += 1;
         assert!(n < 10_000, "run never reached the engine");
     }
-    playhead.set(Some(5));
+    playhead.set(playhead.generation(), Some(5));
     tokio::time::advance(POSITION_SAVE_EVERY).await;
     let saved = |want: u64| {
         let c = rig.cache.clone();
@@ -432,7 +465,7 @@ async fn position_is_saved_every_ten_seconds_while_playing() {
         }
     };
     assert!(saved(5).await, "first tick did not save");
-    playhead.set(Some(15));
+    playhead.set(playhead.generation(), Some(15));
     tokio::time::advance(POSITION_SAVE_EVERY).await;
     assert!(saved(15).await, "second tick did not save");
     tx.send(Msg::Quit).unwrap();
@@ -557,7 +590,50 @@ async fn abandoned_load_fails_the_player_without_attaching() {
 
 #[test]
 fn gui_socket_lives_under_the_runtime_dir_or_the_cache() {
-    // The environment is shared, so only the shape is checked.
-    let p = gui_socket_path(Path::new("/cache"));
-    assert!(p.ends_with("mpv-gui.sock"), "{p:?}");
+    use std::ffi::OsString;
+    let cache = Path::new("/cache");
+    assert_eq!(
+        socket_in(Some(OsString::from("/run/user/1")), cache),
+        Path::new("/run/user/1/chevren/mpv-gui.sock")
+    );
+    for unset in [None, Some(OsString::new())] {
+        assert_eq!(
+            socket_in(unset, cache),
+            Path::new("/cache/chevren/mpv-gui.sock")
+        );
+    }
+}
+
+#[test]
+fn closing_does_not_wait_for_blocking_work() {
+    // Whisper inference is a blocking task that cannot be cancelled.
+    let (rig, factory) = rig(0);
+    let (started_tx, started) = mpsc::channel();
+    let (release_tx, release) = mpsc::channel::<()>();
+    let release = Arc::new(Mutex::new(release));
+    let factory = move |h: PlayerHandle| {
+        let mut deps = factory(h);
+        let (st, rel) = (Mutex::new(started_tx.clone()), release.clone());
+        deps.info = Box::new(move |input| {
+            let v = info_of(input, &["en"]);
+            let (st, rel) = (st.lock().unwrap().clone(), rel.clone());
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    let _ = st.send(());
+                    let _ = rel.lock().unwrap().recv();
+                });
+                Ok(v)
+            })
+        });
+        deps
+    };
+    let s = Session::start(factory, eframe::egui::Context::default());
+    s.send(open("vid1"));
+    started.recv_timeout(PATIENCE).expect("blocking task");
+    let t0 = std::time::Instant::now();
+    drop(s);
+    // The blocked task is still parked: the drop returned anyway.
+    assert!(t0.elapsed() < Duration::from_secs(10), "{:?}", t0.elapsed());
+    drop(release_tx);
+    drop(rig);
 }

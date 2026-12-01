@@ -227,6 +227,9 @@ pub const INFO_MODEL_READY: &str = "model hazır";
 pub fn err_model_unknown(name: &str) -> String {
     format!("bilinmeyen model \"{name}\"; `chevren model list` ile seçenekleri gör")
 }
+pub fn err_session_runtime(detail: &str) -> String {
+    format!("Çeviri başlatılamadı: {detail}")
+}
 pub fn err_model_missing(name: &str) -> String {
     format!("Whisper modeli \"{name}\" kurulu değil; `chevren model get {name}` ile indir")
 }

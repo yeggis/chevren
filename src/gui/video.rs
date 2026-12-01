@@ -190,11 +190,16 @@ impl EmbeddedMpv {
 
     /// Runs one request of the session: `loadfile` with the subtitle look
     /// (`start` goes with the file, the rest are plain properties), or `stop`.
-    pub fn handle(&self, cmd: PlayerCommand) {
+    ///
+    /// For a load, returns its playhead generation: pass it to
+    /// `Session::set_playhead` while this file plays.
+    pub fn handle(&self, cmd: PlayerCommand) -> Option<u64> {
         match cmd {
             PlayerCommand::Load(req) => {
-                if let Err(e) = self.load(req) {
-                    eprintln!("chevren: video yüklenemedi: {e}");
+                let generation = req.generation;
+                match self.load(req) {
+                    Ok(()) => return Some(generation),
+                    Err(e) => eprintln!("chevren: video yüklenemedi: {e}"),
                 }
             }
             PlayerCommand::Stop => {
@@ -204,6 +209,7 @@ impl EmbeddedMpv {
                 }
             }
         }
+        None
     }
 
     fn load(&self, req: PlayRequest) -> Result<(), String> {
@@ -211,6 +217,7 @@ impl EmbeddedMpv {
             media,
             options,
             loaded,
+            ..
         } = req;
         // Armed before the command: the file's events must find the waiter.
         self.gate.arm(loaded);

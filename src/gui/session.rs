@@ -17,6 +17,9 @@ use crate::player::{Mpv, PlayerError, SubPlayer, mpv::subtitle_options};
 /// How often the position of a playing video is saved.
 pub const POSITION_SAVE_EVERY: Duration = Duration::from_secs(10);
 
+/// How long closing the window waits for blocking work to end.
+const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(2);
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Open {
@@ -50,20 +53,48 @@ pub struct PlayRequest {
     pub media: String,
     pub options: Vec<(String, String)>,
     pub loaded: oneshot::Sender<()>,
+    /// The playhead generation of this load: the UI passes it to
+    /// `Session::set_playhead` while this file plays.
+    pub generation: u64,
 }
 
 /// Where the UI publishes the playback position; the session saves it.
-#[derive(Default)]
-struct Playhead(AtomicU64);
+struct Playhead {
+    /// Bumped whenever the video changes (Open, Close, stop): a position
+    /// written under an older generation belongs to the previous video.
+    generation: AtomicU64,
+    pos: AtomicU64,
+}
+
+impl Default for Playhead {
+    fn default() -> Self {
+        Playhead {
+            generation: AtomicU64::new(0),
+            pos: AtomicU64::new(NO_POSITION),
+        }
+    }
+}
 
 const NO_POSITION: u64 = u64::MAX;
 
 impl Playhead {
-    fn set(&self, secs: Option<u64>) {
-        self.0.store(secs.unwrap_or(NO_POSITION), Ordering::Release);
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+    /// A stale `generation` is ignored.
+    fn set(&self, generation: u64, secs: Option<u64>) {
+        if generation == self.generation() {
+            self.pos
+                .store(secs.unwrap_or(NO_POSITION), Ordering::Release);
+        }
+    }
+    /// A new video: forget the position and invalidate older writers.
+    fn bump(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.pos.store(NO_POSITION, Ordering::Release);
     }
     fn get(&self) -> Option<u64> {
-        match self.0.load(Ordering::Acquire) {
+        match self.pos.load(Ordering::Acquire) {
             NO_POSITION => None,
             s => Some(s),
         }
@@ -86,14 +117,13 @@ impl PlayerHandle {
         media: &str,
         options: Vec<(String, String)>,
     ) -> Result<oneshot::Receiver<()>, PlayerError> {
-        // The old file's position must not be saved for the new video.
-        self.playhead.set(None);
         let (loaded, rx) = oneshot::channel();
         self.tx
             .send(PlayerCommand::Load(PlayRequest {
                 media: media.to_string(),
                 options,
                 loaded,
+                generation: self.playhead.generation(),
             }))
             .map_err(|_| PlayerError::Closed)?;
         self.ctx.request_repaint();
@@ -101,7 +131,6 @@ impl PlayerHandle {
     }
 
     fn stop(&self) {
-        self.playhead.set(None);
         let _ = self.tx.send(PlayerCommand::Stop);
         self.ctx.request_repaint();
     }
@@ -213,13 +242,17 @@ pub fn embedded_deps(mut base: Deps, handle: PlayerHandle, socket: PathBuf) -> D
     base
 }
 
-/// `$XDG_RUNTIME_DIR/chevren/mpv-gui.sock`, else beside the cache.
-pub fn gui_socket_path(cache_root: &Path) -> PathBuf {
-    let dir = match std::env::var_os("XDG_RUNTIME_DIR") {
-        Some(d) if !d.is_empty() => PathBuf::from(d).join("chevren"),
-        _ => cache_root.to_path_buf(),
+/// `$XDG_RUNTIME_DIR/chevren/mpv-gui.sock`, else `<cache_dir>/chevren/`.
+pub fn gui_socket_path(cache_dir: &Path) -> PathBuf {
+    socket_in(std::env::var_os("XDG_RUNTIME_DIR"), cache_dir)
+}
+
+fn socket_in(runtime_dir: Option<std::ffi::OsString>, cache_dir: &Path) -> PathBuf {
+    let base = match runtime_dir {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => cache_dir.to_path_buf(),
     };
-    dir.join("mpv-gui.sock")
+    base.join("chevren").join("mpv-gui.sock")
 }
 
 enum Msg {
@@ -259,15 +292,24 @@ impl Session {
         let thread = std::thread::Builder::new()
             .name("chevren-session".into())
             .spawn(move || {
-                let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
+                let rt = match tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
                     .enable_all()
                     .build()
-                else {
-                    return;
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        sink.push(RunEvent::Error {
+                            message: crate::messages::err_session_runtime(&e.to_string()),
+                        });
+                        return;
+                    }
                 };
                 let deps = deps_factory(handle.clone());
                 rt.block_on(actor_main(rx, deps, handle, sink));
+                // Whisper inference runs on blocking threads that cannot be
+                // cancelled: do not make the window wait for them.
+                rt.shutdown_timeout(RUNTIME_SHUTDOWN);
             })
             .ok();
         Session {
@@ -294,9 +336,16 @@ impl Session {
         rx.try_iter().collect()
     }
 
-    /// The UI's current playback position; `None` while nothing plays.
-    pub fn set_playhead(&self, secs: Option<u64>) {
-        self.playhead.set(secs);
+    /// The UI's current playback position (`None` while nothing plays) of
+    /// the file loaded under `generation` (see [`PlayRequest::generation`]);
+    /// a position of an older file is ignored.
+    pub fn set_playhead(&self, generation: u64, secs: Option<u64>) {
+        self.playhead.set(generation, secs);
+    }
+
+    /// The generation a load requested now would carry.
+    pub fn playhead_generation(&self) -> u64 {
+        self.playhead.generation()
     }
 
     /// Blocks until every command sent so far has been handled (tests, and
@@ -392,7 +441,13 @@ async fn actor_main(
             _ = tick.tick() => actor.save_if_playing(),
         }
     }
+    // The window is closing: keep where the video was. The position is read
+    // first, the save follows the stop (which drains the run's video id).
+    let pos = actor.handle.playhead.get();
     actor.stop_run().await;
+    if let Some(secs) = pos {
+        actor.save(secs);
+    }
 }
 
 impl Actor {
@@ -408,6 +463,7 @@ impl Actor {
             } => {
                 // The previous run must be gone before the next one speaks.
                 self.stop_run().await;
+                self.handle.playhead.bump();
                 let opts = RunOptions {
                     from,
                     to,
@@ -427,6 +483,7 @@ impl Actor {
                 if let Some(secs) = pos {
                     self.save(secs);
                 }
+                self.handle.playhead.bump();
                 self.handle.stop();
             }
             Command::AnswerWhisper(yes) => {
