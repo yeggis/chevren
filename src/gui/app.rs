@@ -160,6 +160,7 @@ impl GuiApp {
                 None => Deps::real(),
             },
             cc.egui_ctx.clone(),
+            matches!(playback, Playback::Unsupported),
         );
         let config_path = Config::default_path();
         let (cfg, cfg_error) = match Config::load_or_init(&config_path) {

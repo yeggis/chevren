@@ -289,6 +289,7 @@ impl Session {
     pub fn start(
         deps_factory: impl Fn(PlayerHandle) -> Deps + Send + 'static,
         ctx: eframe::egui::Context,
+        no_play: bool,
     ) -> Session {
         let (tx, rx) = tmpsc::unbounded_channel();
         let (ptx, prx) = mpsc::channel();
@@ -320,7 +321,7 @@ impl Session {
                     }
                 };
                 let deps = deps_factory(handle.clone());
-                rt.block_on(actor_main(rx, deps, handle, sink));
+                rt.block_on(actor_main(rx, deps, handle, sink, no_play));
                 // Whisper inference runs on blocking threads that cannot be
                 // cancelled: do not make the window wait for them.
                 rt.shutdown_timeout(RUNTIME_SHUTDOWN);
@@ -418,6 +419,8 @@ struct Actor {
     active: Option<Active>,
     /// The video of the last stopped run (a stopped run's video keeps playing).
     last_video: Option<String>,
+    /// No embedded player (Windows): runs only translate.
+    no_play: bool,
 }
 
 async fn actor_main(
@@ -425,6 +428,7 @@ async fn actor_main(
     mut deps: Deps,
     handle: PlayerHandle,
     sink: Sink,
+    no_play: bool,
 ) {
     let run_tx: Arc<Mutex<Option<EventTx>>> = Arc::default();
     let pending = PendingReply::default();
@@ -441,6 +445,7 @@ async fn actor_main(
         pending,
         active: None,
         last_video: None,
+        no_play,
     };
     let mut tick = tokio::time::interval(POSITION_SAVE_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -544,6 +549,7 @@ impl Actor {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<RunEvent>();
         *self.run_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
         opts.events = Some(tx);
+        opts.no_play = self.no_play;
         let video_id: Arc<Mutex<Option<String>>> = Arc::default();
         let (vid, sink) = (video_id.clone(), self.sink.clone());
         let (forwarder_done, mut done_rx) = oneshot::channel::<()>();

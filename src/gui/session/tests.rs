@@ -236,7 +236,7 @@ fn reached(rig: &Rig) -> usize {
 #[test]
 fn open_while_running_stops_previous_run() {
     let (rig, factory) = rig(0);
-    let s = Session::start(factory, eframe::egui::Context::default());
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
     s.send(open("vid1"));
     reached(&rig);
     s.send(open("vid2"));
@@ -262,7 +262,7 @@ fn open_while_running_stops_previous_run() {
 #[test]
 fn close_does_not_write_done() {
     let (rig, factory) = rig(0);
-    let s = Session::start(factory, eframe::egui::Context::default());
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
     s.send(open("vid1"));
     reached(&rig);
     s.send(Command::Close);
@@ -280,7 +280,7 @@ fn close_does_not_write_done() {
 #[test]
 fn stop_keeps_translated_part() {
     let (rig, factory) = rig(1);
-    let s = Session::start(factory, eframe::egui::Context::default());
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
     s.send(open("vid1"));
     // First batch is translated, the second hangs.
     assert_eq!(reached(&rig), 2);
@@ -307,7 +307,7 @@ fn stop_keeps_translated_part() {
 #[test]
 fn position_saved_on_close() {
     let (rig, factory) = rig(0);
-    let s = Session::start(factory, eframe::egui::Context::default());
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
     s.send(open("vid1"));
     reached(&rig);
     s.set_playhead(s.playhead_generation(), Some(42));
@@ -319,7 +319,7 @@ fn position_saved_on_close() {
 #[test]
 fn position_saved_on_quit() {
     let (rig, factory) = rig(0);
-    let s = Session::start(factory, eframe::egui::Context::default());
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
     s.send(open("vid1"));
     reached(&rig);
     s.set_playhead(s.playhead_generation(), Some(33));
@@ -332,7 +332,7 @@ fn position_saved_on_quit() {
 #[test]
 fn stale_playhead_not_saved_for_new_video() {
     let (rig, factory) = rig(0);
-    let s = Session::start(factory, eframe::egui::Context::default());
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
     s.send(open("vid1"));
     reached(&rig);
     s.flush();
@@ -354,7 +354,7 @@ fn save_position_command_writes_the_given_second() {
     let (rig, factory) = rig(0);
     let (ctx, wake) = ctx_with_wakeups();
     let ctx2 = ctx.clone();
-    let s = Session::start(factory, ctx);
+    let s = Session::start(factory, ctx, false);
     s.send(open("vid1"));
     reached(&rig);
     // The run's video is known once its VideoInfo has been forwarded.
@@ -372,7 +372,7 @@ fn save_position_command_writes_the_given_second() {
 #[test]
 fn stopped_runs_video_still_gets_its_position_on_close() {
     let (rig, factory) = rig(0);
-    let s = Session::start(factory, eframe::egui::Context::default());
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
     s.send(open("vid1"));
     reached(&rig);
     s.send(Command::Stop);
@@ -410,7 +410,7 @@ fn whisper_answer_reaches_the_waiting_run() {
     };
     let (ctx, wake) = ctx_with_wakeups();
     let ctx2 = ctx.clone();
-    let s = Session::start(factory, ctx);
+    let s = Session::start(factory, ctx, false);
     s.send(open("vid1"));
     let mut seen = Vec::new();
     while !seen
@@ -443,7 +443,7 @@ async fn position_is_saved_every_ten_seconds_while_playing() {
         ctx: eframe::egui::Context::default(),
     };
     let (tx, rx) = tmpsc::unbounded_channel();
-    let actor = tokio::spawn(actor_main(rx, deps, handle, sink));
+    let actor = tokio::spawn(actor_main(rx, deps, handle, sink, false));
     tx.send(Msg::Cmd(open("vid1"))).unwrap();
     let mut n = 0;
     while rig.reached.try_recv().is_err() {
@@ -628,7 +628,7 @@ fn closing_does_not_wait_for_blocking_work() {
         });
         deps
     };
-    let s = Session::start(factory, eframe::egui::Context::default());
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
     s.send(open("vid1"));
     started.recv_timeout(PATIENCE).expect("blocking task");
     let t0 = std::time::Instant::now();
@@ -642,7 +642,7 @@ fn closing_does_not_wait_for_blocking_work() {
 #[test]
 fn restore_prev_swaps_files_after_the_old_run_is_gone() {
     let (rig, factory) = rig(1);
-    let s = Session::start(factory, eframe::egui::Context::default());
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
     s.send(open("vid1"));
     assert_eq!(reached(&rig), 2);
     // An earlier translation waits next to the one being written.
@@ -663,4 +663,24 @@ fn restore_prev_swaps_files_after_the_old_run_is_gone() {
     // The first run was dropped before the restore, the second one started.
     let log = rig.log.lock().unwrap().clone();
     assert_eq!(&log[..2], ["new1", "drop1"], "{log:?}");
+}
+
+#[test]
+fn run_without_playback_translates_and_finishes_without_a_player() {
+    // Windows: no embedded player, so the run only translates.
+    let (rig, factory) = rig(1000);
+    let (ctx, wake) = ctx_with_wakeups();
+    let ctx2 = ctx.clone();
+    let s = Session::start(factory, ctx, true);
+    s.send(open("vid1"));
+    let mut seen = Vec::new();
+    while !seen.iter().any(|e| matches!(e, RunEvent::Finished(_))) {
+        wake.recv_timeout(PATIENCE).expect("run finishes");
+        let _ = ctx2.run(Default::default(), |_| {});
+        seen.extend(s.poll());
+    }
+    assert!(!seen.iter().any(|e| matches!(e, RunEvent::Error { .. })), "{seen:?}");
+    assert!(rig.log.lock().unwrap().is_empty());
+    assert!(s.take_player_commands().is_empty());
+    assert!(rig.cache.is_complete("vid1", "tr"));
 }
