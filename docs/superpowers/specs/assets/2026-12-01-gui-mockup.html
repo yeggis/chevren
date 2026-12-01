@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chevren arayüzü r2</title>
+<!-- r2 (eleştirmen): renksiz arayüz önerisi, altyazı bandı kuralı dar pencerede de, deneme sonu akışı, durum şeritleri. Ağ yok. -->
+<style>
+:root{
+  --bg:#0E0E0F; --surface:#141416; --raised:#1F1F22; --hover:#1E1E21; --line:#2A2A2E; --edge:rgba(255,255,255,.08);
+  --text:#EDEBE7; --text2:#A3A19C; --text3:#8A8883;
+  /* A · renksiz: vurgu = yazı rengi. Durum biçimle (dolu/boş, düz/kesikli, kalın/ince) */
+  --accent:#EDEBE7; --on-accent:#141416;
+  --danger:#E06A5C;
+  --sub:#F4F2ED; --sub2:#D8D4CC; --subbox:rgba(0,0,0,.70);
+  --lane:rgba(255,255,255,.60); --track:rgba(255,255,255,.22);
+  --font:"Inter","Inter Variable","Segoe UI","Noto Sans","DejaVu Sans",sans-serif;
+  --shadow:0 8px 24px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#09090A;color:var(--text);font:400 14px/20px var(--font);-webkit-font-smoothing:antialiased;padding:48px 16px 96px}
+.doc{width:960px;margin:0 auto}
+.doc>header h1{font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.2px}
+.doc>header p{color:var(--text2);margin-top:6px;max-width:680px}
+.cap{display:flex;align-items:baseline;gap:10px;margin:48px 0 12px}
+.cap b{font-size:13px;font-weight:600;white-space:nowrap}
+.cap span{font-size:13px;color:var(--text2)}
+.num{font-variant-numeric:tabular-nums}
+svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+svg.i.s{width:16px;height:16px}
+svg.i.f{fill:currentColor;stroke:none}
+.win{position:relative;border-radius:12px;overflow:hidden;border:1px solid #232326;background:var(--surface)}
+
+/* video yer tutucu: biri karanlık, biri parlak (altyazı en kötü durumda da okunmalı) */
+.v{position:relative;width:100%;aspect-ratio:16/9;background:#000;overflow:hidden}
+.scene{position:absolute;inset:0;background:radial-gradient(60% 70% at 22% 38%,rgba(214,170,112,.5),rgba(214,170,112,0) 70%),linear-gradient(180deg,#3a3630 0%,#2c2925 58%,#1f1d1a 58.2%,#24211d 100%)}
+.scene .w2{position:absolute;right:12%;top:14%;width:24%;height:36%;background:linear-gradient(180deg,#6f7a74,#4e5752);border:6px solid #2a2723}
+.scene .hd{position:absolute;left:46%;top:30%;width:11%;aspect-ratio:1/1.15;border-radius:48%;background:radial-gradient(70% 70% at 35% 35%,#a07b5e,#5e4636)}
+.scene .bd{position:absolute;left:35%;top:52%;width:33%;height:56%;border-radius:46% 46% 0 0;background:linear-gradient(180deg,#43505a,#323c44)}
+.scene.snow{background:linear-gradient(180deg,#e9eef2 0%,#f7f8f9 55%,#dfe5ea 55.3%,#f2f4f6 100%)}
+.scene.snow .ridge{position:absolute;left:0;right:0;top:30%;height:26%;background:linear-gradient(170deg,transparent 40%,#c9d2da 41%,#e4e9ed 70%)}
+
+/* altyazı: mpv/libass çizer. Kutu %70 siyah (parlak karede 7,6:1) */
+.sub{position:absolute;left:10%;right:10%;text-align:center;font-weight:600;font-size:23px;line-height:1.22;color:var(--sub)}
+.sub>span{background:var(--subbox);padding:2px 8px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.sub>span.tag,.sub>span.orig{background:none;padding:0}
+.sub .orig{display:block;margin-top:6px}
+.sub .orig span{background:var(--subbox);padding:1px 6px;font-size:16px;font-weight:500;color:var(--sub2)}
+.sub .tag{display:block;margin-bottom:6px;font-size:13px;font-weight:600;color:var(--sub2)}
+.sub .tag span{background:var(--subbox);padding:2px 8px;border-radius:3px}
+.sub.wait>span{color:var(--sub2);font-weight:500;font-size:17px}
+.sub.wait small{display:block;margin-top:6px}
+.sub.wait small span{background:var(--subbox);font-size:13px;font-weight:500;color:var(--sub2);padding:1px 6px}
+
+/* krom */
+.scrim-b{position:absolute;left:0;right:0;bottom:0;height:150px;background:linear-gradient(0deg,rgba(0,0,0,.72),rgba(0,0,0,.38) 45%,rgba(0,0,0,0))}
+.scrim-t{position:absolute;left:0;right:0;top:0;height:96px;background:linear-gradient(180deg,rgba(0,0,0,.6),rgba(0,0,0,0))}
+.top{position:absolute;left:12px;right:16px;top:12px;display:flex;gap:10px;align-items:center}
+.top .t{font-size:14px;font-weight:500}
+.top .m{font-size:13px;color:var(--text2)}
+.ib{width:32px;height:32px;display:grid;place-items:center;border-radius:6px;color:var(--text)}
+.ctl{position:absolute;left:20px;right:20px;bottom:12px}
+/* zaman çizgisi: oynatılan = kalın beyaz; çevrilmiş = ince hat; çevriliyor = kesikli hat */
+.lane{position:relative;height:2px;margin-bottom:5px}
+.lane i{position:absolute;top:0;height:2px;background:var(--lane)}
+.lane i.work{background:repeating-linear-gradient(90deg,var(--lane) 0 4px,transparent 4px 7px)}
+.track{position:relative;height:4px;border-radius:2px;background:var(--track)}
+.track .pl{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--text)}
+.track .kn{position:absolute;top:50%;width:12px;height:12px;border-radius:50%;background:var(--text);transform:translate(-50%,-50%)}
+.row{display:flex;align-items:center;gap:4px;margin-top:8px;height:32px}
+.row .time{font-size:13px;font-weight:500;margin-left:6px}
+.row .time em{font-style:normal;color:var(--text2)}
+.row .sp{flex:1}
+.prog{font-size:13px;color:var(--text2);margin-right:8px;display:flex;align-items:center;gap:8px;white-space:nowrap}
+.ring{width:8px;height:8px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--text2)}
+.prog a{color:var(--text);text-decoration:none;border-bottom:1px solid rgba(255,255,255,.35)}
+.tb{height:32px;display:flex;align-items:center;gap:6px;padding:0 10px;border-radius:6px;font-size:13px;font-weight:500;color:var(--text);white-space:nowrap}
+.tb.on{background:rgba(255,255,255,.12)}
+.cmp{display:flex;align-items:center;height:28px;border-radius:6px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);font-size:13px;margin:0 4px;white-space:nowrap}
+.cmp span{padding:0 9px;color:var(--text2);font-weight:500}
+.cmp span.on{color:var(--text);font-weight:600}
+.cmp i{width:1px;height:14px;background:rgba(255,255,255,.18)}
+
+/* açılır kutu */
+.pop{position:absolute;right:20px;width:360px;background:var(--raised);border:1px solid var(--edge);border-radius:10px;box-shadow:var(--shadow);padding:8px;display:flex;flex-direction:column}
+.pop h4{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600;padding:4px 8px 8px}
+.pop h4 .dir{font-size:13px;font-weight:500;color:var(--text2)}
+.opt{display:grid;grid-template-columns:20px 1fr auto;gap:10px;align-items:center;padding:7px 8px;border-radius:6px}
+.opt.sel{background:rgba(255,255,255,.05)}
+.radio{width:14px;height:14px;border-radius:50%;border:1.5px solid var(--text3);margin-left:3px}
+.opt.sel .radio{border:4px solid var(--accent)}
+.opt b{display:block;font-size:13px;font-weight:500}
+.opt small{display:block;white-space:nowrap;font-size:13px;color:var(--text2)}
+.opt .have{font-size:13px;color:var(--text2);white-space:nowrap}
+.opt.off b,.opt.off small{color:var(--text3)}
+.sep{height:1px;background:var(--line);margin:6px 8px}
+.kv{display:flex;justify-content:space-between;padding:6px 8px;font-size:13px;color:var(--text2)}
+.kv a{color:var(--text);text-decoration:none;font-weight:500}
+.acts{display:flex;gap:8px;padding:8px 8px 4px}
+.btn{height:32px;padding:0 14px;border-radius:6px;font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.btn.pri{background:var(--accent);color:var(--on-accent);font-weight:600}
+.btn.ghost{color:var(--text);box-shadow:inset 0 0 0 1px #3A3A3F}
+.btn .cost{color:var(--text2);font-weight:400}
+.btn.sm{height:28px;padding:0 10px}
+.foot{font-size:13px;color:var(--text2);padding:8px 8px 2px}
+kbd{font:500 12px/16px var(--font);padding:0 5px;border-radius:4px;box-shadow:inset 0 0 0 1px #3A3A3F;color:var(--text)}
+
+/* şerit, kart */
+.strip{position:absolute;left:16px;right:16px;background:var(--raised);border:1px solid var(--edge);border-radius:10px;box-shadow:var(--shadow);display:flex;align-items:center;gap:12px;padding:8px 8px 8px 14px;font-size:13px}
+.strip .tx{flex:1}
+.strip .tx em{font-style:normal;color:var(--text2)}
+.strip .x{color:var(--text2)}
+.strip .err{width:8px;height:8px;border-radius:50%;background:var(--danger);flex:none}
+.card{position:absolute;right:16px;width:320px;background:var(--raised);border:1px solid var(--edge);border-radius:10px;box-shadow:var(--shadow);padding:12px}
+.card .h{display:flex;gap:12px}
+.card .l{font-size:13px;color:var(--text2)}
+.card .n{font-size:14px;font-weight:500;line-height:20px;margin-top:2px}
+.card .acts{padding:12px 0 0}
+.thumb{flex:none;border-radius:4px;position:relative;overflow:hidden}
+.t1{background:linear-gradient(160deg,#4a4237,#26231f)}.t2{background:radial-gradient(60% 80% at 70% 40%,#6c7a6f,#2a302c)}
+.t3{background:linear-gradient(180deg,#5d5a52 0 55%,#3a3833 55%)}.t4{background:radial-gradient(70% 70% at 30% 60%,#7b5d45,#2b231d)}
+
+/* başlatıcı */
+.launch{height:560px;display:flex;flex-direction:column}
+.lbar{display:flex;align-items:center;gap:16px;height:52px;padding:0 16px 0 24px;border-bottom:1px solid var(--line)}
+.word{font-size:15px;font-weight:600;letter-spacing:-.2px}
+.estat{margin-left:auto;font-size:13px;color:var(--text2)}
+.lmain{padding:40px 24px 0;max-width:760px;width:100%;margin:0 auto}
+.field{display:flex;align-items:center;gap:10px;height:48px;padding:0 6px 0 14px;background:#19191C;border:1px solid var(--text2);border-radius:8px}
+.field .ph{flex:1;color:var(--text3)}
+.field .caret{width:1.5px;height:18px;background:var(--text);margin-right:-8px}
+.hint{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:13px;color:var(--text2)}
+.hint b{color:var(--text);font-weight:500}
+.sec{display:flex;justify-content:space-between;align-items:baseline;margin:36px 0 6px}
+.sec h3{font-size:15px;font-weight:600}
+.sec span{font-size:13px;color:var(--text3)}
+.r{display:grid;grid-template-columns:96px 1fr auto 32px;gap:16px;align-items:center;height:64px;padding:0 8px;margin:0 -8px;border-radius:8px}
+.r.hov{background:var(--hover)}
+.r .thumb{width:96px;height:54px}
+.r .thumb .rb{position:absolute;left:0;bottom:0;height:3px;background:var(--text)}
+.r .thumb .rb0{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(0,0,0,.55)}
+.r .tt{font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.r .mm{font-size:13px;color:var(--text2)}
+.r .st{text-align:right;font-size:13px;color:var(--text2);white-space:nowrap}
+.r .st b{color:var(--text);font-weight:500}
+.r .more{color:var(--text2);opacity:0}.r.hov .more{opacity:1}
+
+/* dar pencere */
+.narrow{width:420px;height:640px;background:#000;display:flex;flex-direction:column;border-radius:12px}
+.nband{flex:1;position:relative;background:#000}
+.nv{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden}
+
+/* ilk açılış */
+.first{height:600px;display:flex;justify-content:center}
+.fcol{width:540px;padding-top:56px}
+.fcol .word{display:block;color:var(--text2);font-weight:500;font-size:13px;margin-bottom:24px}
+.fcol h2{font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.2px}
+.fcol>p{color:var(--text2);margin-top:8px}
+.choice{border:1px solid var(--line);border-radius:10px;margin-top:24px;overflow:hidden}
+.ch{padding:16px}.ch+.ch{border-top:1px solid var(--line)}
+.ch .h2{display:flex;align-items:center;gap:12px}
+.ch .h2 b{font-weight:600;font-size:14px}
+.ch .h2 small{color:var(--text2);font-size:13px;margin-left:auto}
+.ch .desc{color:var(--text2);font-size:13px;margin:4px 0 0 32px}
+.ch.sel{background:#18181B}
+.inrow{display:flex;gap:8px;margin:12px 0 0 32px}
+.in{flex:1;height:32px;border-radius:6px;background:#111113;border:1px solid #3A3A3F;display:flex;align-items:center;padding:0 10px;font-size:13px;letter-spacing:.3px}
+.okline{display:flex;align-items:center;gap:6px;margin:8px 0 0 32px;font-size:13px;color:var(--text)}
+.models{margin:10px 0 0 32px;font-size:13px;display:flex;gap:16px;color:var(--text2)}
+.models span{display:flex;align-items:center;gap:6px}.models span.on{color:var(--text)}
+.fnav{display:flex;justify-content:space-between;align-items:center;margin-top:24px}
+.fnav a{font-size:13px;color:var(--text);text-decoration:none;font-weight:500}
+.fnav small{display:block;color:var(--text2);font-size:13px;margin-top:2px}
+
+/* ayarlar açık tema */
+.light{--surface:#FFFFFF;--bg:#F6F5F2;--line:#E4E2DD;--text:#1C1B19;--text2:#5C5A55;--text3:#6F6C66;--accent:#1C1B19;--on-accent:#FFFFFF;--danger:#B23B2E;color:var(--text)}
+.set{height:700px;display:grid;grid-template-columns:208px 1fr;background:var(--bg)}
+.nav{border-right:1px solid var(--line);padding:16px 12px}
+.nav .back{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text2);padding:6px 8px;margin-bottom:12px}
+.nav a{display:block;padding:7px 10px 7px 12px;border-radius:6px;font-size:13px;font-weight:500;color:var(--text2);text-decoration:none;position:relative}
+.nav a.on{background:#E6E3DC;color:var(--text);font-weight:600}
+.nav a.on::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;border-radius:1px;background:var(--text)}
+.pane{padding:28px 40px;background:var(--surface)}
+.pane h2{font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.2px}
+.pane>p{color:var(--text2);margin-top:4px;font-size:13px}
+.grp{margin-top:22px}
+.grp h5{font-size:13px;font-weight:600;margin-bottom:8px;display:flex;justify-content:space-between}
+.grp h5 span{font-weight:400;color:var(--text2)}
+.list{border:1px solid var(--line);border-radius:10px}
+.li{display:grid;grid-template-columns:24px 1fr auto auto;gap:12px;align-items:center;padding:11px 14px}
+.li+.li{border-top:1px solid var(--line)}
+.li .ord{font-size:13px;color:var(--text3)}
+.li b{display:block;font-size:14px;font-weight:500}
+.li small{display:block;font-size:13px;color:var(--text2)}
+.li small code{font:12px/16px ui-monospace,"JetBrains Mono",monospace;color:var(--text2)}
+.st2{font-size:13px;color:var(--text2);display:flex;gap:6px;align-items:center}
+.st2.bad{color:var(--danger);font-weight:500}
+.updown{display:flex;gap:2px;color:var(--text2)}
+.quota{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--text2);margin-top:4px}
+.qbar{width:120px;height:4px;border-radius:2px;background:#DCD9D2;overflow:hidden}.qbar i{display:block;height:4px;background:var(--text)}
+.toggle{width:34px;height:20px;border-radius:999px;background:#FFFFFF;box-shadow:inset 0 0 0 1.5px #8F8B84;position:relative}
+.toggle::after{content:"";position:absolute;left:3px;top:3px;width:14px;height:14px;border-radius:50%;background:#6F6C66}
+.lbtn{height:28px;padding:0 10px;border-radius:6px;font-size:13px;font-weight:500;display:inline-flex;align-items:center;box-shadow:inset 0 0 0 1px #CFCCC5}
+
+/* renk adayları */
+.cands{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.cand{border:1px solid #232326;border-radius:12px;overflow:hidden;background:var(--surface)}
+.cand .mini{position:relative;aspect-ratio:16/9;background:#000;overflow:hidden}
+.cand .mini .ctl{left:12px;right:12px;bottom:10px}
+.cand .lane i{background:var(--lane)}
+.cand .meta{padding:12px 14px 14px;font-size:13px;color:var(--text2)}
+.cand .meta b{display:block;color:var(--text);font-weight:600;font-size:14px;margin-bottom:2px}
+.cand .meta .cr{margin-top:8px;font-variant-numeric:tabular-nums}
+.cand .demo{display:flex;gap:8px;align-items:center;padding:12px 14px;border-top:1px solid var(--line)}
+.cand.rec{border-color:#55555B}
+.cB{--accent:#7F9BD0;--on-accent:#0E1420;--lane:#7F9BD0}
+.cC{--accent:#A7AC78;--on-accent:#15160C;--lane:#A7AC78}
+
+.notes{margin-top:56px;border-top:1px solid #222;padding-top:24px;color:var(--text2);font-size:13px;display:grid;grid-template-columns:1fr 1fr;gap:10px 32px}
+.notes b{color:var(--text);font-weight:600}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/></symbol>
+  <symbol id="vol" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="full" viewBox="0 0 24 24"><path d="M4.5 9V4.5H9M15 4.5h4.5V9M19.5 15v4.5H15M9 19.5H4.5V15"/></symbol>
+  <symbol id="back" viewBox="0 0 24 24"><path d="M19.5 12h-15M10.5 6l-6 6 6 6"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="M6.5 9.5l5.5 5.5 5.5-5.5"/></symbol>
+  <symbol id="up" viewBox="0 0 24 24"><path d="M6.5 14.5l5.5-5.5 5.5 5.5"/></symbol>
+  <symbol id="dots" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/></symbol>
+  <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6L18 18M6 18l1.4-1.4M16.6 7.4L18 6"/></symbol>
+  <symbol id="link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="aa" viewBox="0 0 24 24"><path d="M3.5 18l5-12 5 12M5.3 14h6.4M15 11.5a2.8 2.8 0 0 1 5 1.7V18M20 14.5h-2.7a1.8 1.8 0 0 0 0 3.5 2.7 2.7 0 0 0 2.7-2.7"/></symbol>
+  <symbol id="clip" viewBox="0 0 24 24"><rect x="6" y="4.5" width="12" height="16" rx="2"/><path d="M9.5 4.5V3.8a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v.7"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="cloud" viewBox="0 0 24 24"><path d="M7 18.5h10a4 4 0 0 0 .6-8 5.5 5.5 0 0 0-10.7 1.3A3.4 3.4 0 0 0 7 18.5z"/></symbol>
+  <symbol id="chip" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/><path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3"/></symbol>
+</svg>
+
+<div class="doc">
+<header>
+  <h1>chevren arayüzü — r2</h1>
+  <p>Renk videonun ve altyazınındır. Arayüz renksiz; durum renkle değil biçimle söylenir: dolu/boş, düz/kesikli, kalın/ince. Tek renkli istisna gerçek hata (#E06A5C). Altyazı kutusu %70 siyah; bembeyaz karede bile 7,6:1.</p>
+</header>
+
+<!-- 0 -->
+<div class="cap"><b>0 · Vurgu adayları</b><span>Aynı krom, aynı iki düğme. A öneri; B ve C yalnız karşılaştırma için.</span></div>
+<div class="cands">
+  <div class="cand rec">
+    <div class="mini"><div class="scene"><div class="w2"></div><div class="bd"></div><div class="hd"></div></div><div class="scrim-b"></div>
+      <div class="ctl"><div class="lane"><i style="left:0;width:58%"></i><i class="work" style="left:58%;width:9%"></i></div><div class="track"><div class="pl" style="width:36%"></div><div class="kn" style="left:36%"></div></div></div></div>
+    <div class="demo"><span class="btn pri">İzle</span><span class="btn pri">Buradan dene</span><span class="radio" style="border:4px solid var(--accent)"></span></div>
+    <div class="meta"><b>A · Renksiz (öneri)</b>Vurgu = yazı rengi #EDEBE7, üstünde #141416. Çevrilmiş hat beyaz %60; oynatılan kalın beyaz; çevriliyor kesikli.<div class="cr">Düğme 15,5:1 · hat/iz 4,1:1 · hat/siyah 7,4:1</div></div>
+  </div>
+  <div class="cand cB">
+    <div class="mini"><div class="scene"><div class="w2"></div><div class="bd"></div><div class="hd"></div></div><div class="scrim-b"></div>
+      <div class="ctl"><div class="lane"><i style="left:0;width:58%"></i><i class="work" style="left:58%;width:9%"></i></div><div class="track"><div class="pl" style="width:36%"></div><div class="kn" style="left:36%"></div></div></div></div>
+    <div class="demo"><span class="btn pri">İzle</span><span class="btn pri">Buradan dene</span><span class="radio" style="border:4px solid var(--accent)"></span></div>
+    <div class="meta"><b>B · İznik kobaltı, soluk</b>#7F9BD0, üstünde #0E1420. Çini mürekkebi; videoda gökyüzü/ekranla karışır, "bağlantı mavisi"ne yakın.<div class="cr">Zeminde 6,6:1 · düğme yazısı 7,1:1</div></div>
+  </div>
+  <div class="cand cC">
+    <div class="mini"><div class="scene"><div class="w2"></div><div class="bd"></div><div class="hd"></div></div><div class="scrim-b"></div>
+      <div class="ctl"><div class="lane"><i style="left:0;width:58%"></i><i class="work" style="left:58%;width:9%"></i></div><div class="track"><div class="pl" style="width:36%"></div><div class="kn" style="left:36%"></div></div></div></div>
+    <div class="demo"><span class="btn pri">İzle</span><span class="btn pri">Buradan dene</span><span class="radio" style="border:4px solid var(--accent)"></span></div>
+    <div class="meta"><b>C · Zeytin</b>#A7AC78, üstünde #15160C. Klişe değil; ama ten ve iç mekân tonlarına yakın, "çalışıyor yeşili" ile karışır.<div class="cr">Zeminde 7,7:1 · düğme yazısı 7,9:1</div></div>
+  </div>
+</div>
+
+<!-- 1 -->
+<div class="cap"><b>1 · Başlatıcı</b><span>Durum yalnız istisnada yazar ("hazır" tekrarı yok). İzlenen kısım beyaz şerit; çeviri yüzdesi yazıyla.</span></div>
+<div class="win launch">
+  <div class="lbar"><span class="word">chevren</span><span class="estat">Gemini Flash-Lite · bugün <span class="num">412</span> istek kaldı · İngilizce → Türkçe</span><span class="ib" style="color:var(--text2)"><svg class="i"><use href="#gear"/></svg></span></div>
+  <div class="lmain">
+    <div class="field"><svg class="i" style="color:var(--text2)"><use href="#link"/></svg><span class="caret"></span><span class="ph">&nbsp;YouTube bağlantısını yapıştır</span><span class="btn pri">İzle</span></div>
+    <div class="hint"><svg class="i s"><use href="#clip"/></svg>Panodaki video: <b>How Glaciers Carve a Valley</b> · <kbd>Enter</kbd> ile aç</div>
+    <div class="sec"><h3>Son izlenenler</h3><span>Önbellekte 1,2 GB</span></div>
+    <div class="r hov"><div class="thumb t1"><i class="rb0"></i><i class="rb" style="width:48%"></i></div><div style="min-width:0"><div class="tt">Why Bread Rises: The Chemistry of Gluten</div><div class="mm">The Long Kitchen · 26 dk · <span class="num">12:40</span>'ta kaldın</div></div><div class="st">2 çeviri</div><span class="more ib"><svg class="i"><use href="#dots"/></svg></span></div>
+    <div class="r"><div class="thumb t2"><i class="rb0"></i><i class="rb" style="width:12%"></i></div><div style="min-width:0"><div class="tt">A Field Guide to Cloud Shapes</div><div class="mm">Fieldnote · 41 dk · <span class="num">4:55</span>'te kaldın</div></div><div class="st"><b>%40 çevrildi</b> · durdu</div><span class="more ib"><svg class="i"><use href="#dots"/></svg></span></div>
+    <div class="r"><div class="thumb t3"></div><div style="min-width:0"><div class="tt">Building a Timber Frame Shed, Part 3</div><div class="mm">Oak &amp; Iron · 18 dk · izlenmedi</div></div><div class="st">YouTube'un Türkçe altyazısı</div><span class="more ib"><svg class="i"><use href="#dots"/></svg></span></div>
+    <div class="r"><div class="thumb t4"><i class="rb0"></i><i class="rb" style="width:100%"></i></div><div style="min-width:0"><div class="tt">Interview: Restoring a 1960s Tube Radio</div><div class="mm">Workbench Weekly · 33 dk · bitti</div></div><div class="st"></div><span class="more ib"><svg class="i"><use href="#dots"/></svg></span></div>
+  </div>
+</div>
+
+<!-- 2 -->
+<div class="cap"><b>2 · İzlerken, çeviri kutusu</b><span>Kutu en çok "bant üstü − 12 px" yükseklikte; sığmazsa liste kayar, düğmeler sabit. Bedel ikincil değil, okunur renkte.</span></div>
+<div class="win"><div class="v">
+  <div class="scene"><div class="w2"></div><div class="bd"></div><div class="hd"></div></div>
+  <div class="scrim-t"></div><div class="scrim-b"></div>
+  <div class="top"><span class="ib"><svg class="i"><use href="#back"/></svg></span><div><div class="t">Why Bread Rises: The Chemistry of Gluten</div><div class="m">The Long Kitchen</div></div></div>
+  <div class="sub" style="bottom:88px"><span>Hamuru ne kadar uzun yoğurursan,<br>gluten ağı o kadar güçlü oluyor.</span></div>
+  <div class="pop" style="bottom:176px">
+    <h4>Çeviri <span class="dir">İngilizce → Türkçe</span></h4>
+    <div class="opt sel"><span class="radio"></span><div><b>Gemini Flash-Lite</b><small>Bulut · bugün <span class="num">412</span> istek kaldı</small></div><span class="have">bu videoda</span></div>
+    <div class="opt"><span class="radio"></span><div><b>Gemma 4</b><small>Bu bilgisayarda · ilk satır ~45 sn</small></div><span class="have">bu videoda</span></div>
+    <div class="opt"><span class="radio"></span><div><b>Gemini Flash</b><small>Bulut · bugün <span class="num">18</span> istek kaldı</small></div><span></span></div>
+    <div class="sep"></div>
+    <div class="kv"><span>Çevrilen metin: YouTube otomatik altyazısı</span><a href="#">Değiştir</a></div>
+    <div class="acts"><span class="btn pri">Buradan dene · 3 dk</span><span class="btn ghost">Tümünü çevir <span class="cost">~38 istek</span></span></div>
+    <div class="foot"><kbd>B</kbd> iki çeviri arasında geçer · <kbd>T</kbd> buradan dene</div>
+  </div>
+  <div class="ctl">
+    <div class="lane"><i style="left:0;width:55%"></i><i class="work" style="left:55%;width:6%"></i></div>
+    <div class="track"><div class="pl" style="width:38%"></div><div class="kn" style="left:38%"></div></div>
+    <div class="row">
+      <span class="ib"><svg class="i f"><use href="#pause"/></svg></span><span class="ib"><svg class="i"><use href="#vol"/></svg></span>
+      <span class="time num">9:58 <em>/ 26:12</em></span><span class="sp"></span>
+      <span class="prog"><span class="ring"></span>Çevriliyor · <span class="num">%61</span> · <a href="#">Durdur</a></span>
+      <span class="cmp"><span class="on">Flash-Lite</span><i></i><span>Gemma 4</span></span>
+      <span class="tb on">Çeviri <svg class="i s"><use href="#down"/></svg></span>
+      <span class="ib"><svg class="i"><use href="#aa"/></svg></span><span class="ib"><svg class="i"><use href="#full"/></svg></span>
+    </div>
+  </div>
+</div></div>
+
+<!-- 3 -->
+<div class="cap"><b>3 · Karşılaştırma (B), parlak sahne</b><span>Hangi çevirinin göründüğü gözün olduğu yerde, altyazının üstünde yazar; 1,4 sn. Orijinal satır (O) %70 kutuda 5,7:1.</span></div>
+<div class="win"><div class="v">
+  <div class="scene snow"><div class="ridge"></div></div>
+  <div class="sub" style="bottom:32px"><span class="tag"><span>Gemma 4</span></span><span>Buzul her yıl birkaç metre ilerliyor<br>ve önündeki kayayı söküp götürüyor.</span><span class="orig"><span>The glacier advances a few metres each year, plucking the rock ahead of it.</span></span></div>
+</div></div>
+
+<!-- 4 -->
+<div class="cap"><b>4 · Deneme bitti (yeni durum)</b><span>"Buradan dene" 3 dakikayı çevirince karar burada verilir. Video durmaz; şerit üst kromun altında.</span></div>
+<div class="win"><div class="v">
+  <div class="scene"><div class="w2"></div><div class="bd"></div><div class="hd"></div></div>
+  <div class="strip" style="top:16px"><span class="tx">Gemma 4 denemesi hazır · <span class="num">9:58–12:58</span>. <em>B ile Flash-Lite'la karşılaştır.</em></span><span class="btn pri sm">Gemma 4 kalsın</span><span class="btn ghost sm">Flash-Lite kalsın</span><span class="ib x"><svg class="i s"><use href="#x"/></svg></span></div>
+  <div class="sub" style="bottom:32px"><span>Fırının ilk on dakikasında kapağı açmamak gerekiyor.</span></div>
+</div></div>
+
+<!-- 5 -->
+<div class="cap"><b>5 · Günlük hak bitti + yerel model hazırlanıyor</b><span>Yenilenme saati veriden hesaplanır (Aralık: 11.00). Bekleme metni altyazı renginde, ondan yalnız ağırlıkla ayrılır.</span></div>
+<div class="win"><div class="v">
+  <div class="scene"><div class="w2"></div><div class="bd"></div><div class="hd"></div></div>
+  <div class="strip" style="top:16px"><span class="tx">Flash-Lite'ın bugünkü hakkı bitti, <em>yarın 11.00'de yenilenir.</em> Gemma 4 ile sürüyor.</span><span class="btn ghost sm">Durdur</span><span class="ib x"><svg class="i s"><use href="#x"/></svg></span></div>
+  <div class="sub wait" style="bottom:32px"><span>Gemma 4 hazırlanıyor · <span class="num">12</span> sn</span><small><span>İlk satır genelde 45 sn sürer, sonrası daha hızlı.</span></small></div>
+</div></div>
+
+<!-- 6 -->
+<div class="cap"><b>6 · Dar pencere (Hyprland yarım ekran)</b><span>Video sığdırılınca altta siyah boşluk kalır: altyazı ve krom oraya iner, görüntünün üstüne hiç binmez.</span></div>
+<div style="display:flex;gap:24px;align-items:flex-start">
+  <div class="win narrow">
+    <div class="nband" style="flex:0 0 120px"><div class="top" style="top:72px"><span class="ib"><svg class="i"><use href="#back"/></svg></span><div style="min-width:0"><div class="t" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:330px">Why Bread Rises: The Chemistry of Gluten</div></div></div></div>
+    <div class="nv"><div class="scene"><div class="w2"></div><div class="bd"></div><div class="hd"></div></div></div>
+    <div class="nband">
+      <div class="sub" style="top:14px;bottom:auto;left:5%;right:5%;font-size:19px"><span>Hamuru ne kadar uzun yoğurursan,<br>gluten ağı o kadar güçlü oluyor.</span></div>
+      <div class="ctl" style="left:14px;right:14px">
+        <div class="lane"><i style="left:0;width:55%"></i><i class="work" style="left:55%;width:6%"></i></div>
+        <div class="track"><div class="pl" style="width:38%"></div><div class="kn" style="left:38%"></div></div>
+        <div class="row"><span class="ib"><svg class="i f"><use href="#pause"/></svg></span><span class="time num">9:58</span><span class="sp"></span><span class="prog"><span class="ring"></span><span class="num">%61</span></span><span class="cmp"><span class="on">A</span><i></i><span>B</span></span><span class="tb on">Çeviri <svg class="i s"><use href="#down"/></svg></span><span class="ib"><svg class="i"><use href="#aa"/></svg></span></div>
+      </div>
+    </div>
+  </div>
+  <div style="font-size:13px;color:var(--text2);max-width:440px;line-height:20px">
+    <p><b style="color:var(--text);font-weight:600">Kural.</b> Alt boşluk ≥ iki altyazı satırı + 16 px ise altyazı boşluğa yerleşir (mpv <code>sub-use-margins</code>); boyut pencere değil <i>görüntü</i> yüksekliğinden hesaplanır, alt sınır 18 px.</p>
+    <p style="margin-top:10px"><b style="color:var(--text);font-weight:600">Daralma sırası</b> (genişlik azaldıkça): kanal adı → ses simgesi → "/ toplam süre" → "Çevriliyor" yazısı (halka + yüzde kalır) → karşılaştırmada model adları A/B olur. Asla gizlenmeyen: oynat, zaman, Çeviri.</p>
+    <p style="margin-top:10px"><b style="color:var(--text);font-weight:600">Kutular</b> 360 px'e sığmazsa pencere genişliği − 24 px olur.</p>
+  </div>
+</div>
+
+<!-- 7 -->
+<div class="cap"><b>7 · Gelen bağlantı ve hata şeritleri</b><span>Geri sayım çubuğu yok. Bildirimler tek sütunda, üstten aşağı yığılır; krom açıksa onun altından başlar.</span></div>
+<div class="win"><div class="v">
+  <div class="scene"><div class="w2"></div><div class="bd"></div><div class="hd"></div></div>
+  <div class="card" style="top:16px"><div class="h"><div class="thumb t2" style="width:72px;height:40px"></div><div><div class="l">Tarayıcıdan yeni video</div><div class="n">How Glaciers Carve a Valley</div></div></div><div class="acts"><span class="btn pri sm">Şimdi aç</span><span class="btn ghost sm">Sonra izle</span></div></div>
+  <div class="strip" style="top:150px;left:auto;width:560px"><span class="err"></span><span class="tx">Çeviri durdu: Gemma 4 yanıt vermiyor. <em>Ollama kapanmış olabilir. Çevrilen kısım saklandı.</em></span><span class="btn ghost sm">Yeniden dene</span><span class="btn ghost sm">Günlüğü kopyala</span></div>
+  <div class="strip" style="top:204px;left:auto;width:560px"><span class="tx">Konuşma tanıma ile Gemma 4 ekran kartına birlikte sığmıyor. <em>Sırayla çalışıyorlar, çeviri yavaş gelecek.</em></span><span class="ib x"><svg class="i s"><use href="#x"/></svg></span></div>
+  <div class="sub" style="bottom:32px"><span>Fırının ilk on dakikasında kapağı açmamak gerekiyor.</span></div>
+</div></div>
+
+<!-- 8 -->
+<div class="cap"><b>8 · İlk açılış</b><span>Anahtar config.toml'a yazılmaz (elle yazılan dosya). Nerede saklanacağı açık soru.</span></div>
+<div class="win first">
+  <div class="fcol">
+    <span class="word">chevren</span>
+    <h2>Çeviri için bir yol seç</h2>
+    <p>İkisini birden kurabilirsin; sonra Ayarlar'dan değiştirebilirsin.</p>
+    <div class="choice">
+      <div class="ch sel"><div class="h2"><svg class="i"><use href="#cloud"/></svg><b>Bulut · Gemini</b><small>Hızlı · ücretsiz günlük hak</small></div>
+        <div class="desc">Google AI Studio'dan aldığın anahtarı yapıştır. Anahtar yalnız bu bilgisayarda saklanır.</div>
+        <div class="inrow"><span class="in">AIza••••••••••••••••••••••••••Qk3w</span><span class="btn ghost">Dene</span></div>
+        <div class="okline"><svg class="i s"><use href="#check"/></svg>Anahtar çalışıyor.</div></div>
+      <div class="ch"><div class="h2"><svg class="i"><use href="#chip"/></svg><b>Bu bilgisayarda · Ollama</b><small>İnternetsiz · daha yavaş</small></div>
+        <div class="desc">localhost:11434'te bulundu. Modeller:</div>
+        <div class="models"><span class="on"><span class="radio" style="border:4px solid var(--text);margin:0"></span>gemma4:e4b</span><span><span class="radio" style="margin:0"></span>qwen3:8b</span></div></div>
+    </div>
+    <div class="fnav"><div><a href="#">Şimdilik geç</a><small>Türkçe altyazısı olan videolar çevirisiz de açılır.</small></div><span class="btn pri">Devam</span></div>
+  </div>
+</div>
+
+<!-- 9 -->
+<div class="cap"><b>9 · Ayarlar · Çeviri (açık tema)</b><span>Anahtar durumu sağlayıcıda (Gemini), hak modelde. Seçili sayfa: kalın yazı + 2 px çizgi.</span></div>
+<div class="win light set">
+  <div class="nav"><div class="back"><svg class="i s"><use href="#back"/></svg>Geri</div>
+    <a class="on" href="#">Çeviri</a><a href="#">Konuşma tanıma</a><a href="#">Altyazı görünümü</a><a href="#">Önbellek</a><a href="#">Bağlantılar</a></div>
+  <div class="pane">
+    <h2>Çeviri</h2>
+    <p>Üstteki model önce denenir; hakkı biterse ya da yanıt vermezse sıradakine geçilir.</p>
+    <div class="grp"><h5>Model sırası</h5>
+      <div class="list">
+        <div class="li"><span class="ord">1</span><div><b>Gemini Flash-Lite</b><small>Bulut · <code>gemini-2.5-flash-lite</code></small><div class="quota"><span class="qbar"><i style="width:59%"></i></span><span class="num">588 / 1000</span> bugün · 11.00'de yenilenir</div></div><span class="st2"></span><span class="updown"><svg class="i s"><use href="#up"/></svg><svg class="i s"><use href="#down"/></svg></span></div>
+        <div class="li"><span class="ord">2</span><div><b>Gemma 4</b><small>Bu bilgisayarda · <code>gemma4:e4b</code></small></div><span class="st2"></span><span class="updown"><svg class="i s"><use href="#up"/></svg><svg class="i s"><use href="#down"/></svg></span></div>
+        <div class="li"><span class="ord">3</span><div><b>Gemini Flash</b><small>Bulut · <code>gemini-2.5-flash</code></small><div class="quota"><span class="qbar"><i style="width:91%"></i></span><span class="num">182 / 200</span> bugün</div></div><span class="st2"></span><span class="updown"><svg class="i s"><use href="#up"/></svg><svg class="i s"><use href="#down"/></svg></span></div>
+      </div></div>
+    <div class="grp"><h5>Bağlantılar <span>2 Gemini anahtarı · Ollama</span></h5>
+      <div class="list">
+        <div class="li" style="grid-template-columns:1fr auto auto"><div><b>Gemini anahtarı · …Qk3w</b><small>Son deneme 09.12'de</small></div><span class="st2">Çalışıyor</span><span class="lbtn">Dene</span></div>
+        <div class="li" style="grid-template-columns:1fr auto auto"><div><b>Gemini anahtarı · …7Rd0</b><small>Kopyalarken eksik kalmış olabilir.</small></div><span class="st2 bad">Kabul edilmedi</span><span class="lbtn">Değiştir</span></div>
+        <div class="li" style="grid-template-columns:1fr auto auto"><div><b>Ollama · localhost:11434</b><small>3 model bulundu</small></div><span class="st2">Çalışıyor</span><span class="lbtn">Dene</span></div>
+      </div></div>
+    <div class="grp"><div class="list"><div class="li" style="grid-template-columns:1fr auto"><div><b>Kopyalanan YouTube bağlantılarını sor</b><small>Kapalıyken bağlantı yalnız başlatıcıda önerilir.</small></div><span class="toggle"></span></div></div></div>
+  </div>
+</div>
+
+<div class="notes">
+  <div><b>Renk.</b> Koyu: yazı #EDEBE7 (15,5:1), ikincil #A3A19C (7,1:1), ipucu #8A8883 (#1F1F22 üstünde 4,6:1; eski #76746F 3,5:1 idi). Açık: ipucu #6F6C66.</div>
+  <div><b>Durum biçimi.</b> Oynatılan: 4 px dolu. Çevrilmiş: 2 px düz hat. Çevriliyor: 2 px kesikli + boş halka. Hata: tek kırmızı nokta. Yeşil "çalışıyor" noktası yok: sorunsuz hâl sessizdir.</div>
+  <div><b>Yazı.</b> egui ipucu yok, alt-piksel yok: 12 px gri yazı bulanıklaşır. En küçük boyut 13 px; ikincil 13/18, 400.</div>
+  <div><b>Altyazı kalkışı.</b> Krom açılınca altyazı o anki satır bitince kalkar; okunan yazı gözün altından kaymaz.</div>
+</div>
+</div>
+<script>
+(function(){var d=document.querySelector('.doc');function f(){d.style.zoom=Math.min(1,(window.innerWidth-32)/960);}f();addEventListener('resize',f);})();
+</script>
+</body>
+</html>
