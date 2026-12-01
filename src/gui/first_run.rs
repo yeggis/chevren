@@ -266,7 +266,8 @@ impl FirstRun {
                 [w, 32.0],
                 egui::TextEdit::singleline(&mut self.key)
                     .password(true)
-                    .hint_text(text::FIRST_KEY_HINT),
+                    .hint_text(text::FIRST_KEY_HINT)
+                    .vertical_align(egui::Align::Center),
             );
             if edit.changed() {
                 self.test = KeyTest::Idle;

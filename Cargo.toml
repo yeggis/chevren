@@ -33,7 +33,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 eframe = { version = "0.32.3", optional = true, default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "accesskit"] }
 egui-phosphor = { version = "0.10", optional = true }
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg"] }
-arboard = { version = "3", optional = true, default-features = false }
+arboard = { version = "3", optional = true, default-features = false, features = ["wayland-data-control"] }
 libloading = { version = "0.8", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -51,13 +51,13 @@ pub fn label(s: impl Into<String>) -> RichText {
 }
 
 pub const URL_HINT: &str = "YouTube bağlantısını yapıştır";
-pub const OPEN: &str = "Aç";
+pub const OPEN: &str = "İzle";
 pub const BAD_LINK: &str = "Bu bir YouTube bağlantısı değil.";
 /// Windows: the embedded player does not exist there.
 pub const NO_PLAYBACK: &str = "Bu sistemde video oynatma yok; çeviri yalnız dosyaya yazılır.";
 
 // Connection tests (`gui::connect`).
-pub const CONNECT_BAD_KEY: &str = "Anahtar kabul edilmedi.";
+pub const CONNECT_BAD_KEY: &str = "Bu anahtar kabul edilmedi. Kopyalarken eksik kalmış olabilir.";
 pub const CONNECT_NETWORK: &str = "Bağlantı kurulamadı.";
 
 // Launcher.

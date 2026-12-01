@@ -128,6 +128,16 @@ fn prev_lang(cache: &Cache, l: &Listing) -> Option<String> {
         .cloned()
 }
 
+/// Ids whose thumbnail fetch failed in this process.
+fn failed_fetches() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
+    static FAILED: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    FAILED
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
 enum Msg {
     List(Result<Vec<Listing>, ()>),
     Thumb(String, Option<egui::ColorImage>),
@@ -241,12 +251,20 @@ impl Launcher {
                 .ok();
             for id in ids {
                 let path = cache.thumb_path(&id);
+                let skip = failed_fetches().contains(&id);
                 if !path.is_file()
                     && link::is_video_id(&id)
+                    && !skip
                     && let Some(rt) = &rt
                 {
-                    // A missing thumbnail stays missing; the row keeps its placeholder.
-                    let _ = rt.block_on(crate::cache::fetch_thumbnail(&id, &path));
+                    // A missing thumbnail stays missing; the row keeps its placeholder
+                    // and, offline, is not asked for again until the program restarts.
+                    if rt
+                        .block_on(crate::cache::fetch_thumbnail(&id, &path))
+                        .is_err()
+                    {
+                        let _ = failed_fetches().insert(id.clone());
+                    }
                 }
                 let img = decode_thumbnail(&path);
                 if tx.send(Msg::Thumb(id, img)).is_err() {
@@ -306,6 +324,8 @@ impl Launcher {
             self.input.clear();
             self.error = None;
             action = Some(open(r.url, r.start_secs));
+            // The focused field must not also take the pasted text.
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
         }
 
         let was_menu = self.menu_open.take();
@@ -366,6 +386,7 @@ impl Launcher {
                 [w, 40.0],
                 egui::TextEdit::singleline(&mut self.input)
                     .hint_text(text::URL_HINT)
+                    .vertical_align(egui::Align::Center)
                     .margin(egui::Margin::symmetric(12, 10)),
             );
             if self.want_focus && self.confirm_delete.is_none() {
