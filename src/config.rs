@@ -33,6 +33,8 @@ pub enum ConfigError {
     Parse(String),
     #[error("no translation engine configured")]
     NoEngine,
+    #[error("{}", messages::err_app_file(.0))]
+    AppFile(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -730,7 +732,17 @@ impl Config {
             return Ok(Config::default());
         }
         let text = std::fs::read_to_string(path)?;
-        toml::from_str(&text).map_err(|e| ConfigError::Parse(describe_toml_error(&e, &text)))
+        let mut cfg: Config = toml::from_str(&text)
+            .map_err(|e| ConfigError::Parse(describe_toml_error(&e, &text)))?;
+        // GUI-managed engines live beside config.toml; config.toml is never written.
+        let app = crate::app_settings::AppSettings::load(
+            &crate::app_settings::AppSettings::path_beside(path),
+        )
+        .map_err(ConfigError::AppFile)?;
+        if let Some(engines) = app.engines {
+            cfg.engines = engines;
+        }
+        Ok(cfg)
     }
 
     pub fn with_langs(mut self, from: Option<String>, to: Option<String>) -> Config {

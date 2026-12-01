@@ -1,0 +1,162 @@
+//! GUI-owned settings (`app.toml`, beside `config.toml`). The program never
+//! writes `config.toml`; engines and keys edited in the GUI live here.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const APP_FILE: &str = "app.toml";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Theme {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub engines: Option<Vec<crate::config::EngineConfig>>,
+    pub external_player: bool,
+    pub clipboard_watch: bool,
+    pub theme: Theme,
+    pub reduce_motion: bool,
+    pub default_from: Option<String>,
+    pub default_to: Option<String>,
+}
+
+impl AppSettings {
+    /// `app.toml` in the same folder as `config_path`.
+    pub fn path_beside(config_path: &Path) -> PathBuf {
+        config_path.with_file_name(APP_FILE)
+    }
+
+    /// A missing file is the defaults; an unreadable or invalid one is an
+    /// error (never silently ignored). The message carries no file content.
+    pub fn load(path: &Path) -> Result<AppSettings, String> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(AppSettings::default());
+            }
+            Err(e) => return Err(e.kind().to_string()),
+        };
+        toml::from_str(&text).map_err(|e| match e.span() {
+            Some(span) => {
+                let start = span.start.min(text.len());
+                let line = text.as_bytes()[..start]
+                    .iter()
+                    .filter(|b| **b == b'\n')
+                    .count()
+                    + 1;
+                format!("satır {line}")
+            }
+            None => "geçersiz".to_string(),
+        })
+    }
+
+    /// Owner-only (0600) atomic write: temp file beside `path`, then rename.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".{}.tmp", std::process::id()));
+        let tmp = PathBuf::from(tmp);
+        let _ = std::fs::remove_file(&tmp); // a stale file would keep its old mode
+        crate::private_file::write_private(&tmp, &text)?;
+        std::fs::rename(&tmp, path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, ConfigError, EngineConfig};
+
+    const ENGINE_CFG: &str = "[[engines]]\nkind = \"openai_compat\"\nmodels = [\"a\"]\nbase_url = \"http://localhost:11434/v1\"\n";
+
+    fn engine(model: &str) -> EngineConfig {
+        let cfg: Config = toml::from_str(&format!(
+            "[[engines]]\nkind = \"openai_compat\"\nmodels = [\"{model}\"]\nbase_url = \"http://localhost:1/v1\"\n"
+        ))
+        .unwrap();
+        cfg.engines[0].clone()
+    }
+
+    #[test]
+    fn app_toml_engines_override_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        std::fs::write(&cfgp, ENGINE_CFG).unwrap();
+        let s = AppSettings {
+            engines: Some(vec![engine("zzz")]),
+            ..Default::default()
+        };
+        s.save(&AppSettings::path_beside(&cfgp)).unwrap();
+        let cfg = Config::load_or_init(&cfgp).unwrap();
+        assert_eq!(cfg.engines.len(), 1);
+        assert_eq!(cfg.engines[0].models, vec!["zzz".to_string()]);
+    }
+
+    #[test]
+    fn missing_app_toml_keeps_config_engines() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        std::fs::write(&cfgp, ENGINE_CFG).unwrap();
+        let cfg = Config::load_or_init(&cfgp).unwrap();
+        assert_eq!(cfg.engines[0].models, vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn broken_app_toml_is_reported_not_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        std::fs::write(&cfgp, ENGINE_CFG).unwrap();
+        std::fs::write(dir.path().join(APP_FILE), "engines = [[[\nSECRET").unwrap();
+        let err = Config::load_or_init(&cfgp).unwrap_err();
+        assert!(matches!(err, ConfigError::AppFile(_)));
+        assert!(!err.to_string().contains("SECRET"));
+    }
+
+    #[test]
+    fn config_toml_untouched_after_app_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        std::fs::write(&cfgp, ENGINE_CFG).unwrap();
+        let before = std::fs::read(&cfgp).unwrap();
+        AppSettings {
+            theme: Theme::Dark,
+            engines: Some(vec![engine("q")]),
+            ..Default::default()
+        }
+        .save(&AppSettings::path_beside(&cfgp))
+        .unwrap();
+        assert_eq!(std::fs::read(&cfgp).unwrap(), before);
+        let back = AppSettings::load(&AppSettings::path_beside(&cfgp)).unwrap();
+        assert_eq!(back.theme, Theme::Dark);
+    }
+
+    #[cfg(unix)]
+    mod unix {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        #[test]
+        fn app_toml_written_private() {
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path().join(APP_FILE);
+            // An existing world-readable file is replaced by a 0600 one.
+            std::fs::write(&p, "").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+            AppSettings::default().save(&p).unwrap();
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+}

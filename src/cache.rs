@@ -99,6 +99,58 @@ pub struct Meta {
     /// Where each language's cues came from: channel, auto, whisper or mixed.
     #[serde(default)]
     pub kinds: BTreeMap<String, String>,
+    /// Playback position in seconds (resume point for the GUI).
+    #[serde(default)]
+    pub position_secs: u64,
+    /// Thumbnail file name inside the video folder.
+    #[serde(default)]
+    pub thumbnail: Option<String>,
+    /// Video length in seconds, when known.
+    #[serde(default)]
+    pub duration_secs: Option<u64>,
+}
+
+/// Thumbnail size cap in bytes.
+pub const THUMB_MAX_BYTES: usize = 512 * 1024;
+
+/// Downloads the video's `mqdefault.jpg` to `dest` (atomically, size-capped).
+pub async fn fetch_thumbnail(video_id: &str, dest: &Path) -> Result<(), String> {
+    fetch_thumbnail_from("https://i.ytimg.com", video_id, dest).await
+}
+
+async fn fetch_thumbnail_from(base_url: &str, video_id: &str, dest: &Path) -> Result<(), String> {
+    if !crate::link::is_video_id(video_id) {
+        return Err(messages::ERR_THUMB_ID.into());
+    }
+    let url = format!(
+        "{}/vi/{video_id}/mqdefault.jpg",
+        base_url.trim_end_matches('/')
+    );
+    let fail = |e: &dyn std::fmt::Display| messages::err_thumb_fetch(&e.to_string());
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| fail(&e))?;
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| fail(&e.without_url()))?;
+    if resp
+        .content_length()
+        .is_some_and(|n| n > THUMB_MAX_BYTES as u64)
+    {
+        return Err(messages::ERR_THUMB_SIZE.into());
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| fail(&e.without_url()))? {
+        if data.len() + chunk.len() > THUMB_MAX_BYTES {
+            return Err(messages::ERR_THUMB_SIZE.into());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    write_atomic(dest, &data).map_err(|e| fail(&e))
 }
 
 /// One row of `cache list`.
@@ -111,6 +163,10 @@ pub struct Listing {
     pub bytes: u64,
     /// A path-based local id from before content ids (no `meta.json`).
     pub legacy: bool,
+    pub position_secs: u64,
+    /// Full path of the thumbnail, when the meta names one that exists.
+    pub thumbnail: Option<PathBuf>,
+    pub duration_secs: Option<u64>,
 }
 
 /// What `cache rm` deleted.
@@ -310,6 +366,27 @@ impl Cache {
         write_atomic(&self.meta_path(video_id), &json)
     }
 
+    /// Saves the playback position; keeps every other meta field. No-op
+    /// error-free path is not taken: a video without `meta.json` is an error.
+    pub fn set_position(&self, video_id: &str, secs: u64) -> io::Result<()> {
+        let Some(mut m) = self.read_meta(video_id) else {
+            return Err(not_found(messages::err_cache_not_found(video_id)));
+        };
+        m.position_secs = secs;
+        let json = serde_json::to_vec_pretty(&m).map_err(io::Error::other)?;
+        write_atomic(&self.meta_path(video_id), &json)
+    }
+
+    /// Whether `<lang>.prev.srt` exists (a restorable earlier version).
+    pub fn has_prev(&self, video_id: &str, lang: &str) -> bool {
+        self.lang_file(video_id, lang, ".prev.srt").is_file()
+    }
+
+    /// Where the video's thumbnail is kept.
+    pub fn thumb_path(&self, video_id: &str) -> PathBuf {
+        self.video_dir(video_id).join("thumb.jpg")
+    }
+
     /// Turns a video id, YouTube URL or local file into a cache id. Pure
     /// except for reading a local file's bytes; never touches the network.
     pub fn resolve_id(&self, arg: &str) -> io::Result<String> {
@@ -352,12 +429,23 @@ impl Cache {
             langs.sort();
             let meta = self.read_meta(&id);
             let legacy = meta.is_none() && id.starts_with("local-");
+            let position_secs = meta.as_ref().map_or(0, |m| m.position_secs);
+            let duration_secs = meta.as_ref().and_then(|m| m.duration_secs);
+            let thumbnail = meta
+                .as_ref()
+                .and_then(|m| m.thumbnail.as_deref())
+                .filter(|n| !n.contains(['/', '\\']) && *n != "..")
+                .map(|n| entry.path().join(n))
+                .filter(|p| p.is_file());
             out.push(Listing {
                 id,
                 meta,
                 langs,
                 bytes,
                 legacy,
+                position_secs,
+                thumbnail,
+                duration_secs,
             });
         }
         out.sort_by(|a, b| {
@@ -1145,5 +1233,83 @@ mod tests {
     fn time_formats_as_utc() {
         assert_eq!(format_time(0), "1970-01-01 00:00");
         assert_eq!(format_time(1_796_000_000), "2026-11-30 00:53");
+    }
+}
+
+#[cfg(test)]
+mod gui_fields_tests {
+    use super::*;
+
+    #[test]
+    fn old_meta_without_position_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path().to_path_buf());
+        let vd = c.video_dir_of("abcdefghijk");
+        fs::create_dir_all(&vd).unwrap();
+        fs::write(
+            vd.join("meta.json"),
+            br#"{"title":"t","source":"s","created":1,"updated":2}"#,
+        )
+        .unwrap();
+        let m = c.read_meta("abcdefghijk").unwrap();
+        assert_eq!((m.position_secs, m.thumbnail), (0, None));
+        c.set_position("abcdefghijk", 42).unwrap();
+        assert_eq!(c.read_meta("abcdefghijk").unwrap().position_secs, 42);
+        assert_eq!(c.listing().unwrap()[0].position_secs, 42);
+    }
+
+    #[test]
+    fn has_prev_sees_prev_srt() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path().to_path_buf());
+        let vd = c.video_dir_of("abcdefghijk");
+        fs::create_dir_all(&vd).unwrap();
+        assert!(!c.has_prev("abcdefghijk", "tr"));
+        fs::write(vd.join("tr.prev.srt"), b"x").unwrap();
+        assert!(c.has_prev("abcdefghijk", "tr"));
+        assert!(!c.has_prev("abcdefghijk", "en"));
+    }
+
+    #[tokio::test]
+    async fn thumbnail_rejects_oversize() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; 600 * 1024]))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("thumb.jpg");
+        assert!(
+            fetch_thumbnail_from(&server.uri(), "abcdefghijk", &dest)
+                .await
+                .is_err()
+        );
+        assert!(!dest.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn thumbnail_ok_and_bad_id() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/vi/abcdefghijk/mqdefault.jpg"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![7u8; 1000]))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("thumb.jpg");
+        fetch_thumbnail_from(&server.uri(), "abcdefghijk", &dest)
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&dest).unwrap().len(), 1000);
+        assert!(
+            fetch_thumbnail_from(&server.uri(), "../etc/passwd", &dest)
+                .await
+                .is_err()
+        );
     }
 }

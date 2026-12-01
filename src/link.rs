@@ -41,7 +41,7 @@ pub fn is_chevren_link(input: &str) -> bool {
     input.starts_with("chevren://")
 }
 
-fn is_video_id(s: &str) -> bool {
+pub fn is_video_id(s: &str) -> bool {
     s.len() == 11
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')

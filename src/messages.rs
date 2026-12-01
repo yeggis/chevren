@@ -138,6 +138,14 @@ pub fn kind_label(kind: &str) -> &str {
         other => other,
     }
 }
+pub fn err_app_file(detail: &str) -> String {
+    format!("app.toml okunamadı ({detail}); dosyayı düzelt ya da sil")
+}
+pub const ERR_THUMB_ID: &str = "küçük resim için geçersiz video kimliği";
+pub const ERR_THUMB_SIZE: &str = "küçük resim çok büyük";
+pub fn err_thumb_fetch(detail: &str) -> String {
+    format!("küçük resim indirilemedi: {detail}")
+}
 pub fn err_cache_not_found(id: &str) -> String {
     format!("önbellekte \"{id}\" yok; `chevren cache list` ile bak")
 }
