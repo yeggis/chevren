@@ -393,12 +393,35 @@ async fn main() -> ExitCode {
             };
             let (input, link_start) = if chevren::link::is_chevren_link(&input) {
                 match chevren::link::parse_chevren_url(&input) {
+                    // Browser links always go to the window: the running one,
+                    // or a new one that opens with the link.
+                    #[cfg(feature = "gui")]
+                    Ok(_) => {
+                        if chevren::gui::single::try_forward(&input) {
+                            return ExitCode::SUCCESS;
+                        }
+                        return chevren::gui::run_gui(Some(input));
+                    }
+                    #[cfg(not(feature = "gui"))]
                     Ok(r) => (r.url, Some(r.start_secs)),
                     Err(e) => return fail_for(Some(&input), e),
                 }
             } else {
                 (input, None)
             };
+            // A plain URL joins the running window; with options, or when no
+            // window runs, it stays a command-line run.
+            #[cfg(feature = "gui")]
+            if cli.from.is_none()
+                && cli.to.is_none()
+                && cli.start.is_none()
+                && !cli.no_play
+                && !cli.refresh
+                && !cli.refresh_whisper
+                && chevren::gui::single::try_forward(&input)
+            {
+                return ExitCode::SUCCESS;
+            }
             let from_link = link_start.is_some();
             let opts = RunOptions {
                 no_play: cli.no_play,

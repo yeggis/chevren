@@ -220,6 +220,8 @@ The script makes no network requests and collects nothing. It updates itself thr
 
 `chevren setup` registers chevren as the handler of `chevren://` links for your user (no root): it writes `~/.local/share/applications/chevren-url.desktop` and runs `xdg-mime default`. After that the YouTube button (see above) opens the video in mpv at the time you paused it. `chevren setup --remove` undoes it. Linux only.
 
+One window per user (Linux): while the chevren window is open, `chevren <URL>` and `chevren://` links go to that window instead of starting a second program; a `chevren://` link with no window open opens the window with it. `chevren <URL>` with options (`--from`, `--to`, `--start`, `--no-play`, `--refresh…`) always runs in the terminal.
+
 ```sh
 chevren setup                       # register chevren:// links
 chevren 'chevren://open?v=jNQXAC9IVRw&t=5'   # what the button does (t = start second)

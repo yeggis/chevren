@@ -108,6 +108,8 @@ pub const ERR_NO_ENGINE: &str = "çeviri motoru ayarlı değil; ayar dosyasını
 pub const ERR_YTDLP_MISSING: &str = "yt-dlp bulunamadı; kurup tekrar dene";
 pub const ERR_MPV_MISSING: &str = "mpv bulunamadı; kurup tekrar dene (ya da --no-play kullan)";
 pub const ERR_PLAYER_UNSUPPORTED: &str = "oynatıcı bu platformda desteklenmiyor; --no-play kullan";
+/// GUI: shown when libmpv is missing and the video opens in a separate mpv window.
+pub const INFO_VIDEO_EXTERNAL: &str = "Video ayrı pencerede açıldı.";
 pub const INFO_FIRST_SUB: &str = "ilk altyazı";
 pub const INFO_INTERRUPTED: &str =
     "kesildi: sonlandırma sinyali alındı; çevrilen kısım önbellekte, sonraki açılışta sürer.";

@@ -220,6 +220,8 @@ Betik ağ isteği yapmaz, veri toplamaz. Dosyadaki `@version` yükseldikçe Viol
 
 `chevren setup`, chevren'i kullanıcın için `chevren://` bağlantılarının işleyicisi olarak kaydeder (root gerekmez): `~/.local/share/applications/chevren-url.desktop` dosyasını yazar ve `xdg-mime default` çalıştırır. Sonra YouTube düğmesi videoyu, durdurduğun saniyeden mpv'de açar. `chevren setup --remove` geri alır. Yalnız Linux.
 
+Kullanıcı başına tek pencere (Linux): chevren penceresi açıkken `chevren <URL>` ve `chevren://` bağlantıları ikinci bir program açmaz, o pencereye gider; pencere kapalıyken `chevren://` bağlantısı pencereyi o bağlantıyla açar. Seçenekli `chevren <URL>` (`--from`, `--to`, `--start`, `--no-play`, `--refresh…`) her zaman terminalde çalışır.
+
 ```sh
 chevren setup                       # chevren:// bağlantılarını kaydet
 chevren 'chevren://open?v=jNQXAC9IVRw&t=5'   # düğmenin yaptığı (t = başlangıç saniyesi)
