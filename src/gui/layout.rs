@@ -71,12 +71,13 @@ pub fn fits_clear_of_band(y: f32, h: f32, band: Rect) -> bool {
 }
 
 /// The `size` popover for a button at `anchor`: right edges aligned, the
-/// bottom `EDGE` above the button, everything kept `POP_MARGIN` inside
+/// bottom `EDGE` above `seek_top` (the top of the seek bar, which the box
+/// never covers, as on YouTube), everything kept `POP_MARGIN` inside
 /// `window`. When it is taller than the room above the button its height
 /// shrinks (the content scrolls); on a very narrow window its width does.
 /// It never looks at the subtitle: the subtitle is lifted over it instead
 /// (see [`popover_lift`]).
-pub fn popover_rect(anchor: Rect, size: Vec2, window: Rect) -> Rect {
+pub fn popover_rect(anchor: Rect, size: Vec2, window: Rect, seek_top: f32) -> Rect {
     let max_w = (window.width() - 2.0 * POP_MARGIN).max(0.0);
     let w = size.x.min(max_w);
     let left = (anchor.right() - w).clamp(
@@ -84,7 +85,7 @@ pub fn popover_rect(anchor: Rect, size: Vec2, window: Rect) -> Rect {
         (window.right() - POP_MARGIN - w).max(window.left() + POP_MARGIN),
     );
     let top_limit = window.top() + POP_MARGIN;
-    let bottom = (anchor.top() - EDGE)
+    let bottom = (seek_top.min(anchor.top()) - EDGE)
         .min(window.bottom() - POP_MARGIN)
         .max(top_limit);
     let h = size.y.min(bottom - top_limit).max(0.0);
@@ -265,6 +266,11 @@ mod tests {
         assert!(subtitle_band(720.0, w, 2, &lifted).bottom() < two.bottom() - 90.0);
     }
 
+    /// The seek bar's top, as the player lays it out (72 px bar, track at +6).
+    fn seek_top_in(wh: f32) -> f32 {
+        wh - 72.0 + 6.0
+    }
+
     fn anchor_in(ww: f32, wh: f32) -> Rect {
         Rect::from_min_size(pos2(ww - 140.0, wh - 56.0), vec2(80.0, 32.0))
     }
@@ -282,15 +288,17 @@ mod tests {
             let win = window(ww, wh);
             let anchor = anchor_in(ww, wh);
             for size in [vec2(300.0, 224.0), vec2(340.0, 420.0), vec2(400.0, 900.0)] {
-                let r = popover_rect(anchor, size, win);
+                let r = popover_rect(anchor, size, win, seek_top_in(wh));
                 assert!(
                     (r.right() - anchor.right()).abs() < 0.01,
                     "{ww}x{wh}: {r:?}"
                 );
+                // Just above the seek bar, never over it.
                 assert!(
-                    (r.bottom() - (anchor.top() - EDGE)).abs() < 0.01,
+                    (r.bottom() - (seek_top_in(wh) - EDGE)).abs() < 0.01,
                     "{ww}x{wh}: {r:?}"
                 );
+                assert!(r.bottom() <= seek_top_in(wh), "{ww}x{wh}: {r:?}");
                 assert!(r.left() >= POP_MARGIN - 0.01 && r.right() <= ww - POP_MARGIN + 0.01);
                 assert!(r.top() >= POP_MARGIN - 0.01, "{r:?}");
             }
@@ -303,8 +311,8 @@ mod tests {
         // over the bar. The box stays on its button, whatever the band does.
         let win = window(1920.0, 1080.0);
         let anchor = anchor_in(1920.0, 1080.0);
-        let r = popover_rect(anchor, vec2(300.0, 224.0), win);
-        assert!(anchor.top() - r.bottom() <= 12.0, "{r:?}");
+        let r = popover_rect(anchor, vec2(300.0, 224.0), win, seek_top_in(1080.0));
+        assert!(seek_top_in(1080.0) - r.bottom() <= 12.0, "{r:?}");
     }
 
     #[test]
@@ -312,18 +320,21 @@ mod tests {
         let win = window(400.0, 300.0);
         // Button near the left edge: the box cannot hang out of the window.
         let anchor = Rect::from_min_size(pos2(20.0, 250.0), vec2(80.0, 32.0));
-        let r = popover_rect(anchor, vec2(340.0, 200.0), win);
+        let r = popover_rect(anchor, vec2(340.0, 200.0), win, seek_top_in(300.0));
         assert!((r.left() - POP_MARGIN).abs() < 0.01, "{r:?}");
         // Narrower than the box: the width shrinks.
-        let r = popover_rect(anchor, vec2(500.0, 200.0), win);
+        let r = popover_rect(anchor, vec2(500.0, 200.0), win, seek_top_in(300.0));
         assert!(
             (r.width() - (400.0 - 2.0 * POP_MARGIN)).abs() < 0.01,
             "{r:?}"
         );
         // Too tall: the height shrinks and the box stays on the button.
-        let r = popover_rect(anchor, vec2(300.0, 900.0), win);
+        let r = popover_rect(anchor, vec2(300.0, 900.0), win, seek_top_in(300.0));
         assert!((r.top() - POP_MARGIN).abs() < 0.01, "{r:?}");
-        assert!((r.bottom() - (anchor.top() - EDGE)).abs() < 0.01, "{r:?}");
+        assert!(
+            (r.bottom() - (seek_top_in(300.0) - EDGE)).abs() < 0.01,
+            "{r:?}"
+        );
     }
 
     #[test]
@@ -338,7 +349,7 @@ mod tests {
             let win = window(ww, wh);
             let anchor = anchor_in(ww, wh);
             for size in [vec2(300.0, 224.0), vec2(340.0, 420.0)] {
-                let pop = popover_rect(anchor, size, win);
+                let pop = popover_rect(anchor, size, win, seek_top_in(wh));
                 let band_for = |extra: u32| {
                     let mut st = style.clone();
                     st.controls_px += extra;

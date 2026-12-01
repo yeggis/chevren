@@ -29,6 +29,8 @@ use crate::player::mpv::{Dims, place};
 use crate::subtitle_overrides::{FONT_SIZE_MAX, FONT_SIZE_MIN, MARGIN_MAX};
 
 const BAR_H: f32 = 72.0;
+/// The seek track starts this far below the bar's top.
+const SEEK_TOP: f32 = 6.0;
 const TOP_H: f32 = 56.0;
 const SIDE: f32 = 16.0;
 const BTN: f32 = 32.0;
@@ -907,7 +909,7 @@ impl PlayerUi {
                 // Bottom: progress
                 let dur = media.duration.filter(|d| *d > 0.0);
                 let track = Rect::from_min_max(
-                    pos2(win.left() + SIDE, bar.top() + 6.0),
+                    pos2(win.left() + SIDE, bar.top() + SEEK_TOP),
                     pos2(win.right() - SIDE, bar.top() + 22.0),
                 );
                 let line_y = track.center().y;
@@ -1323,7 +1325,13 @@ impl PlayerUi {
         if anchor == Rect::NOTHING {
             return None;
         }
-        Some(popover_rect(anchor, size, win)).filter(|r| r.height() >= 1.0)
+        Some(popover_rect(
+            anchor,
+            size,
+            win,
+            win.bottom() - BAR_H + SEEK_TOP,
+        ))
+        .filter(|r| r.height() >= 1.0)
     }
 
     /// The subtitle style with `extra` more px of room above the controls.
