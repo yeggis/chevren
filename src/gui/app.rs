@@ -41,6 +41,12 @@ fn detached_props(
     ]
 }
 
+/// The volume (percent) after a step of `step` from `before`, as mpv clamps it
+/// (`volume-max` is 130 by default); `None` while the volume is not known.
+fn volume_after(before: Option<f64>, step: f64) -> Option<u32> {
+    before.map(|v| (v + step).clamp(0.0, 130.0).round() as u32)
+}
+
 /// How the video is shown.
 enum Playback {
     /// libmpv inside this window.
@@ -646,18 +652,21 @@ impl GuiApp {
                 self.ui.note_seek();
             }
             Cmd::Volume(d) => {
+                // The toast shows what mpv will have: its last report plus the
+                // step (reading the property back would wait for the core).
+                let before = self.embedded().and_then(|m| m.property_f64("volume"));
                 self.mpv(&["add", "volume", &d.to_string()]);
-                if let Some(v) = self.embedded().and_then(|m| m.property_f64("volume")) {
-                    self.ui.toast(text::toast_volume(v.round().max(0.0) as u32));
+                if let Some(v) = volume_after(before, f64::from(d)) {
+                    self.ui.toast(text::toast_volume(v));
                 }
             }
             Cmd::ToggleMute => {
-                self.mpv(&["cycle", "mute"]);
-                if self
+                let was = self
                     .embedded()
                     .and_then(|m| m.property_flag("mute"))
-                    .unwrap_or(false)
-                {
+                    .unwrap_or(false);
+                self.mpv(&["cycle", "mute"]);
+                if !was {
                     self.ui.toast(text::TOAST_MUTED);
                 }
             }
@@ -666,12 +675,12 @@ impl GuiApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!on));
             }
             Cmd::ToggleSubs => {
-                self.mpv(&["cycle", "sub-visibility"]);
-                let on = self
+                let was = self
                     .embedded()
                     .and_then(|m| m.property_flag("sub-visibility"))
                     .unwrap_or(true);
-                self.ui.toast(if on {
+                self.mpv(&["cycle", "sub-visibility"]);
+                self.ui.toast(if !was {
                     text::TOAST_SUBS_ON
                 } else {
                     text::TOAST_SUBS_OFF
@@ -1180,6 +1189,14 @@ mod status_tests {
 
 #[cfg(test)]
 mod detached_tests {
+    #[test]
+    fn volume_toast_follows_the_step_and_mpvs_clamp() {
+        assert_eq!(volume_after(Some(100.0), 5.0), Some(105));
+        assert_eq!(volume_after(Some(2.0), -5.0), Some(0));
+        assert_eq!(volume_after(Some(128.0), 5.0), Some(130));
+        assert_eq!(volume_after(None, 5.0), None);
+    }
+
     use super::*;
     use crate::player::mpv::Dims;
 

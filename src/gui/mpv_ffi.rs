@@ -50,10 +50,22 @@ pub const MPV_EVENT_FILE_LOADED: c_int = 8;
 /// `mpv_end_file_reason` of a redirect: the entry was replaced by others
 /// of the same playlist (a link that expands), not a failed load.
 pub const MPV_END_FILE_REASON_REDIRECT: c_int = 5;
+/// `MPV_EVENT_COMMAND_REPLY`: the result of an async command.
+pub const MPV_EVENT_COMMAND_REPLY: c_int = 5;
+/// `MPV_EVENT_PROPERTY_CHANGE`: an observed property has a new value.
+pub const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
 /// `MPV_FORMAT_FLAG` (a C int, 0 or 1).
 pub const MPV_FORMAT_FLAG: c_int = 3;
 /// `MPV_FORMAT_DOUBLE`.
 pub const MPV_FORMAT_DOUBLE: c_int = 5;
+
+/// `mpv_event_property` (payload of a property change).
+#[repr(C)]
+pub struct MpvEventProperty {
+    pub name: *const c_char,
+    pub format: c_int,
+    pub data: *mut c_void,
+}
 
 /// Head of `mpv_event` (the payload pointer is never read).
 #[repr(C)]
@@ -73,12 +85,14 @@ pub struct MpvLib {
     pub initialize: unsafe extern "C" fn(*mut MpvHandle) -> c_int,
     pub set_option_string:
         unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int,
-    pub command: unsafe extern "C" fn(*mut MpvHandle, *mut *const c_char) -> c_int,
+    /// The only way the window gives mpv a command: it never waits for the
+    /// core. A synchronous call from the UI thread can deadlock with the
+    /// video output, which waits for that same thread to render a frame.
+    pub command_async: unsafe extern "C" fn(*mut MpvHandle, u64, *mut *const c_char) -> c_int,
+    pub observe_property: unsafe extern "C" fn(*mut MpvHandle, u64, *const c_char, c_int) -> c_int,
     pub terminate_destroy: unsafe extern "C" fn(*mut MpvHandle),
     pub wait_event: unsafe extern "C" fn(*mut MpvHandle, f64) -> *mut MpvEvent,
     pub wakeup: unsafe extern "C" fn(*mut MpvHandle),
-    pub get_property:
-        unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int,
     pub render_context_create: unsafe extern "C" fn(
         *mut *mut MpvRenderContext,
         *mut MpvHandle,
@@ -126,11 +140,11 @@ impl MpvLib {
             create: sym!(b"mpv_create\0"),
             initialize: sym!(b"mpv_initialize\0"),
             set_option_string: sym!(b"mpv_set_option_string\0"),
-            command: sym!(b"mpv_command\0"),
+            command_async: sym!(b"mpv_command_async\0"),
+            observe_property: sym!(b"mpv_observe_property\0"),
             terminate_destroy: sym!(b"mpv_terminate_destroy\0"),
             wait_event: sym!(b"mpv_wait_event\0"),
             wakeup: sym!(b"mpv_wakeup\0"),
-            get_property: sym!(b"mpv_get_property\0"),
             render_context_create: sym!(b"mpv_render_context_create\0"),
             render_context_render: sym!(b"mpv_render_context_render\0"),
             render_context_update: sym!(b"mpv_render_context_update\0"),
@@ -167,6 +181,18 @@ impl MpvLib {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window's thread must never wait for the mpv core (a synchronous
+    /// call can deadlock with the video output, which waits for that thread).
+    /// The bindings therefore do not even resolve the blocking entry points.
+    #[test]
+    fn no_blocking_entry_point_is_bound() {
+        let src = include_str!("mpv_ffi.rs");
+        for blocking in ["command", "get_property", "set_property", "command_string"] {
+            let needle = format!("b\"mpv_{blocking}\\0\"");
+            assert!(!src.contains(&needle), "{blocking} is bound");
+        }
+    }
 
     #[test]
     fn load_reports_missing_library() {

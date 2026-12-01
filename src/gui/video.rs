@@ -10,6 +10,7 @@ use eframe::egui;
 use eframe::glow::{self, HasContext};
 
 use super::mpv_ffi::*;
+use super::props::{OBSERVED, ObservedAs, PropCache, PropValue};
 use super::session::{LoadGate, PlayRequest, PlayerCommand};
 
 /// Options every embedded instance gets (a caller's `opts` are applied after).
@@ -41,6 +42,8 @@ pub struct EmbeddedMpv {
     /// Reads mpv events; stopped and joined before the handle is destroyed.
     events_stop: Arc<AtomicBool>,
     events_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Observed properties, kept current by the event thread.
+    props: Arc<PropCache>,
 }
 
 /// Holds the (lifetime-erased) GL loader only while `mpv_render_context_create`
@@ -165,7 +168,8 @@ impl EmbeddedMpv {
             destroy(&lib);
             return Err(e);
         }
-        let repaint = Box::into_raw(Box::new(repaint));
+        let repaint_ctx = repaint;
+        let repaint = Box::into_raw(Box::new(repaint_ctx.clone()));
         // SAFETY: valid render context; `repaint` outlives it (see Drop).
         unsafe {
             (lib.render_context_set_update_callback)(
@@ -174,20 +178,34 @@ impl EmbeddedMpv {
                 repaint as *mut c_void,
             )
         };
+        let props = Arc::new(PropCache::default());
+        for (name, kind) in OBSERVED {
+            let format = match kind {
+                ObservedAs::Num => MPV_FORMAT_DOUBLE,
+                ObservedAs::Flag => MPV_FORMAT_FLAG,
+            };
+            if let Ok(n) = MpvLib::cstring(name) {
+                // SAFETY: valid handle and NUL-terminated name; the call only
+                // registers the observer (no wait on the core).
+                unsafe { (lib.observe_property)(handle, 0, n.as_ptr(), format) };
+            }
+        }
         let gate = Arc::new(LoadGate::default());
         let events_stop = Arc::new(AtomicBool::new(false));
         let events_thread = {
             let (lib, gate, stop) = (lib.clone(), gate.clone(), events_stop.clone());
+            let (props, ctx) = (props.clone(), repaint_ctx.clone());
             let raw = handle as usize;
             std::thread::Builder::new()
                 .name("chevren-mpv-events".into())
-                .spawn(move || read_events(&lib, raw as *mut MpvHandle, &gate, &stop))
+                .spawn(move || read_events(&lib, raw as *mut MpvHandle, &gate, &stop, &props, &ctx))
                 .ok()
         };
         Ok(EmbeddedMpv {
             gate,
             events_stop,
             events_thread: Mutex::new(events_thread),
+            props,
             lib,
             handle,
             render: AtomicPtr::new(render),
@@ -197,6 +215,9 @@ impl EmbeddedMpv {
         })
     }
 
+    /// Queues one mpv command and returns at once; mpv runs it on its own
+    /// thread. Never waits for the core (see `mpv_ffi::MpvLib::command_async`),
+    /// so a failure only shows later, as an event (logged under CHEVREN_DEBUG).
     pub fn command(&self, args: &[&str]) -> Result<(), String> {
         let owned: Vec<_> = args
             .iter()
@@ -204,9 +225,10 @@ impl EmbeddedMpv {
             .collect::<Result<_, _>>()?;
         let mut argv: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
         argv.push(ptr::null());
-        // SAFETY: argv is NULL-terminated and the CStrings outlive the call.
+        // SAFETY: argv is NULL-terminated; mpv copies the arguments before
+        // the call returns, so the CStrings only need to outlive it.
         self.lib
-            .check(unsafe { (self.lib.command)(self.handle, argv.as_mut_ptr()) })
+            .check(unsafe { (self.lib.command_async)(self.handle, 1, argv.as_mut_ptr()) })
     }
 
     /// Runs one request of the session: `loadfile` with the subtitle look
@@ -258,36 +280,14 @@ impl EmbeddedMpv {
         res
     }
 
-    /// A numeric property; `None` while mpv has no value for it.
+    /// A numeric property as last observed; `None` while mpv has no value.
     pub fn property_f64(&self, name: &str) -> Option<f64> {
-        let name = MpvLib::cstring(name).ok()?;
-        let mut v: f64 = 0.0;
-        // SAFETY: valid handle, NUL-terminated name, `v` is a double.
-        let rc = unsafe {
-            (self.lib.get_property)(
-                self.handle,
-                name.as_ptr(),
-                MPV_FORMAT_DOUBLE,
-                &mut v as *mut f64 as *mut c_void,
-            )
-        };
-        (rc >= 0 && v.is_finite()).then_some(v)
+        self.props.f64(name)
     }
 
-    /// A yes/no property; `None` while mpv has no value for it.
+    /// A yes/no property as last observed; `None` while mpv has no value.
     pub fn property_flag(&self, name: &str) -> Option<bool> {
-        let name = MpvLib::cstring(name).ok()?;
-        let mut v: c_int = 0;
-        // SAFETY: valid handle, NUL-terminated name, `v` is a C int.
-        let rc = unsafe {
-            (self.lib.get_property)(
-                self.handle,
-                name.as_ptr(),
-                MPV_FORMAT_FLAG,
-                &mut v as *mut c_int as *mut c_void,
-            )
-        };
-        (rc >= 0).then_some(v != 0)
+        self.props.flag(name)
     }
 
     /// The video's place in the window (mpv's `osd-dimensions`).
@@ -373,8 +373,16 @@ fn ends_load(reason: Option<c_int>) -> bool {
     reason != Some(MPV_END_FILE_REASON_REDIRECT)
 }
 
-/// Feeds start/loaded/end-of-file events to the load gate until `stop`.
-fn read_events(lib: &MpvLib, handle: *mut MpvHandle, gate: &LoadGate, stop: &AtomicBool) {
+/// Feeds start/loaded/end-of-file events to the load gate and property
+/// changes to the cache until `stop`.
+fn read_events(
+    lib: &MpvLib,
+    handle: *mut MpvHandle,
+    gate: &LoadGate,
+    stop: &AtomicBool,
+    props: &PropCache,
+    repaint: &egui::Context,
+) {
     while !stop.load(Ordering::Acquire) {
         // SAFETY: the handle outlives this thread (Drop joins it first); the
         // returned event is only read before the next call.
@@ -387,6 +395,25 @@ fn read_events(lib: &MpvLib, handle: *mut MpvHandle, gate: &LoadGate, stop: &Ato
             MPV_EVENT_SHUTDOWN => return,
             MPV_EVENT_START_FILE => gate.on_start_file(),
             MPV_EVENT_FILE_LOADED => gate.on_file_loaded(),
+            MPV_EVENT_COMMAND_REPLY => {
+                // SAFETY: plain field of the live event.
+                let err = unsafe { (*ev).error };
+                if err < 0 && std::env::var_os("CHEVREN_DEBUG").is_some() {
+                    eprintln!("gui: mpv command: {}", lib.err(err));
+                }
+            }
+            MPV_EVENT_PROPERTY_CHANGE => {
+                // SAFETY: for this event `data` is a `mpv_event_property`
+                // valid until the next `wait_event`.
+                let (name, value) = unsafe { read_property_event(ev) };
+                if let Some(name) = name {
+                    let changed = props.set(&name, value);
+                    // The position moves with every frame; the rest is news.
+                    if changed && name != "time-pos" {
+                        repaint.request_repaint();
+                    }
+                }
+            }
             MPV_EVENT_END_FILE => {
                 // SAFETY: for this event `data` is a `mpv_event_end_file`
                 // (valid until the next `wait_event`), `reason` its first field.
@@ -401,6 +428,38 @@ fn read_events(lib: &MpvLib, handle: *mut MpvHandle, gate: &LoadGate, stop: &Ato
             _ => {}
         }
     }
+}
+
+/// Name and value of a property-change event (`None` value: no value now).
+///
+/// # Safety
+/// `ev` is a live `MPV_EVENT_PROPERTY_CHANGE` event.
+unsafe fn read_property_event(ev: *const MpvEvent) -> (Option<String>, Option<PropValue>) {
+    // SAFETY: per the contract `data` is null or a `mpv_event_property`.
+    let p = unsafe { (*ev).data as *const MpvEventProperty };
+    if p.is_null() {
+        return (None, None);
+    }
+    // SAFETY: non-null property record; `name` is NUL-terminated.
+    let (name, format, data) = unsafe { ((*p).name, (*p).format, (*p).data) };
+    if name.is_null() {
+        return (None, None);
+    }
+    // SAFETY: see above.
+    let name = unsafe { CStr::from_ptr(name) }
+        .to_string_lossy()
+        .into_owned();
+    let value = if data.is_null() {
+        None
+    } else {
+        // SAFETY: `data` points at a value of `format`.
+        match format {
+            MPV_FORMAT_DOUBLE => Some(PropValue::Num(unsafe { *(data as *const f64) })),
+            MPV_FORMAT_FLAG => Some(PropValue::Flag(unsafe { *(data as *const c_int) } != 0)),
+            _ => None,
+        }
+    };
+    (Some(name), value)
 }
 
 impl Drop for EmbeddedMpv {

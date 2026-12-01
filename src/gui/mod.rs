@@ -8,6 +8,7 @@ pub mod launcher;
 pub mod layout;
 pub mod mpv_ffi;
 pub mod player_ui;
+pub mod props;
 pub mod session;
 pub mod settings;
 pub mod single;
