@@ -64,6 +64,53 @@ pub enum RunEvent {
     Finished(crate::app::RunReport),
 }
 
+/// Answer to a pending question: `true` downloads, `false` or a dropped
+/// sender declines.
+pub type Reply = tokio::sync::oneshot::Sender<bool>;
+
+/// Where the pending [`Reply`] waits for the GUI, which takes it when it
+/// handles the matching event.
+pub type PendingReply = std::sync::Arc<std::sync::Mutex<Option<Reply>>>;
+
+/// The GUI's source of answers. A missing speech model becomes a
+/// [`RunEvent::WhisperMissing`]; the reply sender is put in `pending` before
+/// the event is sent, and the run waits for it.
+pub struct EventAnswer {
+    tx: Option<EventTx>,
+    pending: PendingReply,
+}
+
+impl EventAnswer {
+    pub fn new(tx: Option<EventTx>, pending: PendingReply) -> Self {
+        EventAnswer { tx, pending }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::asr::model::Answer for EventAnswer {
+    async fn confirm(&mut self, _question: &str) -> bool {
+        // Without the model's name and size there is nothing to show.
+        false
+    }
+
+    async fn confirm_download(&mut self, model: &str, size_bytes: u64, _question: &str) -> bool {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(reply);
+        send(
+            &self.tx,
+            RunEvent::WhisperMissing {
+                model: model.to_string(),
+                size_bytes,
+            },
+        );
+        rx.await.unwrap_or(false)
+    }
+
+    fn can_ask(&self) -> bool {
+        self.tx.is_some()
+    }
+}
+
 /// Sends `event` when there is a listener; a closed channel is ignored.
 pub fn send(tx: &Option<EventTx>, event: RunEvent) {
     if let Some(tx) = tx {
@@ -104,6 +151,39 @@ mod tests {
             vec![(0, 3000), (5000, 6000)]
         );
         assert!(merge_ranges(&[]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn gui_answer_sends_whisper_missing() {
+        use crate::asr::model::Answer;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let pending = PendingReply::default();
+        let mut a = EventAnswer::new(Some(tx), pending.clone());
+        assert!(a.can_ask());
+        let task = tokio::spawn(async move { a.confirm_download("tiny", 78, "?").await });
+        let ev = rx.recv().await.unwrap();
+        assert_eq!(
+            ev,
+            RunEvent::WhisperMissing {
+                model: "tiny".into(),
+                size_bytes: 78
+            }
+        );
+        pending.lock().unwrap().take().unwrap().send(true).unwrap();
+        assert!(task.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn gui_answer_dropped_reply_is_no() {
+        use crate::asr::model::Answer;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let pending = PendingReply::default();
+        let mut a = EventAnswer::new(Some(tx), pending.clone());
+        let task = tokio::spawn(async move { a.confirm_download("tiny", 1, "?").await });
+        rx.recv().await.unwrap();
+        drop(pending.lock().unwrap().take());
+        assert!(!task.await.unwrap());
+        assert!(!EventAnswer::new(None, pending).can_ask());
     }
 
     #[test]

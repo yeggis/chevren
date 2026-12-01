@@ -442,19 +442,44 @@ pub async fn download(name: &str) -> Result<PathBuf, ModelError> {
 
 /// Path of the installed model, asking to download it when missing and `interactive`.
 pub async fn ensure_model(name: &str, interactive: bool) -> Result<PathBuf, ModelError> {
-    ensure_model_in(BASE_URL, &models_dir(), name, interactive, &mut StdinAnswer).await
+    ensure_model_with(name, interactive, &mut StdinAnswer).await
+}
+
+/// [`ensure_model`] with the caller's source of answers (the GUI's dialog).
+pub async fn ensure_model_with(
+    name: &str,
+    interactive: bool,
+    answer: &mut (dyn Answer + '_),
+) -> Result<PathBuf, ModelError> {
+    ensure_model_in(BASE_URL, &models_dir(), name, interactive, answer).await
 }
 
 /// Source of the y/N answer (stdin in production, scripted in tests).
 #[async_trait::async_trait]
 pub trait Answer: Send {
     async fn confirm(&mut self, question: &str) -> bool;
+
+    /// Asks before downloading `model` (`size_bytes` large). Listeners that
+    /// show their own dialog override this; the default asks `question`.
+    async fn confirm_download(&mut self, _model: &str, _size_bytes: u64, question: &str) -> bool {
+        self.confirm(question).await
+    }
+
+    /// Whether there is someone to ask at all (a terminal, a window).
+    fn can_ask(&self) -> bool {
+        true
+    }
 }
 
-struct StdinAnswer;
+pub struct StdinAnswer;
 
 #[async_trait::async_trait]
 impl Answer for StdinAnswer {
+    fn can_ask(&self) -> bool {
+        use std::io::IsTerminal;
+        std::io::stdin().is_terminal()
+    }
+
     /// The read happens on a detached thread, so dropping this future (a
     /// cancelled run) neither waits for a keypress nor blocks shutdown.
     async fn confirm(&mut self, question: &str) -> bool {
@@ -491,7 +516,11 @@ pub async fn ensure_model_in(
         return Err(ModelError::Missing(name.to_string()));
     }
     if !answer
-        .confirm(&messages::model_ask_download(name, &human_size(info.size)))
+        .confirm_download(
+            name,
+            info.size,
+            &messages::model_ask_download(name, &human_size(info.size)),
+        )
         .await
     {
         return Err(ModelError::Declined(name.to_string()));

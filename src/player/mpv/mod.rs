@@ -97,9 +97,67 @@ pub fn mpv_args_at(
     shader: Option<&Path>,
     start_secs: u64,
 ) -> Vec<String> {
+    external_args(media, socket, style, shader, start_secs)
+}
+
+/// Command-line arguments for an mpv chevren spawns itself.
+pub fn external_args(
+    media: &str,
+    socket: &Path,
+    style: &SubtitleStyle,
+    shader: Option<&Path>,
+    start_secs: u64,
+) -> Vec<String> {
     let mut args = vec![
         format!("--input-ipc-server={}", socket.display()),
         "--force-window=yes".to_string(),
+    ];
+    args.extend(sub_args(style, shader.is_some()));
+    if let (true, Some(shader)) = (style.needs_shader(), shader) {
+        args.push("--vo=gpu-next".into());
+        args.push(format!("--glsl-shaders={}", shader.display()));
+        args.push("--glsl-shader-opts=active=0".into());
+    }
+    if start_secs > 0 {
+        args.push(format!("--start={start_secs}"));
+    }
+    args.push(media.to_string());
+    args
+}
+
+/// Subtitle options for an mpv embedded in the window, as `(name, value)`
+/// without `--`, plus `start` when `start_secs > 0`. There is no shader, so a
+/// glass box becomes mpv's native box.
+pub fn subtitle_options(style: &SubtitleStyle, start_secs: u64) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = sub_args(style, false)
+        .into_iter()
+        .filter_map(|a| {
+            let (k, v) = a.strip_prefix("--")?.split_once('=')?;
+            Some((k.to_string(), v.to_string()))
+        })
+        .collect();
+    if start_secs > 0 {
+        v.push(("start".into(), start_secs.to_string()));
+    }
+    v
+}
+
+/// Options for libmpv inside the GUI window: the IPC socket chevren drives
+/// plus the subtitle look. No `vo`, `force-window` or shaders.
+pub fn embedded_options(
+    style: &SubtitleStyle,
+    socket: &Path,
+    start_secs: u64,
+) -> Vec<(String, String)> {
+    let mut v = vec![("input-ipc-server".to_string(), socket.display().to_string())];
+    v.extend(subtitle_options(style, start_secs));
+    v
+}
+
+/// The subtitle look as `--name=value` arguments. `shader` tells whether the
+/// glass shader is in use; without it a glass box becomes a native box.
+fn sub_args(style: &SubtitleStyle, shader: bool) -> Vec<String> {
+    let mut args = vec![
         // Subtitles may sit in the black bars; the margin is then measured from
         // the window edge and chevren keeps the video-relative maths itself.
         "--sub-use-margins=yes".to_string(),
@@ -122,8 +180,7 @@ pub fn mpv_args_at(
         args.push("--sub-bold=yes".into());
     }
     // A glass box without its shader becomes a native box.
-    let native =
-        style.box_kind == BoxKind::Native || (style.box_kind == BoxKind::Glass && shader.is_none());
+    let native = style.box_kind == BoxKind::Native || (style.box_kind == BoxKind::Glass && !shader);
     if native {
         args.push("--sub-border-style=background-box".into());
         args.push(format!(
@@ -169,15 +226,6 @@ pub fn mpv_args_at(
     } else {
         args.push(format!("--sub-shadow-offset={shadow}"));
     }
-    if let (true, Some(shader)) = (style.needs_shader(), shader) {
-        args.push("--vo=gpu-next".into());
-        args.push(format!("--glsl-shaders={}", shader.display()));
-        args.push("--glsl-shader-opts=active=0".into());
-    }
-    if start_secs > 0 {
-        args.push(format!("--start={start_secs}"));
-    }
-    args.push(media.to_string());
     args
 }
 
@@ -909,7 +957,8 @@ fn debug_warn(msg: &str) {
 }
 
 pub struct Mpv {
-    child: tokio::process::Child,
+    /// `None` when mpv is embedded in the GUI and only reached over its socket.
+    child: Option<tokio::process::Child>,
     ipc: MpvIpc,
     observers: Vec<tokio::task::JoinHandle<()>>,
     shader_file: Option<std::path::PathBuf>,
@@ -986,7 +1035,7 @@ impl Mpv {
                         Some(overrides.to_path_buf()),
                     );
                     return Ok(Mpv {
-                        child,
+                        child: Some(child),
                         ipc,
                         observers,
                         shader_file,
@@ -1004,6 +1053,36 @@ impl Mpv {
         }
         if let Some(f) = &shader_file {
             let _ = std::fs::remove_file(f);
+        }
+        Err(PlayerError::Launch(format!("could not connect: {last}")))
+    }
+
+    /// Connects to an mpv that is already running (embedded in the GUI) over
+    /// its IPC socket. Waits for the socket like [`Mpv::launch`]; no process
+    /// is started or owned.
+    pub async fn attach(
+        socket: &Path,
+        style: &SubtitleStyle,
+        overrides: &Path,
+    ) -> Result<Mpv, PlayerError> {
+        let mut last = PlayerError::Launch("mpv socket did not appear".into());
+        for _ in 0..100 {
+            match MpvIpc::connect(socket).await {
+                Ok(ipc) => {
+                    // No shader: a glass box is the native fallback box.
+                    let observers =
+                        spawn_observers(socket, style, None, Some(overrides.to_path_buf()));
+                    return Ok(Mpv {
+                        child: None,
+                        ipc,
+                        observers,
+                        shader_file: None,
+                    });
+                }
+                Err(PlayerError::Unsupported) => return Err(PlayerError::Unsupported),
+                Err(e) => last = e,
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         Err(PlayerError::Launch(format!("could not connect: {last}")))
     }
@@ -1037,15 +1116,26 @@ impl SubPlayer for Mpv {
         Mpv::reload_sub(self).await
     }
     async fn wait(&mut self) {
-        let _ = self.child.wait().await;
-        // The observers end on their own once mpv closes the socket; the
-        // style controller writes pending overrides on the way out.
-        for mut h in self.observers.drain(..) {
-            if tokio::time::timeout(Duration::from_secs(1), &mut h)
-                .await
-                .is_err()
-            {
-                h.abort();
+        match self.child.as_mut() {
+            Some(child) => {
+                let _ = child.wait().await;
+                // The observers end on their own once mpv closes the socket;
+                // the style controller writes pending overrides on the way out.
+                for mut h in self.observers.drain(..) {
+                    if tokio::time::timeout(Duration::from_secs(1), &mut h)
+                        .await
+                        .is_err()
+                    {
+                        h.abort();
+                    }
+                }
+            }
+            // Embedded: there is no process to wait for; the observers end
+            // when the socket closes (the GUI's mpv went away).
+            None => {
+                for h in self.observers.drain(..) {
+                    let _ = h.await;
+                }
             }
         }
         if let Some(f) = self.shader_file.take() {
@@ -1091,6 +1181,126 @@ mod tests {
                 "--sub-shadow-offset=0",
                 "URL",
             ]
+        );
+    }
+
+    #[test]
+    fn external_args_unchanged() {
+        let p = Path::new("/s.sock");
+        let sh = Path::new("/sh.glsl");
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            external_args("URL", p, &Preset::Glass.base(), Some(sh), 42),
+            strs(&[
+                "--input-ipc-server=/s.sock",
+                "--force-window=yes",
+                "--sub-use-margins=yes",
+                "--sub-font=Inter SemiBold",
+                "--sub-font-size=30.24",
+                "--sub-color=#FFFFFFFF",
+                "--sub-align-y=bottom",
+                "--sub-margin-y=24",
+                "--sub-border-style=outline-and-shadow",
+                "--sub-back-color=#59000000",
+                "--sub-outline-size=0",
+                "--sub-shadow-offset=1",
+                "--vo=gpu-next",
+                "--glsl-shaders=/sh.glsl",
+                "--glsl-shader-opts=active=0",
+                "--start=42",
+                "URL",
+            ])
+        );
+        assert_eq!(
+            external_args("URL", p, &Preset::Glass.base(), None, 42),
+            strs(&[
+                "--input-ipc-server=/s.sock",
+                "--force-window=yes",
+                "--sub-use-margins=yes",
+                "--sub-font=Inter SemiBold",
+                "--sub-font-size=30.24",
+                "--sub-color=#FFFFFFFF",
+                "--sub-align-y=bottom",
+                "--sub-margin-y=24",
+                "--sub-border-style=background-box",
+                "--sub-back-color=#73000000",
+                "--sub-shadow-offset=1",
+                "--start=42",
+                "URL",
+            ])
+        );
+        assert_eq!(
+            external_args("URL", p, &Preset::Netflix.base(), Some(sh), 42),
+            strs(&[
+                "--input-ipc-server=/s.sock",
+                "--force-window=yes",
+                "--sub-use-margins=yes",
+                "--sub-font=sans-serif",
+                "--sub-font-size=33.12",
+                "--sub-color=#FFFFFFFF",
+                "--sub-align-y=bottom",
+                "--sub-margin-y=24",
+                "--sub-bold=yes",
+                "--sub-border-style=outline-and-shadow",
+                "--sub-back-color=#CC000000",
+                "--sub-outline-size=0",
+                "--sub-shadow-offset=2",
+                "--start=42",
+                "URL",
+            ])
+        );
+        assert_eq!(
+            mpv_args_at("URL", p, &classic(), None, 7),
+            external_args("URL", p, &classic(), None, 7)
+        );
+    }
+
+    #[test]
+    fn embedded_options_have_no_vo_or_shader() {
+        let sock = Path::new("/run/chevren/mpv-gui.sock");
+        for preset in [
+            Preset::Classic,
+            Preset::Glass,
+            Preset::Apple,
+            Preset::Netflix,
+        ] {
+            let o = embedded_options(&preset.base(), sock, 42);
+            assert_eq!(
+                o[0],
+                (
+                    "input-ipc-server".into(),
+                    "/run/chevren/mpv-gui.sock".into()
+                )
+            );
+            for (k, v) in &o {
+                assert!(!k.starts_with("--"), "{k}");
+                assert!(
+                    !k.contains("glsl") && k != "vo" && k != "force-window",
+                    "{k}={v}"
+                );
+            }
+            assert!(o.contains(&("start".into(), "42".into())));
+            assert!(
+                !embedded_options(&preset.base(), sock, 0)
+                    .iter()
+                    .any(|(k, _)| k == "start")
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_glass_falls_back_to_native_box() {
+        let o = subtitle_options(&Preset::Glass.base(), 0);
+        assert!(o.contains(&("sub-border-style".into(), "background-box".into())));
+        assert_eq!(
+            o,
+            external_args("U", Path::new("/s"), &Preset::Glass.base(), None, 0)
+                .iter()
+                .skip(2)
+                .take(o.len())
+                .filter_map(|a| a.strip_prefix("--")?.split_once('='))
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
         );
     }
 

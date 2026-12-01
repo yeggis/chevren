@@ -11,7 +11,7 @@ use futures::future::BoxFuture;
 use crate::asr::audio::{
     AudioError, AudioInput, DEFAULT_CONTEXT_MS, RealSpawner, Spawner, Windower,
 };
-use crate::asr::model::{ModelError, ensure_model};
+use crate::asr::model::{Answer, ModelError, StdinAnswer, ensure_model_with};
 use crate::asr::whisper::WhisperTranscriber;
 use crate::asr::{AsrError, Transcriber};
 use crate::cache::{Cache, ResumeKey};
@@ -118,8 +118,13 @@ type PlayerFn = Box<
         + Sync,
 >;
 
+/// Source of the answers a run needs (stdin on the CLI, a dialog in the GUI).
+pub type AnswerFn = Box<dyn Fn() -> Box<dyn Answer> + Send + Sync>;
 type TranscriberFn = Box<
-    dyn Fn(&WhisperConfig) -> BoxFuture<'static, Result<Arc<dyn Transcriber>, AppError>>
+    dyn Fn(
+            &WhisperConfig,
+            Box<dyn Answer>,
+        ) -> BoxFuture<'static, Result<Arc<dyn Transcriber>, AppError>>
         + Send
         + Sync,
 >;
@@ -148,6 +153,8 @@ pub struct Deps {
     /// Builds the audio decoder used by the windower.
     pub spawner: SpawnerFn,
     pub playhead: PlayheadFn,
+    /// Asks the user yes/no questions (model download).
+    pub answer: AnswerFn,
 }
 
 impl Deps {
@@ -177,15 +184,14 @@ impl Deps {
                     Ok(Box::new(mpv) as Box<dyn SubPlayer>)
                 })
             }),
-            transcriber: Box::new(|cfg| {
+            transcriber: Box::new(|cfg, mut answer| {
                 let cfg = cfg.clone();
                 Box::pin(async move {
-                    use std::io::IsTerminal;
                     // Download and prompt are plain async work, so dropping
                     // this future (cancelled run) stops them. Only the final
                     // model load needs a blocking thread.
-                    let interactive = std::io::stdin().is_terminal();
-                    let path = ensure_model(&cfg.model, interactive).await?;
+                    let interactive = answer.can_ask();
+                    let path = ensure_model_with(&cfg.model, interactive, &mut *answer).await?;
                     let t = tokio::task::spawn_blocking(move || {
                         WhisperTranscriber::new(&path, cfg.use_gpu)
                     })
@@ -196,6 +202,7 @@ impl Deps {
             }),
             spawner: Box::new(|| Box::new(RealSpawner)),
             playhead: Box::new(real_playhead),
+            answer: Box::new(|| Box::new(StdinAnswer)),
         }
     }
 }
@@ -315,7 +322,7 @@ fn spawn_load(
     AbortOnDrop,
     impl Future<Output = Result<Arc<dyn Transcriber>, AppError>>,
 ) {
-    let fut = (deps.transcriber)(cfg);
+    let fut = (deps.transcriber)(cfg, (deps.answer)());
     let (tx, rx) = tokio::sync::oneshot::channel();
     let guard = AbortOnDrop(tokio::spawn(async move {
         let _ = tx.send(fut.await);
@@ -968,11 +975,12 @@ mod tests {
             }),
             chain: with_chain.then(|| chain(&engine_calls)),
             player: Box::new(|_, _, _, _, _| Box::pin(async { Err(PlayerError::MpvMissing) })),
-            transcriber: Box::new(|_| {
+            transcriber: Box::new(|_, _| {
                 Box::pin(async { Err(AppError::Model(ModelError::Missing("m".into()))) })
             }),
             spawner: Box::new(|| Box::new(FakeSpawner { total_ms: 0 })),
             playhead: Box::new(|_, _, _, _| fixed_playhead(0)),
+            answer: Box::new(|| Box::new(StdinAnswer)),
         };
         Fx {
             _dir: dir,
@@ -1133,7 +1141,7 @@ mod tests {
         std::fs::write(&f.deps.config_path, "[whisper]\nenabled = false\n").unwrap();
         let loaded = Arc::new(AtomicUsize::new(0));
         let l = loaded.clone();
-        f.deps.transcriber = Box::new(move |_| {
+        f.deps.transcriber = Box::new(move |_, _| {
             l.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Err(AppError::Model(ModelError::Missing("m".into()))) })
         });
@@ -1160,7 +1168,7 @@ mod tests {
     fn with_whisper(f: &mut Fx, audio_ms: u64, delay_ms: u64) -> AsrCalls {
         let calls: AsrCalls = Arc::new(Mutex::new(Vec::new()));
         let c = calls.clone();
-        f.deps.transcriber = Box::new(move |_| {
+        f.deps.transcriber = Box::new(move |_, _| {
             let t = FakeAsr {
                 calls: c.clone(),
                 delay: Duration::from_millis(delay_ms),

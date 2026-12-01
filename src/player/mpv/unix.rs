@@ -592,6 +592,23 @@ mod tests {
     use tokio::net::UnixListener;
 
     #[tokio::test]
+    async fn attach_connects_without_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("gui.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let mpv = Mpv::attach(
+            &sock,
+            &crate::config::Preset::Classic.base(),
+            &dir.path().join("overrides.toml"),
+        )
+        .await
+        .unwrap();
+        assert!(mpv.child.is_none());
+        assert!(mpv.shader_file.is_none());
+        let (_peer, _) = listener.accept().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn ipc_sends_commands_and_reads_success() {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("m.sock");
