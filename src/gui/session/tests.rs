@@ -679,7 +679,10 @@ fn run_without_playback_translates_and_finishes_without_a_player() {
         let _ = ctx2.run(Default::default(), |_| {});
         seen.extend(s.poll());
     }
-    assert!(!seen.iter().any(|e| matches!(e, RunEvent::Error { .. })), "{seen:?}");
+    assert!(
+        !seen.iter().any(|e| matches!(e, RunEvent::Error { .. })),
+        "{seen:?}"
+    );
     assert!(rig.log.lock().unwrap().is_empty());
     assert!(s.take_player_commands().is_empty());
     assert!(rig.cache.is_complete("vid1", "tr"));

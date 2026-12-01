@@ -26,6 +26,20 @@ use crate::events::RunEvent;
 use crate::messages;
 use crate::subtitle_overrides::{SubtitleOverrides, merged_style};
 
+/// mpv's `sub-margin-y` and `sub-font-size` for `style` in a window of `dims`,
+/// the subtitle held clear of the chrome while it shows.
+fn detached_props(
+    style: &SubtitleStyle,
+    dims: Option<crate::player::mpv::Dims>,
+    chrome_up: bool,
+) -> [(&'static str, f64); 2] {
+    let placed = crate::player::mpv::place(style, dims, chrome_up);
+    [
+        ("sub-margin-y", f64::from(placed.mpv_margin)),
+        ("sub-font-size", f64::from(placed.style.font_size)),
+    ]
+}
+
 /// How the video is shown.
 enum Playback {
     /// libmpv inside this window.
@@ -74,6 +88,12 @@ struct GuiApp {
     langs: (String, String),
     /// `has_prev` of the open video, looked up at most once a second.
     prev_check: (Instant, bool),
+    /// A run's style controller is listening to mpv (it applies `Aa` and the
+    /// chrome lift). False after Durdur, a failed run and at the launcher:
+    /// the window then places the subtitle itself.
+    run_attached: bool,
+    /// The window's chrome is showing (the subtitle must stay clear of it).
+    chrome_up: bool,
 }
 
 /// The player's OSD overlay used for the waiting line and the preview.
@@ -200,6 +220,8 @@ impl GuiApp {
             input: String::new(),
             langs: (String::new(), String::new()),
             prev_check: (Instant::now(), false),
+            run_attached: false,
+            chrome_up: false,
         };
         app.status = match app.playback {
             Playback::External => messages::INFO_VIDEO_EXTERNAL.to_string(),
@@ -261,6 +283,7 @@ impl GuiApp {
         self.cfg = cfg;
         self.input = input;
         self.playing = true;
+        self.run_attached = true;
         self.video_started = false;
         self.status.clear();
         self.status_is_error = false;
@@ -286,6 +309,7 @@ impl GuiApp {
         }
         self.ui = PlayerUi::default();
         self.playing = false;
+        self.run_attached = false;
         self.video_started = false;
         self.status.clear();
         self.status_is_error = false;
@@ -317,6 +341,7 @@ impl GuiApp {
             self.ui.on_event(&e);
             match e {
                 RunEvent::Error { message } => {
+                    self.run_attached = false;
                     if self.playing && !self.video_started {
                         // Nothing to watch: say it on the launcher instead.
                         self.playing = false;
@@ -335,6 +360,8 @@ impl GuiApp {
                 _ => {}
             }
         }
+        // A resized window moves the band; nothing else tells us.
+        self.sync_detached_style();
         let incoming: Vec<_> = self.forwarded.try_iter().collect();
         for r in incoming {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -377,6 +404,42 @@ impl GuiApp {
             Playback::Embedded(m) => Some(m),
             _ => None,
         }
+    }
+
+    /// Without a run, nobody listens to `chevren-sub-set` / `chevren-controls`:
+    /// the window puts the subtitle's size and height on screen itself, with
+    /// the same placement the run's controller uses.
+    fn sync_detached_style(&self) {
+        let Some(m) = self.embedded() else { return };
+        if self.run_attached || !self.playing {
+            return;
+        }
+        let want = detached_props(self.ui.style(), m.dims(), self.chrome_up);
+        for (name, value) in want {
+            // Only what differs, so an unchanged value never relays the subtitle.
+            if m.property_f64(name)
+                .is_none_or(|now| (now - value).abs() > 0.01)
+            {
+                self.mpv(&["set", name, &value.to_string()]);
+            }
+        }
+    }
+
+    /// Keeps `Aa`'s choice for the next video (merged into the overrides file).
+    fn save_sub_set(&self, margin: u32, font_size: f32) {
+        let path = SubtitleOverrides::path_beside(&self.config_path);
+        std::thread::spawn(move || {
+            let o = SubtitleOverrides {
+                margin: Some(margin),
+                font_size: Some(font_size),
+                ..Default::default()
+            };
+            if let Err(e) = o.save(&path)
+                && std::env::var_os("CHEVREN_DEBUG").is_some()
+            {
+                eprintln!("gui: subtitle size not saved: {e}");
+            }
+        });
     }
 
     fn mpv(&self, args: &[&str]) {
@@ -505,14 +568,23 @@ impl GuiApp {
                 if let Some(s) = &self.session {
                     s.send(Command::Stop);
                 }
+                self.run_attached = false;
                 self.ui.note_stopped();
+                self.sync_detached_style();
             }
-            Cmd::SubSet { margin, font_size } => self.mpv(&[
-                "script-message",
-                crate::player::mpv::MSG_SUB_SET,
-                &margin.to_string(),
-                &font_size.to_string(),
-            ]),
+            Cmd::SubSet { margin, font_size } => {
+                if self.run_attached {
+                    self.mpv(&[
+                        "script-message",
+                        crate::player::mpv::MSG_SUB_SET,
+                        &margin.to_string(),
+                        &font_size.to_string(),
+                    ]);
+                } else {
+                    self.save_sub_set(margin, font_size);
+                    self.sync_detached_style();
+                }
+            }
             Cmd::SubBox(opacity) => {
                 let color = Self::box_color(self.ui.style(), opacity);
                 self.mpv(&["set", "sub-back-color", &color]);
@@ -536,11 +608,18 @@ impl GuiApp {
                 let color = Self::box_color(style, o);
                 self.mpv(&["set", "sub-back-color", &color]);
             }
-            Cmd::Controls(up) => self.mpv(&[
-                "script-message",
-                crate::player::mpv::MSG_CONTROLS,
-                if up { "1" } else { "0" },
-            ]),
+            Cmd::Controls(up) => {
+                self.chrome_up = up;
+                if self.run_attached {
+                    self.mpv(&[
+                        "script-message",
+                        crate::player::mpv::MSG_CONTROLS,
+                        if up { "1" } else { "0" },
+                    ]);
+                } else {
+                    self.sync_detached_style();
+                }
+            }
             Cmd::Overlay(None) => self.mpv(&["osd-overlay", OVERLAY_ID, "none", ""]),
             Cmd::Overlay(Some(o)) => {
                 let (ass, w, h) = overlay_ass(&o);
@@ -893,5 +972,47 @@ pub fn run_gui_dev(start: Option<String>, dev_play: Option<String>) -> ExitCode 
             eprintln!("chevren: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod detached_tests {
+    use super::*;
+    use crate::player::mpv::Dims;
+
+    fn style(margin: u32, font: f32) -> SubtitleStyle {
+        let mut s = Config::default().subtitle;
+        s.margin = margin;
+        s.font_size = font;
+        s
+    }
+
+    // Window 720 high, no bars: the picture fills it.
+    const FILLED: Dims = Dims {
+        win_h: 720.0,
+        mt: 0.0,
+        mb: 0.0,
+    };
+
+    #[test]
+    fn size_and_height_reach_mpv_with_no_run() {
+        let [(m, margin), (f, font)] = detached_props(&style(80, 41.0), Some(FILLED), false);
+        assert_eq!((m, f), ("sub-margin-y", "sub-font-size"));
+        assert_eq!((margin, font), (80.0, 41.0));
+    }
+
+    #[test]
+    fn subtitle_stays_clear_of_the_chrome_with_no_run() {
+        let s = style(10, 40.0);
+        let [(_, down), _] = detached_props(&s, Some(FILLED), false);
+        let [(_, up), _] = detached_props(&s, Some(FILLED), true);
+        assert!(up > down, "lifted {up} vs {down}");
+        assert!(up as f32 >= s.controls_px as f32, "clear of the bar: {up}");
+    }
+
+    #[test]
+    fn without_window_size_the_style_is_used_as_is() {
+        let [(_, margin), _] = detached_props(&style(33, 40.0), None, true);
+        assert_eq!(margin, 33.0);
     }
 }

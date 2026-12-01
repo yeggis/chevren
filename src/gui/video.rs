@@ -288,6 +288,13 @@ impl EmbeddedMpv {
         (rc >= 0).then_some(v != 0)
     }
 
+    /// The video's place in the window (mpv's `osd-dimensions`).
+    pub fn dims(&self) -> Option<crate::player::mpv::Dims> {
+        let n = |k: &str| self.property_f64(&format!("osd-dimensions/{k}"));
+        let v = serde_json::json!({ "h": n("h")?, "mt": n("mt")?, "mb": n("mb")? });
+        crate::player::mpv::Dims::from_osd_dimensions(&v)
+    }
+
     /// Playback position in whole seconds; `None` while nothing is loaded.
     pub fn time_pos(&self) -> Option<u64> {
         self.property_f64("time-pos")
@@ -426,6 +433,12 @@ mod load_tests {
     #[test]
     fn a_load_without_start_clears_the_previous_one() {
         let cmds = load_commands("u", &[]);
-        assert_eq!(cmds, [vec!["set", "start", "none"], vec!["loadfile", "u", "replace"]]);
+        assert_eq!(
+            cmds,
+            [
+                vec!["set", "start", "none"],
+                vec!["loadfile", "u", "replace"]
+            ]
+        );
     }
 }
