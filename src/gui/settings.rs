@@ -605,10 +605,15 @@ impl Settings {
     // -----------------------------------------------------------------------
 
     fn poll(&mut self, _ctx: &egui::Context) {
-        if let KeyTest::Running(rx) = &self.key_test
-            && let Ok(r) = rx.try_recv()
-        {
-            self.key_test = KeyTest::Done(r);
+        if let KeyTest::Running(rx) = &self.key_test {
+            // A worker that died without answering is a failed test.
+            match rx.try_recv() {
+                Ok(r) => self.key_test = KeyTest::Done(r),
+                Err(TryRecvError::Disconnected) => {
+                    self.key_test = KeyTest::Done(Err(ConnectError::Network));
+                }
+                Err(TryRecvError::Empty) => {}
+            }
         }
         if let Ollama::Checking(rx) = &self.ollama {
             match rx.try_recv() {
@@ -1258,7 +1263,10 @@ impl Settings {
                 ui.label(RichText::new(text::SET_DIRECTION_FROM).color(t.text2));
                 let a = ui.add(egui::TextEdit::singleline(&mut self.from).desired_width(48.0));
                 if ui
-                    .button(egui_phosphor::regular::ARROWS_LEFT_RIGHT)
+                    .button(
+                        RichText::new(egui_phosphor::regular::ARROWS_LEFT_RIGHT)
+                            .family(egui::FontFamily::Name(super::theme::ICON_FAMILY.into())),
+                    )
                     .on_hover_text(text::MODEL_SWAP)
                     .clicked()
                 {
@@ -1557,6 +1565,20 @@ mod tests {
             dir.join("chevren").join("cache"),
             dir.join("chevren").join("models"),
         )
+    }
+
+    #[test]
+    fn a_key_test_whose_worker_died_is_a_failed_test() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut p = page(tmp.path());
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        p.key_test = KeyTest::Running(rx);
+        p.poll(&egui::Context::default());
+        assert!(matches!(
+            p.key_test,
+            KeyTest::Done(Err(ConnectError::Network))
+        ));
     }
 
     #[test]

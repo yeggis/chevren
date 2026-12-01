@@ -159,6 +159,16 @@ fn default_status(p: &Playback) -> String {
     }
 }
 
+/// Dark or light for the chosen theme; "system" follows the desktop and is
+/// dark when it does not say.
+fn is_dark(theme: Theme, system: Option<egui::Theme>) -> bool {
+    match theme {
+        Theme::Dark => true,
+        Theme::Light => false,
+        Theme::System => system != Some(egui::Theme::Light),
+    }
+}
+
 /// First engine's first model, for display.
 fn model_label(cfg: &Config) -> Option<String> {
     cfg.engines.iter().find_map(|e| e.models.first().cloned())
@@ -215,7 +225,7 @@ impl GuiApp {
     ) -> Result<Self, String> {
         let settings = AppSettings::load(&AppSettings::path_beside(&Config::default_path()))
             .unwrap_or_default();
-        let dark = settings.theme != Theme::Light;
+        let dark = is_dark(settings.theme, cc.egui_ctx.system_theme());
         theme::install(&cc.egui_ctx, dark);
 
         let (playback, socket_path) = start_playback(cc, settings.external_player);
@@ -859,7 +869,7 @@ impl GuiApp {
     /// Takes in what the settings page saved: look, motion, model, direction.
     fn apply_settings(&mut self, ctx: &egui::Context) {
         let s = AppSettings::load(&AppSettings::path_beside(&self.config_path)).unwrap_or_default();
-        let dark = s.theme != Theme::Light;
+        let dark = is_dark(s.theme, ctx.system_theme());
         theme::install(ctx, dark);
         self.tokens = theme::Tokens::for_mode(dark);
         self.reduce_motion = s.reduce_motion;
@@ -1085,6 +1095,15 @@ pub fn run_gui_dev(start: Option<String>, dev_play: Option<String>) -> ExitCode 
 #[cfg(test)]
 mod status_tests {
     use super::*;
+
+    #[test]
+    fn the_system_theme_follows_the_desktop() {
+        assert!(!is_dark(Theme::System, Some(egui::Theme::Light)));
+        assert!(is_dark(Theme::System, Some(egui::Theme::Dark)));
+        assert!(is_dark(Theme::System, None));
+        assert!(is_dark(Theme::Dark, Some(egui::Theme::Light)));
+        assert!(!is_dark(Theme::Light, Some(egui::Theme::Dark)));
+    }
 
     #[test]
     fn links_open_in_the_chosen_direction() {

@@ -145,13 +145,20 @@ impl FirstRun {
     }
 
     fn poll(&mut self) {
-        if let KeyTest::Running(rx) = &self.test
-            && let Ok(r) = rx.try_recv()
-        {
-            if r.is_ok() {
-                self.tested_key = Some(self.key.trim().to_string());
+        if let KeyTest::Running(rx) = &self.test {
+            // A worker that died without answering is a failed test, not a
+            // button that says "trying" for ever.
+            let r = match rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(ConnectError::Network)),
+                Err(mpsc::TryRecvError::Empty) => None,
+            };
+            if let Some(r) = r {
+                if r.is_ok() {
+                    self.tested_key = Some(self.key.trim().to_string());
+                }
+                self.test = KeyTest::Done(r);
             }
-            self.test = KeyTest::Done(r);
         }
         if let Ollama::Checking(rx) = &self.ollama {
             match rx.try_recv() {

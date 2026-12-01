@@ -533,7 +533,9 @@ impl Launcher {
                 );
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
                 let inner = child.menu_button(
-                    RichText::new(egui_phosphor::regular::DOTS_THREE).size(20.0),
+                    RichText::new(egui_phosphor::regular::DOTS_THREE)
+                        .family(egui::FontFamily::Name(super::theme::ICON_FAMILY.into()))
+                        .size(20.0),
                     |ui| self.menu(ui, l, action, delete_ask),
                 );
                 menu_is_open = inner.inner.is_some();
