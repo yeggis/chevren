@@ -106,7 +106,7 @@ pub struct RunReport {
 
 type InfoFn = Box<dyn Fn(&str) -> BoxFuture<'static, Result<VideoInfo, SourceError>> + Send + Sync>;
 type FetchFn = Box<dyn Fn(&str) -> BoxFuture<'static, Result<String, SourceError>> + Send + Sync>;
-type PlayerFn = Box<
+pub type PlayerFn = Box<
     dyn Fn(
             &str,
             &Path,
@@ -208,7 +208,12 @@ impl Deps {
 }
 
 /// Follows mpv's `time-pos` over a second IPC connection.
-fn real_playhead(socket: &Path, start_ms: u64, closed: CancelToken, lost: CancelToken) -> Playhead {
+pub(crate) fn real_playhead(
+    socket: &Path,
+    start_ms: u64,
+    closed: CancelToken,
+    lost: CancelToken,
+) -> Playhead {
     let (tx, rx) = tokio::sync::watch::channel(start_ms);
     let (seek_tx, seek) = tokio::sync::watch::channel(crate::schedule::SeekSignal::default());
     let socket = socket.to_path_buf();

@@ -42,6 +42,23 @@ pub struct MpvOpenglFbo {
     pub internal_format: c_int,
 }
 
+/// `mpv_event_id` values the session bridge cares about.
+pub const MPV_EVENT_SHUTDOWN: c_int = 1;
+pub const MPV_EVENT_START_FILE: c_int = 6;
+pub const MPV_EVENT_END_FILE: c_int = 7;
+pub const MPV_EVENT_FILE_LOADED: c_int = 8;
+/// `MPV_FORMAT_DOUBLE`.
+pub const MPV_FORMAT_DOUBLE: c_int = 5;
+
+/// Head of `mpv_event` (the payload pointer is never read).
+#[repr(C)]
+pub struct MpvEvent {
+    pub event_id: c_int,
+    pub error: c_int,
+    pub reply_userdata: u64,
+    pub data: *mut c_void,
+}
+
 pub type UpdateCallback = unsafe extern "C" fn(*mut c_void);
 
 /// Resolved libmpv entry points. The `Library` is kept alive so the function
@@ -53,6 +70,10 @@ pub struct MpvLib {
         unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int,
     pub command: unsafe extern "C" fn(*mut MpvHandle, *mut *const c_char) -> c_int,
     pub terminate_destroy: unsafe extern "C" fn(*mut MpvHandle),
+    pub wait_event: unsafe extern "C" fn(*mut MpvHandle, f64) -> *mut MpvEvent,
+    pub wakeup: unsafe extern "C" fn(*mut MpvHandle),
+    pub get_property:
+        unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int,
     pub render_context_create: unsafe extern "C" fn(
         *mut *mut MpvRenderContext,
         *mut MpvHandle,
@@ -102,6 +123,9 @@ impl MpvLib {
             set_option_string: sym!(b"mpv_set_option_string\0"),
             command: sym!(b"mpv_command\0"),
             terminate_destroy: sym!(b"mpv_terminate_destroy\0"),
+            wait_event: sym!(b"mpv_wait_event\0"),
+            wakeup: sym!(b"mpv_wakeup\0"),
+            get_property: sym!(b"mpv_get_property\0"),
             render_context_create: sym!(b"mpv_render_context_create\0"),
             render_context_render: sym!(b"mpv_render_context_render\0"),
             render_context_update: sym!(b"mpv_render_context_update\0"),

@@ -10,6 +10,7 @@ use eframe::egui;
 use eframe::glow::{self, HasContext};
 
 use super::mpv_ffi::*;
+use super::session::{LoadGate, PlayRequest, PlayerCommand};
 
 /// Options every embedded instance gets (a caller's `opts` are applied after).
 const EMBED_OPTIONS: &[(&str, &str)] = &[
@@ -19,6 +20,8 @@ const EMBED_OPTIONS: &[(&str, &str)] = &[
     ("input-default-bindings", "no"),
     ("input-vo-keyboard", "no"),
     ("hwdec", "auto-safe"),
+    // libmpv does not enable the youtube-dl hook on its own (the CLI does).
+    ("ytdl", "yes"),
 ];
 
 pub struct EmbeddedMpv {
@@ -33,6 +36,11 @@ pub struct EmbeddedMpv {
     /// after the render context is gone.
     repaint: *mut egui::Context,
     first_frame_logged: AtomicBool,
+    /// Tells a pending `loadfile` when its file is loaded.
+    gate: Arc<LoadGate>,
+    /// Reads mpv events; stopped and joined before the handle is destroyed.
+    events_stop: Arc<AtomicBool>,
+    events_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 /// Holds the (lifetime-erased) GL loader only while `mpv_render_context_create`
@@ -145,7 +153,20 @@ impl EmbeddedMpv {
                 repaint as *mut c_void,
             )
         };
+        let gate = Arc::new(LoadGate::default());
+        let events_stop = Arc::new(AtomicBool::new(false));
+        let events_thread = {
+            let (lib, gate, stop) = (lib.clone(), gate.clone(), events_stop.clone());
+            let raw = handle as usize;
+            std::thread::Builder::new()
+                .name("chevren-mpv-events".into())
+                .spawn(move || read_events(&lib, raw as *mut MpvHandle, &gate, &stop))
+                .ok()
+        };
         Ok(EmbeddedMpv {
+            gate,
+            events_stop,
+            events_thread: Mutex::new(events_thread),
             lib,
             handle,
             render: AtomicPtr::new(render),
@@ -165,6 +186,69 @@ impl EmbeddedMpv {
         // SAFETY: argv is NULL-terminated and the CStrings outlive the call.
         self.lib
             .check(unsafe { (self.lib.command)(self.handle, argv.as_mut_ptr()) })
+    }
+
+    /// Runs one request of the session: `loadfile` with the subtitle look
+    /// (`start` goes with the file, the rest are plain properties), or `stop`.
+    pub fn handle(&self, cmd: PlayerCommand) {
+        match cmd {
+            PlayerCommand::Load(req) => {
+                if let Err(e) = self.load(req) {
+                    eprintln!("chevren: video yüklenemedi: {e}");
+                }
+            }
+            PlayerCommand::Stop => {
+                self.gate.disarm();
+                if let Err(e) = self.command(&["stop"]) {
+                    eprintln!("chevren: video durdurulamadı: {e}");
+                }
+            }
+        }
+    }
+
+    fn load(&self, req: PlayRequest) -> Result<(), String> {
+        let PlayRequest {
+            media,
+            options,
+            loaded,
+        } = req;
+        // Armed before the command: the file's events must find the waiter.
+        self.gate.arm(loaded);
+        let mut file_opts = Vec::new();
+        for (k, v) in &options {
+            if k == "start" {
+                file_opts.push(format!("{k}={v}"));
+            } else {
+                // A style option mpv refuses must not block the video.
+                let _ = self.command(&["set", k, v]);
+            }
+        }
+        let res = if file_opts.is_empty() {
+            self.command(&["loadfile", &media, "replace"])
+        } else {
+            let joined = file_opts.join(",");
+            self.command(&["loadfile", &media, "replace", "-1", &joined])
+        };
+        if res.is_err() {
+            self.gate.disarm();
+        }
+        res
+    }
+
+    /// Playback position in whole seconds; `None` while nothing is loaded.
+    pub fn time_pos(&self) -> Option<u64> {
+        let name = MpvLib::cstring("time-pos").ok()?;
+        let mut v: f64 = 0.0;
+        // SAFETY: valid handle, NUL-terminated name, `v` is a double.
+        let rc = unsafe {
+            (self.lib.get_property)(
+                self.handle,
+                name.as_ptr(),
+                MPV_FORMAT_DOUBLE,
+                &mut v as *mut f64 as *mut c_void,
+            )
+        };
+        (rc >= 0 && v.is_finite() && v >= 0.0).then_some(v as u64)
     }
 
     /// Frees the render context (idempotent). mpv releases GL objects here, so
@@ -230,8 +314,39 @@ impl EmbeddedMpv {
     }
 }
 
+/// Feeds start/loaded/end-of-file events to the load gate until `stop`.
+fn read_events(lib: &MpvLib, handle: *mut MpvHandle, gate: &LoadGate, stop: &AtomicBool) {
+    while !stop.load(Ordering::Acquire) {
+        // SAFETY: the handle outlives this thread (Drop joins it first); the
+        // returned event is only read before the next call.
+        let ev = unsafe { (lib.wait_event)(handle, 0.5) };
+        if ev.is_null() {
+            continue;
+        }
+        // SAFETY: non-null event valid until the next wait_event call.
+        match unsafe { (*ev).event_id } {
+            MPV_EVENT_SHUTDOWN => return,
+            MPV_EVENT_START_FILE => gate.on_start_file(),
+            MPV_EVENT_FILE_LOADED => gate.on_file_loaded(),
+            MPV_EVENT_END_FILE => gate.on_end_file(),
+            _ => {}
+        }
+    }
+}
+
 impl Drop for EmbeddedMpv {
     fn drop(&mut self) {
+        self.events_stop.store(true, Ordering::Release);
+        // SAFETY: valid handle; wakes the event thread so it sees the flag.
+        unsafe { (self.lib.wakeup)(self.handle) };
+        if let Some(t) = self
+            .events_thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = t.join();
+        }
         // SAFETY: if `free_render` was not called (it should have been, on the
         // GL thread) free here as a fallback; then the client handle, then the
         // callback context both were holding.
