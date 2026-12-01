@@ -94,6 +94,42 @@ struct GuiApp {
     run_attached: bool,
     /// The window's chrome is showing (the subtitle must stay clear of it).
     chrome_up: bool,
+    /// The last `Aa` choice, until it is written.
+    sub_save: SubSave,
+}
+
+/// `Aa` changes are written this long after the last one (a drag is one write).
+const SUB_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+
+/// The newest `Aa` choice not yet on disk. One slot, so a drag over many
+/// frames is one write of its final value, in order with every other write.
+#[derive(Debug, Default)]
+struct SubSave {
+    pending: Option<(u32, f32, Instant)>,
+}
+
+impl SubSave {
+    fn set(&mut self, margin: u32, font_size: f32, now: Instant) {
+        self.pending = Some((margin, font_size, now));
+    }
+
+    /// The choice, once `SUB_SAVE_DEBOUNCE` has passed since the last change.
+    fn due(&mut self, now: Instant) -> Option<(u32, f32)> {
+        let (_, _, at) = self.pending?;
+        if now.saturating_duration_since(at) < SUB_SAVE_DEBOUNCE {
+            return None;
+        }
+        self.take()
+    }
+
+    /// The choice now (the run, the video or the window is going away).
+    fn take(&mut self) -> Option<(u32, f32)> {
+        self.pending.take().map(|(m, f, _)| (m, f))
+    }
+
+    fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
 }
 
 /// The player's OSD overlay used for the waiting line and the preview.
@@ -232,6 +268,7 @@ impl GuiApp {
             prev_check: (Instant::now(), false),
             run_attached: false,
             chrome_up: false,
+            sub_save: SubSave::default(),
         };
         app.status = default_status(&app.playback);
         if let Some(input) = start {
@@ -276,6 +313,8 @@ impl GuiApp {
         pin_model: Option<String>,
         langs: (Option<String>, Option<String>),
     ) {
+        // The new look is read from the file: put the last choice there first.
+        self.flush_sub_save();
         let cfg = Config::load_or_init(&self.config_path).unwrap_or_else(|_| self.cfg.clone());
         let style = merged_style(&self.config_path, cfg.subtitle.clone());
         self.ui.begin(models_from_config(&cfg), style, pin_model);
@@ -306,6 +345,7 @@ impl GuiApp {
 
     /// Back to the launcher: stop the run and the playback.
     fn close_video(&mut self, ctx: &egui::Context) {
+        self.flush_sub_save();
         if let Some(s) = &self.session {
             s.send(Command::Close);
         }
@@ -385,6 +425,7 @@ impl GuiApp {
                 _ => {}
             }
         }
+        self.tick_sub_save(ctx);
         // A resized window moves the band; nothing else tells us.
         self.sync_detached_style();
         let incoming: Vec<_> = self.forwarded.try_iter().collect();
@@ -459,21 +500,38 @@ impl GuiApp {
         ]);
     }
 
-    /// Keeps `Aa`'s choice for the next video (merged into the overrides file).
-    fn save_sub_set(&self, margin: u32, font_size: f32) {
-        let path = SubtitleOverrides::path_beside(&self.config_path);
-        std::thread::spawn(move || {
-            let o = SubtitleOverrides {
-                margin: Some(margin),
-                font_size: Some(font_size),
-                ..Default::default()
-            };
-            if let Err(e) = o.save(&path)
-                && std::env::var_os("CHEVREN_DEBUG").is_some()
-            {
-                eprintln!("gui: subtitle size not saved: {e}");
-            }
-        });
+    /// Writes `Aa`'s choice for the next video (merged into the overrides file).
+    fn write_sub_set(&self, margin: u32, font_size: f32) {
+        let o = SubtitleOverrides {
+            margin: Some(margin),
+            font_size: Some(font_size),
+            ..Default::default()
+        };
+        if let Err(e) = o.save(&SubtitleOverrides::path_beside(&self.config_path))
+            && std::env::var_os("CHEVREN_DEBUG").is_some()
+        {
+            eprintln!("gui: subtitle size not saved: {e}");
+        }
+    }
+
+    /// Writes a pending `Aa` choice now: the run's controller (which would
+    /// write it) is going away, or so is the video or the window.
+    fn flush_sub_save(&mut self) {
+        if let Some((m, f)) = self.sub_save.take() {
+            self.write_sub_set(m, f);
+        }
+    }
+
+    /// Once per frame: a settled `Aa` choice is written. With a run its
+    /// controller writes the same values; the second write is harmless and
+    /// covers a controller that is not connected yet.
+    fn tick_sub_save(&mut self, ctx: &egui::Context) {
+        if let Some((m, f)) = self.sub_save.due(Instant::now()) {
+            self.write_sub_set(m, f);
+        }
+        if self.sub_save.is_pending() {
+            ctx.request_repaint_after(SUB_SAVE_DEBOUNCE);
+        }
     }
 
     fn mpv(&self, args: &[&str]) {
@@ -602,11 +660,14 @@ impl GuiApp {
                 if let Some(s) = &self.session {
                     s.send(Command::Stop);
                 }
+                // The controller dies with the run; what it had not written is ours.
+                self.flush_sub_save();
                 self.run_attached = false;
                 self.ui.note_stopped();
                 self.sync_detached_style();
             }
             Cmd::SubSet { margin, font_size } => {
+                self.sub_save.set(margin, font_size, Instant::now());
                 if self.run_attached {
                     self.mpv(&[
                         "script-message",
@@ -615,7 +676,6 @@ impl GuiApp {
                         &font_size.to_string(),
                     ]);
                 } else {
-                    self.save_sub_set(margin, font_size);
                     self.sync_detached_style();
                 }
             }
@@ -839,6 +899,7 @@ impl GuiApp {
 
 impl eframe::App for GuiApp {
     fn on_exit(&mut self, _gl: Option<&glow::Context>) {
+        self.flush_sub_save();
         // GL context is current here; free mpv's GL objects before it dies.
         if let Playback::Embedded(video) = &self.playback {
             // SAFETY: GL thread, context current, no paint in flight.
@@ -1015,6 +1076,31 @@ pub fn run_gui_dev(start: Option<String>, dev_play: Option<String>) -> ExitCode 
 #[cfg(test)]
 mod status_tests {
     use super::*;
+
+    #[test]
+    fn a_drag_is_one_write_of_the_last_value() {
+        let t0 = Instant::now();
+        let mut save = SubSave::default();
+        // Frames of a drag, each 16 ms apart: nothing is due while it goes on.
+        for i in 0..40u32 {
+            let now = t0 + Duration::from_millis(16 * u64::from(i));
+            save.set(10 + i, 40.0, now);
+            assert_eq!(save.due(now), None);
+        }
+        let last = t0 + Duration::from_millis(16 * 39);
+        assert_eq!(save.due(last + SUB_SAVE_DEBOUNCE), Some((49, 40.0)));
+        // Written once.
+        assert_eq!(save.due(last + SUB_SAVE_DEBOUNCE * 2), None);
+        assert!(!save.is_pending());
+    }
+
+    #[test]
+    fn closing_flushes_what_is_waiting() {
+        let mut save = SubSave::default();
+        save.set(20, 36.0, Instant::now());
+        assert_eq!(save.take(), Some((20, 36.0)));
+        assert_eq!(save.take(), None);
+    }
 
     #[test]
     fn each_playback_without_a_window_player_explains_itself() {
