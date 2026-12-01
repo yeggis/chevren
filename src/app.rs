@@ -1743,7 +1743,15 @@ mod tests {
     /// windows, the playhead moves, one seek. Whisper output replaces the
     /// auto captions, so translating the whole auto track up front is waste:
     /// only what is shown before Whisper covers it may be requested.
-    #[tokio::test]
+    ///
+    /// Virtual time: a caption request for the playhead goes out only while
+    /// no Whisper window covers it yet, so whether it is needed at all
+    /// depends on how fast Whisper is. Here every window takes a fixed
+    /// 500 ms of virtual time, and the clock moves only when every task is
+    /// idle, so the playhead's request always goes out (and is recorded)
+    /// before the window that would cover it is merged, however loaded the
+    /// machine is.
+    #[tokio::test(start_paused = true)]
     async fn auto_then_whisper_session_requests_only_what_is_shown() {
         let mut f = fx(auto_info(), 300, true, false);
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1752,23 +1760,23 @@ mod tests {
             model: "m".into(),
             key: "k".into(),
         }]));
-        let calls = with_whisper(&mut f, 600_000, 5);
+        let calls = with_whisper(&mut f, 600_000, 500);
         whisper_cfg(&f, 30, 30);
         with_player(&mut f, usize::MAX);
         let s = driven_playhead(&mut f);
-        let driver = async {
-            until_calls(&calls, 2).await;
-            s.0.send_replace(20_000);
-            // The request for the 20 s playhead must go out before the seek
-            // skips past it; waiting only on Whisper calls raced on loaded CI.
-            while seen
-                .lock()
+        let auto_requests = || {
+            seen.lock()
                 .unwrap()
                 .iter()
                 .filter(|l| l[0].starts_with("line"))
                 .count()
-                < 2
-            {
+        };
+        let driver = async {
+            until_calls(&calls, 2).await;
+            s.0.send_replace(20_000);
+            // The request for the 20 s playhead is made before the clock
+            // moves again; the seek must not skip past it.
+            while auto_requests() < 2 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             until_calls(&calls, 3).await;
