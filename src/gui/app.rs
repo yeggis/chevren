@@ -14,6 +14,7 @@ use super::launcher::{self, Launcher};
 use super::mpv_ffi::MpvLib;
 use super::player_ui::{Cmd, Env, Media, PlayerUi, models_from_config, overlay_ass};
 use super::session::{Command, PlayerCommand, Session, embedded_deps, gui_socket_path};
+use super::settings::{self, Settings};
 use super::single::{self, Forwarded, Listen};
 use super::video::EmbeddedMpv;
 use super::{socket, text, theme};
@@ -46,6 +47,10 @@ struct GuiApp {
     launcher: Launcher,
     /// Shown instead of the launcher until a way to translate is set (or skipped).
     first_run: Option<FirstRun>,
+    /// The settings page, while it is open.
+    settings: Option<Settings>,
+    /// Direction new videos open with (the settings' default, when set).
+    default_langs: (Option<String>, Option<String>),
     config_path: std::path::PathBuf,
     /// Model name for the launcher's top-right corner.
     model: Option<String>,
@@ -90,9 +95,15 @@ fn model_label(cfg: &Config) -> Option<String> {
 }
 
 /// libmpv inside the window when possible; otherwise say why not.
-fn start_playback(cc: &eframe::CreationContext<'_>) -> (Playback, Option<std::path::PathBuf>) {
+fn start_playback(
+    cc: &eframe::CreationContext<'_>,
+    external: bool,
+) -> (Playback, Option<std::path::PathBuf>) {
     if !cfg!(target_os = "linux") {
         return (Playback::Unsupported, None);
+    }
+    if external {
+        return (Playback::External, None);
     }
     let Some(get_proc) = cc.get_proc_address else {
         return (Playback::External, None);
@@ -137,7 +148,7 @@ impl GuiApp {
         let dark = settings.theme != Theme::Light;
         theme::install(&cc.egui_ctx, dark);
 
-        let (playback, socket_path) = start_playback(cc);
+        let (playback, socket_path) = start_playback(cc, settings.external_player);
         if let (Some(file), Playback::Embedded(m)) = (dev_play, &playback) {
             m.command(&["loadfile", file])?;
         }
@@ -170,6 +181,8 @@ impl GuiApp {
             tokens: theme::Tokens::for_mode(dark),
             launcher,
             first_run,
+            settings: None,
+            default_langs: (settings.default_from.clone(), settings.default_to.clone()),
             config_path,
             model,
             playing: false,
@@ -334,6 +347,7 @@ impl GuiApp {
                 self.ui.incoming(r.url, r.start_secs, label, same);
             } else {
                 self.first_run = None;
+                self.settings = None;
                 self.send_open(open_command(r));
             }
         }
@@ -612,6 +626,13 @@ impl GuiApp {
 impl GuiApp {
     /// The first-run screen or the launcher, whichever applies.
     fn launcher_screen(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.open_settings();
+        }
+        if self.settings.is_some() {
+            self.settings_screen(ctx);
+            return;
+        }
         let t = self.tokens;
         let settings_path = AppSettings::path_beside(&self.config_path);
         let mut open = None;
@@ -633,6 +654,10 @@ impl GuiApp {
                     open = self.launcher.show(ui, &t, self.model.as_deref());
                 }
             });
+        if open == Some(launcher::Action::Settings) {
+            self.open_settings();
+            return;
+        }
         if let Some(launcher::Action::Open {
             input,
             start_secs,
@@ -642,13 +667,59 @@ impl GuiApp {
         {
             self.send_open(Command::Open {
                 input,
-                from: None,
-                to: None,
+                from: self.default_langs.0.clone(),
+                to: self.default_langs.1.clone(),
                 pin_model: None,
                 refresh,
                 refresh_whisper,
                 start_secs,
             });
+        }
+    }
+
+    /// Takes in what the settings page saved: look, motion, model, direction.
+    fn apply_settings(&mut self, ctx: &egui::Context) {
+        let s = AppSettings::load(&AppSettings::path_beside(&self.config_path)).unwrap_or_default();
+        let dark = s.theme != Theme::Light;
+        theme::install(ctx, dark);
+        self.tokens = theme::Tokens::for_mode(dark);
+        self.reduce_motion = s.reduce_motion;
+        self.default_langs = (s.default_from, s.default_to);
+        if let Ok(c) = Config::load_or_init(&self.config_path) {
+            self.model = model_label(&c);
+            self.cfg = c;
+        }
+    }
+
+    fn open_settings(&mut self) {
+        if self.settings.is_some() {
+            return;
+        }
+        let cache_root = Cache::default_root();
+        let page = self
+            .settings
+            .get_or_insert_with(|| Settings::new(self.config_path.clone(), cache_root));
+        page.entered();
+    }
+
+    /// The settings page; Esc or its back button returns to the launcher.
+    fn settings_screen(&mut self, ctx: &egui::Context) {
+        let t = self.tokens;
+        let mut outcome = settings::Outcome::Stay;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(t.bg))
+            .show(ctx, |ui| {
+                if let Some(page) = &mut self.settings {
+                    outcome = page.show(ui, &t);
+                }
+            });
+        match outcome {
+            settings::Outcome::Stay => {}
+            settings::Outcome::Changed => self.apply_settings(ctx),
+            settings::Outcome::Back => {
+                self.settings = None;
+                self.launcher.entered(ctx);
+            }
         }
     }
 }

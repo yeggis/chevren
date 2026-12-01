@@ -244,6 +244,19 @@ The **model box** lists the models of your chain (cloud or on this computer), th
 
 Keys: Space / K play-pause, Left / Right 5 s, J / L 10 s, Up / Down volume, M mute, F full screen, C subtitles on/off, `+` / `-` (or Ctrl+= / Ctrl+-) subtitle size, Shift+Up / Shift+Down subtitle height, Esc closes a box, then leaves the video. The buttons never take keyboard focus, so Space always plays and pauses.
 
+### Settings
+
+Open with the **Settings** button at the top right of the launcher, or Ctrl+, ; Esc goes back. Six pages:
+
+- **Connections:** Gemini keys are listed masked (last four characters at most); add one with **Try** first (the free model-list call, no quota), delete asks first. Ollama: the address (default `localhost:11434`), the installed models, and **Use** to add one. If only `config.toml` has connections, the page says so and offers **Move to the app**, which copies them into `app.toml` (`config.toml` is never touched); a line always says which file is in effect (`app.toml` wins when it has connections).
+- **Model order:** connections and models with up/down; each model shows its measured translation score (labelled "measured", from `assets/model-quality.json`). Scores appear nowhere else.
+- **Speech recognition:** the Whisper models with size, install state, **Download** (progress from the partial file size) and **Delete** (asks first).
+- **Cache:** total size, open the folder, **Clear cache** (asks first; speech models stay).
+- **Playback:** clipboard watcher on/off (Linux; installs or removes the user service), open videos in an external mpv (next start), default translation direction.
+- **Look:** theme (system, dark, light) and reduce motion, applied at once.
+
+Everything lands in `app.toml` (owner-only permissions). Network tests, downloads, deletes and the service setup run in the background; the window never waits for them.
+
 ## Clipboard watcher
 
 `chevren watch` (Linux, Wayland; needs `wl-clipboard` and `notify-send`) waits in the foreground. When you copy a YouTube link, a notification asks whether to translate it, with an "Aç" (open) button; pressing it starts `chevren <link>`. The notification stays for 60 seconds. While it is showing, copying the same link again does nothing; once it expired or was dismissed, copying the link again asks again; after you press "Aç" the same link is not asked about for 10 minutes. A link that was already on the clipboard when the watcher started is not offered. To run it in the background at every login: `chevren setup --watch` installs and starts a systemd user service (`~/.config/systemd/user/chevren-watch.service`); `chevren setup --watch --remove` stops and deletes it. It is never enabled unless you run that command.

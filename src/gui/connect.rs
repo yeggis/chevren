@@ -94,12 +94,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gemini_200_is_ok() {
+    async fn gemini_test_ok() {
         assert_eq!(gemini_with(200, "SECRET").await, Ok(()));
     }
 
     #[tokio::test]
-    async fn gemini_400_and_403_are_bad_key() {
+    async fn gemini_bad_key_is_bad_key() {
         for st in [400, 403] {
             assert_eq!(gemini_with(st, "SECRET").await, Err(ConnectError::BadKey));
         }
@@ -113,7 +113,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gemini_key_is_sent_in_the_header_not_the_url() {
+    async fn gemini_key_not_in_url() {
         let s = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200))
@@ -158,7 +158,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ollama_lists_model_names() {
+    async fn ollama_tags_parsed() {
         let s = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/api/tags"))
@@ -184,7 +184,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ollama_error_status_garbage_and_timeout_are_network() {
+    async fn ollama_timeout_is_network() {
         let s = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/api/tags"))

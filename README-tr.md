@@ -244,6 +244,19 @@ Video oynarken pencerede yalnız video ve altyazı görünür. Fareyi oynat (ya 
 
 Tuşlar: Boşluk / K oynat-duraklat, Sol / Sağ 5 sn, J / L 10 sn, Yukarı / Aşağı ses, M sessiz, F tam ekran, C altyazı aç/kapa, `+` / `-` (ya da Ctrl+= / Ctrl+-) altyazı boyutu, Shift+Yukarı / Shift+Aşağı altyazı yüksekliği, Esc önce kutuyu kapatır, sonra videodan çıkar. Düğmeler klavye odağı almaz; Boşluk her zaman oynatır/duraklatır.
 
+### Ayarlar
+
+Başlatıcının sağ üstündeki **Ayarlar** düğmesiyle ya da Ctrl+, ile açılır; Esc geri döner. Altı sayfa:
+
+- **Bağlantılar:** Gemini anahtarları maskeli listelenir (en çok son dört karakter); eklemeden önce **Dene** (kota yemeyen model listesi çağrısı), silmeden önce sorulur. Ollama: adres (varsayılan `localhost:11434`), yüklü modeller ve eklemek için **Kullan**. Bağlantılar yalnız `config.toml`'daysa sayfa bunu söyler ve **Uygulamaya taşı** sunar; bu, bağlantıları `app.toml`'a kopyalar (`config.toml`'a dokunulmaz). Hangi dosyanın geçerli olduğu hep bir satırda yazar (bağlantısı varsa `app.toml` kazanır).
+- **Model sırası:** bağlantılar ve modeller yukarı/aşağı ile sıralanır; her modelde ölçülmüş çeviri puanı ("ölçüm" etiketiyle, `assets/model-quality.json`) görünür. Puanlar başka hiçbir yerde gösterilmez.
+- **Konuşma tanıma:** Whisper modelleri; boyut, kurulu mu, **İndir** (ilerleme kısmi dosya boyutundan) ve **Sil** (önce sorar).
+- **Önbellek:** toplam boyut, klasörü aç, **Önbelleği temizle** (önce sorar; konuşma modelleri kalır).
+- **Oynatma:** pano izleyici açık/kapalı (Linux; kullanıcı hizmetini kurar ya da kaldırır), videoyu harici mpv'de açma (sonraki açılışta), varsayılan çeviri yönü.
+- **Görünüm:** tema (sistem, koyu, açık) ve hareketi azalt; hemen uygulanır.
+
+Hepsi `app.toml`'a yazılır (yalnız sahibi okur). Ağ denemeleri, indirmeler, silmeler ve hizmet kurulumu arka planda çalışır; pencere beklemez.
+
 ## Pano izleyici
 
 `chevren watch` (Linux, Wayland; `wl-clipboard` ve `notify-send` gerekir) ön planda bekler. Bir YouTube linki kopyalayınca bildirim "çevrilsin mi?" diye sorar ve "Aç" düğmesi gösterir; düğme `chevren <link>` komutunu başlatır. Bildirim 60 saniye ekranda kalır. Görünürken aynı linki yeniden kopyalamak bir şey yapmaz; süresi dolunca ya da kapatılınca linki yeniden kopyalarsan yine sorar; "Aç"a basınca aynı link 10 dakika sorulmaz. İzleyici başlarken panoda zaten duran link sorulmaz. Her oturumda arka planda çalışması için: `chevren setup --watch` bir systemd kullanıcı servisi (`~/.config/systemd/user/chevren-watch.service`) kurar ve başlatır; `chevren setup --watch --remove` durdurup siler. Bu komutu çalıştırmadıkça servis açılmaz.

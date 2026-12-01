@@ -31,6 +31,8 @@ pub enum Action {
         refresh: bool,
         refresh_whisper: bool,
     },
+    /// The "Ayarlar" button.
+    Settings,
 }
 
 /// Entries of a row's `⋯` menu.
@@ -343,6 +345,19 @@ impl Launcher {
                         ui.add_space(16.0);
                         // Right-top: the model in use, quietly.
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(text::SETTINGS)
+                                            .text_style(TextStyle::Small)
+                                            .color(t.text2),
+                                    )
+                                    .frame(false),
+                                )
+                                .clicked()
+                            {
+                                action = Some(Action::Settings);
+                            }
                             let label = model.unwrap_or(text::NO_MODEL);
                             ui.label(
                                 RichText::new(label)
@@ -673,7 +688,7 @@ fn decode_thumbnail(path: &Path) -> Option<egui::ColorImage> {
 }
 
 /// Shows a folder in the system file manager (never blocks; no shell).
-fn open_folder(dir: &Path) -> std::io::Result<()> {
+pub(super) fn open_folder(dir: &Path) -> std::io::Result<()> {
     let opener = if cfg!(target_os = "windows") {
         "explorer"
     } else if cfg!(target_os = "macos") {

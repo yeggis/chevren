@@ -187,3 +187,89 @@ pub fn toast_sub_height(pct: f32) -> String {
         format!("{pct:.1}").replace('.', ",")
     )
 }
+
+// Settings.
+pub const SETTINGS: &str = "Ayarlar";
+pub const SET_CONNECTIONS: &str = "Bağlantılar";
+pub const SET_ORDER: &str = "Model sırası";
+pub const SET_SPEECH: &str = "Konuşma tanıma";
+pub const SET_CACHE: &str = "Önbellek";
+pub const SET_PLAYBACK: &str = "Oynatma";
+pub const SET_LOOK: &str = "Görünüm";
+pub const SET_SAVE_FAILED: &str = "Ayar dosyası yazılamadı.";
+pub const SET_ACTION_FAILED: &str = "İşlem yapılamadı.";
+pub fn set_file_broken(why: &str) -> String {
+    format!("app.toml okunamadı ({why}). Düzeltilene kadar buradaki değişiklikler yazılmaz.")
+}
+pub const SET_IN_EFFECT_APP: &str = "Geçerli bağlantılar: app.toml";
+pub const SET_IN_EFFECT_CONFIG: &str = "Geçerli bağlantılar: config.toml";
+pub const SET_IN_EFFECT_NONE: &str = "Henüz bağlantı yok.";
+pub const SET_CONFIG_IGNORED: &str = "config.toml'daki bağlantılar kullanılmıyor.";
+pub const SET_MOVE: &str = "Uygulamaya taşı";
+pub const SET_MOVE_NOTE: &str = "Bağlantılar app.toml'a kopyalanır. config.toml'a dokunulmaz; bundan sonra app.toml geçerli olur.";
+pub const SET_LOCKED: &str = "Düzenlemek için önce bağlantıları uygulamaya taşı.";
+
+pub const SET_GEMINI: &str = "Gemini anahtarları";
+pub const SET_NO_KEYS: &str = "Henüz anahtar yok.";
+pub const SET_ADD: &str = "Ekle";
+pub const SET_DELETE: &str = "Sil";
+pub const SET_KEY_TEST_FIRST: &str = "Eklemeden önce anahtarı dene.";
+pub const SET_KEY_DEL_TITLE: &str = "Bu anahtar silinsin mi?";
+pub const SET_KEY_DEL_BODY: &str =
+    "Anahtar bu bilgisayardan kalkar. Geri getirmek için yeniden yapıştırman gerekir.";
+pub const SET_OLLAMA: &str = "Ollama (bu bilgisayarda)";
+pub const SET_OLLAMA_URL: &str = "Ollama adresi";
+pub const SET_OLLAMA_BAD_URL: &str = "Adres http:// ya da https:// ile başlamalı.";
+pub const SET_OLLAMA_INSTALLED: &str = "Yüklü modeller";
+pub const SET_OLLAMA_USED: &str = "Kullanılıyor";
+pub const SET_OLLAMA_USE: &str = "Kullan";
+pub const SET_REMOVE: &str = "Kaldır";
+
+pub const SET_ORDER_HINT: &str = "Çeviri için sıradaki ilk model önce denenir.";
+pub const SET_ORDER_EMPTY: &str = "Henüz model yok. Bağlantılar'dan bir yol ekle.";
+pub const SET_MEASURED: &str = "ölçüm";
+pub const SET_UNMEASURED: &str = "ölçülmedi";
+pub const SET_MOVE_UP: &str = "Yukarı al";
+pub const SET_MOVE_DOWN: &str = "Aşağı al";
+pub fn set_measured(overall: f64) -> String {
+    format!(
+        "{SET_MEASURED} {}",
+        format!("{overall:.1}").replace('.', ",")
+    )
+}
+
+pub const SET_SPEECH_HINT: &str =
+    "Videonun altyazısı yoksa konuşma yazıya dökülür. Model bu bilgisayarda çalışır.";
+pub const SET_SPEECH_INSTALLED: &str = "Kurulu";
+pub const SET_SPEECH_IN_USE: &str = "Kullanılıyor";
+pub const SET_DOWNLOAD: &str = "İndir";
+pub fn set_downloading(pct: u32) -> String {
+    format!("İndiriliyor · %{pct}")
+}
+pub const SET_MODEL_DEL_TITLE: &str = "Bu model silinsin mi?";
+pub const SET_MODEL_DEL_BODY: &str = "Dosya bu bilgisayardan silinir. Gerekirse yeniden indirilir.";
+pub const SET_DOWNLOAD_FAILED: &str = "Model indirilemedi.";
+
+pub const SET_CACHE_SIZE: &str = "Toplam boyut";
+pub const SET_CACHE_MEASURING: &str = "Hesaplanıyor…";
+pub const SET_CACHE_OPEN: &str = "Klasörü aç";
+pub const SET_CACHE_CLEAR: &str = "Önbelleği temizle";
+pub const SET_CACHE_CLEAR_TITLE: &str = "Önbellek temizlensin mi?";
+pub const SET_CACHE_CLEAR_BODY: &str = "Tüm videoların çevirileri ve küçük resimleri silinir. Konuşma tanıma modelleri silinmez. Geri alınamaz.";
+pub const SET_CACHE_CLEARED: &str = "Önbellek temizlendi.";
+
+pub const SET_WATCH: &str = "Pano izleyici";
+pub const SET_WATCH_NOTE: &str =
+    "Panoya kopyaladığın YouTube bağlantısını fark eder. Arka planda bir kullanıcı hizmeti kurar.";
+pub const SET_EXTERNAL: &str = "Videoyu harici mpv'de aç";
+pub const SET_EXTERNAL_NOTE: &str = "Bir sonraki açılışta geçerli olur.";
+pub const SET_DIRECTION: &str = "Varsayılan çeviri yönü";
+pub const SET_DIRECTION_FROM: &str = "Kaynak dil";
+pub const SET_DIRECTION_TO: &str = "Çeviri dili";
+pub const SET_DIRECTION_BAD: &str = "Dil kodu iki ya da üç harf olmalı (örnek: en, tr).";
+
+pub const SET_THEME: &str = "Tema";
+pub const SET_THEME_SYSTEM: &str = "Sistem";
+pub const SET_THEME_DARK: &str = "Koyu";
+pub const SET_THEME_LIGHT: &str = "Açık";
+pub const SET_REDUCE_MOTION: &str = "Hareketi azalt";

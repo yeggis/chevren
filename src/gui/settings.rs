@@ -1,0 +1,1465 @@
+//! Settings page: connections, model order, speech recognition, cache,
+//! playback and look. Network, deletion, downloads and service setup run on
+//! their own threads; the page only polls their results. Gemini keys are
+//! shown masked (last four characters at most), never logged, and written
+//! only through `AppSettings` (0600). `config.toml` is never written.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
+
+use eframe::egui::{self, RichText};
+
+use super::connect::{self, ConnectError};
+use super::first_run::{gemini_engine, ollama_engine, spawn};
+use super::text;
+use super::theme::Tokens;
+use crate::app_settings::{AppSettings, Theme};
+use crate::asr::model::{self, CATALOG, ModelInfo};
+use crate::cache::Cache;
+use crate::config::{Config, EngineConfig, EngineKind, Profile};
+
+const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com";
+const OLLAMA_ROOT: &str = "http://localhost:11434";
+
+// ---------------------------------------------------------------------------
+// Pure logic (unit tested)
+// ---------------------------------------------------------------------------
+
+/// A key as shown on screen: dots and at most the last four characters. A
+/// key too short to hide four characters shows dots only.
+pub fn mask_key(key: &str) -> String {
+    let chars: Vec<char> = key.trim().chars().collect();
+    if chars.len() < 12 {
+        return "••••••••".to_string();
+    }
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("••••••••{tail}")
+}
+
+/// Which file holds the connections that are in effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// `app.toml` has an `engines` list (it wins, even when empty).
+    App,
+    /// Only `config.toml` has connections.
+    File,
+    None,
+}
+
+pub fn source_of(app_has_engines: bool, file_engines: usize) -> Source {
+    if app_has_engines {
+        Source::App
+    } else if file_engines > 0 {
+        Source::File
+    } else {
+        Source::None
+    }
+}
+
+/// The one line that says which file is in effect.
+pub fn source_line(src: Source) -> &'static str {
+    match src {
+        Source::App => text::SET_IN_EFFECT_APP,
+        Source::File => text::SET_IN_EFFECT_CONFIG,
+        Source::None => text::SET_IN_EFFECT_NONE,
+    }
+}
+
+/// Moves engine `i` one place up or down; false when it cannot move.
+pub fn move_engine(engines: &mut [EngineConfig], i: usize, up: bool) -> bool {
+    let j = if up { i.checked_sub(1) } else { Some(i + 1) };
+    match j {
+        Some(j) if i < engines.len() && j < engines.len() => {
+            engines.swap(i, j);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Moves model `mi` of engine `ei` one place up or down inside its engine.
+pub fn move_model(engines: &mut [EngineConfig], ei: usize, mi: usize, up: bool) -> bool {
+    let Some(e) = engines.get_mut(ei) else {
+        return false;
+    };
+    let j = if up { mi.checked_sub(1) } else { Some(mi + 1) };
+    match j {
+        Some(j) if mi < e.models.len() && j < e.models.len() => {
+            e.models.swap(mi, j);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Adds a Gemini key to the first Gemini connection (or makes one). A key
+/// already present is not added twice.
+pub fn add_gemini_key(engines: &mut Vec<EngineConfig>, key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err(text::SET_ACTION_FAILED.to_string());
+    }
+    if engines.iter().any(|e| e.api_keys.iter().any(|k| k == key)) {
+        return Ok(());
+    }
+    match engines.iter_mut().find(|e| e.kind == EngineKind::Gemini) {
+        Some(e) => e.api_keys.push(key.to_string()),
+        None => engines.push(gemini_engine(key)?),
+    }
+    Ok(())
+}
+
+/// Removes one key; a Gemini connection left without keys goes with it.
+pub fn remove_gemini_key(engines: &mut Vec<EngineConfig>, ei: usize, ki: usize) -> bool {
+    let Some(e) = engines.get_mut(ei) else {
+        return false;
+    };
+    if e.kind != EngineKind::Gemini || ki >= e.api_keys.len() {
+        return false;
+    }
+    e.api_keys.remove(ki);
+    if e.api_keys.is_empty() {
+        engines.remove(ei);
+    }
+    true
+}
+
+/// `http://host:11434/v1` -> `http://host:11434`.
+pub fn ollama_root(base: &str) -> String {
+    let b = base.trim().trim_end_matches('/');
+    b.strip_suffix("/v1").unwrap_or(b).to_string()
+}
+
+pub fn ollama_base(root: &str) -> String {
+    format!("{}/v1", root.trim().trim_end_matches('/'))
+}
+
+pub fn valid_ollama_url(s: &str) -> bool {
+    let s = s.trim();
+    (s.starts_with("http://") || s.starts_with("https://")) && s.len() > 8 && !s.contains(' ')
+}
+
+fn is_ollama_for(e: &EngineConfig, root: &str) -> bool {
+    e.kind == EngineKind::OpenaiCompat
+        && e.base_url.as_deref().map(ollama_root).as_deref() == Some(root.trim_end_matches('/'))
+}
+
+/// Adds a local model to the Ollama connection at `root` (or makes one).
+pub fn add_ollama_model(
+    engines: &mut Vec<EngineConfig>,
+    root: &str,
+    model: &str,
+) -> Result<(), String> {
+    let model = model.trim();
+    if model.is_empty() {
+        return Err(text::SET_ACTION_FAILED.to_string());
+    }
+    let root = root.trim().trim_end_matches('/');
+    if let Some(e) = engines.iter_mut().find(|e| is_ollama_for(e, root)) {
+        if !e.models.iter().any(|m| m == model) {
+            e.models.push(model.to_string());
+        }
+        return Ok(());
+    }
+    let mut e = ollama_engine(model)?;
+    e.base_url = Some(ollama_base(root));
+    engines.push(e);
+    Ok(())
+}
+
+/// Removes one model; a connection left without models goes with it.
+pub fn remove_model(engines: &mut Vec<EngineConfig>, ei: usize, mi: usize) -> bool {
+    let Some(e) = engines.get_mut(ei) else {
+        return false;
+    };
+    if mi >= e.models.len() {
+        return false;
+    }
+    e.models.remove(mi);
+    if e.models.is_empty() {
+        engines.remove(ei);
+    }
+    true
+}
+
+/// How much of a download is on disk (0..=1).
+pub fn partial_fraction(done: u64, total: u64) -> f32 {
+    if total == 0 {
+        return 0.0;
+    }
+    (done as f64 / total as f64).clamp(0.0, 1.0) as f32
+}
+
+/// Two or three ASCII letters (`en`, `tr`, `fil`).
+pub fn valid_lang(s: &str) -> bool {
+    let s = s.trim();
+    (2..=3).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+fn kind_key(k: EngineKind) -> &'static str {
+    match k {
+        EngineKind::Gemini => "gemini",
+        EngineKind::OpenaiCompat => "openai_compat",
+    }
+}
+
+/// "ölçüm 7,9" for a measured model, `None` when nothing was measured.
+pub fn quality_label(kind: EngineKind, model: &str, from: &str, to: &str) -> Option<String> {
+    let e = crate::model_quality::lookup(kind_key(kind), model, from, to)?;
+    e.overall.map(text::set_measured)
+}
+
+fn guard(p: &Path) -> std::io::Result<()> {
+    if crate::uninstall::is_safe_target(p) {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            text::SET_ACTION_FAILED,
+        ))
+    }
+}
+
+/// Deletes a speech model and its half-downloaded file from `dir`, after
+/// the same path guard `uninstall` uses (absolute, no `..`, `chevren` part).
+pub fn delete_speech_model(dir: &Path, info: &ModelInfo) -> std::io::Result<()> {
+    let file = model::model_path_in(dir, info);
+    let part = part_path(dir, info);
+    guard(&file)?;
+    guard(&part)?;
+    for p in [&file, &part] {
+        match std::fs::remove_file(p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn part_path(dir: &Path, info: &ModelInfo) -> PathBuf {
+    dir.join(format!("{}.part", info.file))
+}
+
+/// Size of the half-downloaded file, 0 when there is none.
+pub fn partial_bytes(dir: &Path, info: &ModelInfo) -> u64 {
+    std::fs::metadata(part_path(dir, info)).map_or(0, |m| m.len())
+}
+
+/// Clears every cached video under `root`, after the path guard.
+pub fn clear_cache(root: &Path) -> std::io::Result<usize> {
+    guard(root)?;
+    Cache::new(root.to_path_buf()).clear()
+}
+
+fn load_file_engines(config_path: &Path) -> Vec<EngineConfig> {
+    std::fs::read_to_string(config_path)
+        .ok()
+        .and_then(|t| toml::from_str::<Config>(&t).ok())
+        .map(|c| c.engines)
+        .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+#[derive(PartialEq, Clone, Copy)]
+enum Section {
+    Connections,
+    Order,
+    Speech,
+    Cache,
+    Playback,
+    Look,
+}
+
+const SECTIONS: [(Section, &str); 6] = [
+    (Section::Connections, text::SET_CONNECTIONS),
+    (Section::Order, text::SET_ORDER),
+    (Section::Speech, text::SET_SPEECH),
+    (Section::Cache, text::SET_CACHE),
+    (Section::Playback, text::SET_PLAYBACK),
+    (Section::Look, text::SET_LOOK),
+];
+
+/// What the page asks the window to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Stay,
+    Back,
+    /// Something was saved: the window re-reads the settings and config.
+    Changed,
+}
+
+enum KeyTest {
+    Idle,
+    Running(Receiver<Result<(), ConnectError>>),
+    Done(Result<(), ConnectError>),
+}
+
+enum Ollama {
+    Idle,
+    Checking(Receiver<Result<Vec<String>, ConnectError>>),
+    Found(Vec<String>),
+    Failed,
+}
+
+enum Size {
+    Unknown,
+    Measuring(Receiver<u64>),
+    Known(u64),
+}
+
+struct Download {
+    name: &'static str,
+    rx: Receiver<Result<(), String>>,
+}
+
+pub struct Settings {
+    config_path: PathBuf,
+    app_path: PathBuf,
+    cache_root: PathBuf,
+    models_dir: PathBuf,
+    section: Section,
+    app: AppSettings,
+    /// `app.toml` could not be read (why, in a few words): edits are refused.
+    broken: Option<String>,
+    cfg: Config,
+    file_engines: Vec<EngineConfig>,
+    source: Source,
+    note: Option<(String, bool)>,
+    changed: bool,
+    back: bool,
+    // Connections
+    key: String,
+    tested_key: Option<String>,
+    key_test: KeyTest,
+    confirm_key: Option<(usize, usize)>,
+    url: String,
+    ollama: Ollama,
+    // Speech
+    download: Option<Download>,
+    confirm_model: Option<&'static ModelInfo>,
+    // Cache
+    size: Size,
+    confirm_clear: bool,
+    clearing: Option<Receiver<std::io::Result<usize>>>,
+    // Playback
+    watch: Option<(bool, Receiver<Result<(), String>>)>,
+    from: String,
+    to: String,
+}
+
+impl Settings {
+    pub fn new(config_path: PathBuf, cache_root: PathBuf) -> Self {
+        Self::with_dirs(config_path, cache_root, model::models_dir())
+    }
+
+    fn with_dirs(config_path: PathBuf, cache_root: PathBuf, models_dir: PathBuf) -> Self {
+        let mut s = Settings {
+            app_path: AppSettings::path_beside(&config_path),
+            config_path,
+            cache_root,
+            models_dir,
+            section: Section::Connections,
+            app: AppSettings::default(),
+            broken: None,
+            cfg: Config::default(),
+            file_engines: Vec::new(),
+            source: Source::None,
+            note: None,
+            changed: false,
+            back: false,
+            key: String::new(),
+            tested_key: None,
+            key_test: KeyTest::Idle,
+            confirm_key: None,
+            url: OLLAMA_ROOT.to_string(),
+            ollama: Ollama::Idle,
+            download: None,
+            confirm_model: None,
+            size: Size::Unknown,
+            confirm_clear: false,
+            clearing: None,
+            watch: None,
+            from: String::new(),
+            to: String::new(),
+        };
+        s.reload();
+        s.from = s
+            .app
+            .default_from
+            .clone()
+            .unwrap_or(s.cfg.source_lang.clone());
+        s.to = s
+            .app
+            .default_to
+            .clone()
+            .unwrap_or(s.cfg.target_lang.clone());
+        if let Some(root) = s
+            .cfg
+            .engines
+            .iter()
+            .find(|e| e.kind == EngineKind::OpenaiCompat && e.profile() == Profile::Local)
+            .and_then(|e| e.base_url.as_deref())
+        {
+            s.url = ollama_root(root);
+        }
+        s
+    }
+
+    /// Opens on the first section and measures again.
+    pub fn entered(&mut self) {
+        self.reload();
+        self.section = Section::Connections;
+        self.note = None;
+        self.size = Size::Unknown;
+        self.ollama = Ollama::Idle;
+    }
+
+    fn reload(&mut self) {
+        match AppSettings::load(&self.app_path) {
+            Ok(a) => {
+                self.app = a;
+                self.broken = None;
+            }
+            Err(e) => self.broken = Some(e),
+        }
+        if let Ok(c) = Config::load_or_init(&self.config_path) {
+            self.cfg = c;
+        }
+        self.file_engines = load_file_engines(&self.config_path);
+        self.source = source_of(self.app.engines.is_some(), self.file_engines.len());
+    }
+
+    fn say(&mut self, msg: impl Into<String>, error: bool) {
+        self.note = Some((msg.into(), error));
+    }
+
+    /// Edits `app.toml` (re-read first, so nothing else in it is lost) and
+    /// refreshes the page. A broken file is never overwritten.
+    fn update(&mut self, f: impl FnOnce(&mut AppSettings) -> Result<(), String>) -> bool {
+        let mut s = match AppSettings::load(&self.app_path) {
+            Ok(s) => s,
+            Err(e) => {
+                self.say(text::set_file_broken(&e), true);
+                return false;
+            }
+        };
+        if let Err(m) = f(&mut s) {
+            self.say(m, true);
+            return false;
+        }
+        if s.save(&self.app_path).is_err() {
+            self.say(text::SET_SAVE_FAILED, true);
+            return false;
+        }
+        self.reload();
+        self.changed = true;
+        true
+    }
+
+    fn edit_engines(
+        &mut self,
+        f: impl FnOnce(&mut Vec<EngineConfig>) -> Result<(), String>,
+    ) -> bool {
+        if self.source == Source::File {
+            self.say(text::SET_LOCKED, true);
+            return false;
+        }
+        self.update(|s| {
+            let mut e = s.engines.clone().unwrap_or_default();
+            f(&mut e)?;
+            s.engines = Some(e);
+            Ok(())
+        })
+    }
+
+    fn any_modal(&self) -> bool {
+        self.confirm_key.is_some() || self.confirm_model.is_some() || self.confirm_clear
+    }
+
+    // -----------------------------------------------------------------------
+    // Polling background work
+    // -----------------------------------------------------------------------
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        if let KeyTest::Running(rx) = &self.key_test
+            && let Ok(r) = rx.try_recv()
+        {
+            if r.is_ok() {
+                self.tested_key = Some(self.key.trim().to_string());
+            }
+            self.key_test = KeyTest::Done(r);
+        }
+        if let Ollama::Checking(rx) = &self.ollama {
+            match rx.try_recv() {
+                Ok(Ok(m)) => self.ollama = Ollama::Found(m),
+                Ok(Err(_)) | Err(TryRecvError::Disconnected) => self.ollama = Ollama::Failed,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Size::Measuring(rx) = &self.size {
+            match rx.try_recv() {
+                Ok(n) => self.size = Size::Known(n),
+                Err(TryRecvError::Disconnected) => self.size = Size::Unknown,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(d) = &self.download {
+            match d.rx.try_recv() {
+                Ok(r) => {
+                    self.download = None;
+                    if r.is_err() {
+                        self.say(text::SET_DOWNLOAD_FAILED, true);
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.download = None;
+                    self.say(text::SET_DOWNLOAD_FAILED, true);
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(500));
+                }
+            }
+        }
+        if let Some(rx) = &self.clearing {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.clearing = None;
+                    match r {
+                        Ok(_) => self.say(text::SET_CACHE_CLEARED, false),
+                        Err(_) => self.say(text::SET_ACTION_FAILED, true),
+                    }
+                    self.size = Size::Unknown;
+                    self.changed = true;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.clearing = None;
+                    self.say(text::SET_ACTION_FAILED, true);
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some((on, rx)) = &self.watch {
+            let on = *on;
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.watch = None;
+                    self.update(|s| {
+                        s.clipboard_watch = on;
+                        Ok(())
+                    });
+                }
+                Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+                    self.watch = None;
+                    self.say(text::SET_ACTION_FAILED, true);
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Frame
+    // -----------------------------------------------------------------------
+
+    pub fn show(&mut self, ui: &mut egui::Ui, t: &Tokens) -> Outcome {
+        let ctx = ui.ctx().clone();
+        self.poll(&ctx);
+        let typing = ctx.wants_keyboard_input();
+        if !self.any_modal() && !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.back = true;
+        }
+        ui.horizontal_top(|ui| {
+            ui.add_space(24.0);
+            ui.vertical(|ui| {
+                ui.set_width(188.0);
+                ui.add_space(24.0);
+                if ui
+                    .add(egui::Button::new(RichText::new(text::BACK).color(t.text2)).frame(false))
+                    .clicked()
+                {
+                    self.back = true;
+                }
+                ui.add_space(12.0);
+                ui.label(text::title(text::SETTINGS));
+                ui.add_space(8.0);
+                for (s, name) in SECTIONS {
+                    ui.selectable_value(&mut self.section, s, name);
+                }
+            });
+            ui.add_space(24.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_max_width(620.0);
+                        ui.add_space(24.0);
+                        if let Some(why) = &self.broken {
+                            ui.label(RichText::new(text::set_file_broken(why)).color(t.danger));
+                            ui.add_space(8.0);
+                        }
+                        match self.section {
+                            Section::Connections => self.connections(ui, &ctx, t),
+                            Section::Order => self.order(ui, t),
+                            Section::Speech => self.speech(ui, &ctx, t),
+                            Section::Cache => self.cache(ui, &ctx, t),
+                            Section::Playback => self.playback(ui, &ctx, t),
+                            Section::Look => self.look(ui),
+                        }
+                        if let Some((msg, err)) = &self.note {
+                            ui.add_space(12.0);
+                            let c = if *err { t.danger } else { t.text2 };
+                            ui.label(RichText::new(msg).color(c));
+                        }
+                        ui.add_space(32.0);
+                    });
+                });
+        });
+        self.dialogs(&ctx);
+        if self.back {
+            self.back = false;
+            return Outcome::Back;
+        }
+        if std::mem::take(&mut self.changed) {
+            return Outcome::Changed;
+        }
+        Outcome::Stay
+    }
+
+    fn card(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
+        egui::Frame::new()
+            .fill(t.surface)
+            .stroke(egui::Stroke::new(1.0_f32, t.line))
+            .corner_radius(12)
+            .inner_margin(16)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui);
+            });
+        ui_gap(ui);
+    }
+
+    // -----------------------------------------------------------------------
+    // Connections
+    // -----------------------------------------------------------------------
+
+    fn source_block(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+        ui.label(RichText::new(source_line(self.source)).color(t.text2));
+        if self.source == Source::App && !self.file_engines.is_empty() {
+            ui.label(RichText::new(text::SET_CONFIG_IGNORED).color(t.text2));
+        }
+        if self.source == Source::File {
+            ui.label(RichText::new(text::SET_MOVE_NOTE).color(t.text2));
+            if ui.button(text::SET_MOVE).clicked() {
+                let copy = self.file_engines.clone();
+                if self.update(|s| {
+                    s.engines = Some(copy);
+                    Ok(())
+                }) {
+                    self.say(text::SET_IN_EFFECT_APP, false);
+                }
+            }
+        }
+        ui.add_space(8.0);
+    }
+
+    fn connections(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens) {
+        ui.label(text::title(text::SET_CONNECTIONS));
+        ui.add_space(8.0);
+        self.source_block(ui, t);
+        let locked = self.source == Source::File;
+        Self::card(ui, t, |ui| self.gemini_card(ui, ctx, t, locked));
+        Self::card(ui, t, |ui| self.ollama_card(ui, ctx, t, locked));
+    }
+
+    fn gemini_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens, locked: bool) {
+        ui.label(text::section(text::SET_GEMINI));
+        let keys: Vec<(usize, usize, String)> = self
+            .cfg
+            .engines
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind == EngineKind::Gemini)
+            .flat_map(|(ei, e)| {
+                e.api_keys
+                    .iter()
+                    .enumerate()
+                    .map(move |(ki, k)| (ei, ki, mask_key(k)))
+            })
+            .collect();
+        if keys.is_empty() {
+            ui.label(RichText::new(text::SET_NO_KEYS).color(t.text2));
+        }
+        for (ei, ki, masked) in keys {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(masked).monospace());
+                if ui
+                    .add_enabled(!locked, egui::Button::new(text::SET_DELETE))
+                    .clicked()
+                {
+                    self.confirm_key = Some((ei, ki));
+                }
+            });
+        }
+        if locked {
+            return;
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let running = matches!(self.key_test, KeyTest::Running(_));
+            let w = (ui.available_width() - 168.0).max(120.0);
+            let edit = ui.add_sized(
+                [w, 32.0],
+                egui::TextEdit::singleline(&mut self.key)
+                    .password(true)
+                    .hint_text(text::FIRST_KEY_HINT)
+                    .vertical_align(egui::Align::Center),
+            );
+            if edit.changed() {
+                self.key_test = KeyTest::Idle;
+                self.note = None;
+            }
+            let typed = !self.key.trim().is_empty();
+            let go = ui.add_enabled(
+                !running && typed,
+                egui::Button::new(if running {
+                    text::FIRST_TRYING
+                } else {
+                    text::FIRST_TRY
+                }),
+            );
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (go.clicked() || enter) && !running && typed {
+                let key = self.key.trim().to_string();
+                self.key_test = KeyTest::Running(spawn(ctx, async move {
+                    connect::test_gemini(&key, GEMINI_BASE).await
+                }));
+            }
+            let ok = typed && self.tested_key.as_deref() == Some(self.key.trim());
+            if ui
+                .add_enabled(ok, egui::Button::new(text::SET_ADD))
+                .on_disabled_hover_text(text::SET_KEY_TEST_FIRST)
+                .clicked()
+            {
+                let key = self.key.trim().to_string();
+                if self.edit_engines(|e| add_gemini_key(e, &key)) {
+                    // The key leaves memory once it is saved.
+                    self.key.clear();
+                    self.tested_key = None;
+                    self.key_test = KeyTest::Idle;
+                }
+            }
+        });
+        match &self.key_test {
+            KeyTest::Done(Ok(())) => {
+                ui.label(RichText::new(text::FIRST_KEY_OK).color(t.text));
+            }
+            KeyTest::Done(Err(e)) => {
+                ui.label(RichText::new(e.to_string()).color(t.danger));
+            }
+            _ => {}
+        }
+    }
+
+    fn probe_ollama(&mut self, ctx: &egui::Context) {
+        let root = self.url.trim().trim_end_matches('/').to_string();
+        if !valid_ollama_url(&root) {
+            self.ollama = Ollama::Failed;
+            return;
+        }
+        self.ollama = Ollama::Checking(spawn(
+            ctx,
+            async move { connect::ollama_models(&root).await },
+        ));
+    }
+
+    fn ollama_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens, locked: bool) {
+        ui.label(text::section(text::SET_OLLAMA));
+        if matches!(self.ollama, Ollama::Idle) {
+            self.probe_ollama(ctx);
+        }
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 96.0).max(120.0);
+            let edit = ui.add_sized(
+                [w, 32.0],
+                egui::TextEdit::singleline(&mut self.url)
+                    .hint_text(text::SET_OLLAMA_URL)
+                    .vertical_align(egui::Align::Center),
+            );
+            let checking = matches!(self.ollama, Ollama::Checking(_));
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui
+                .add_enabled(!checking, egui::Button::new(text::FIRST_TRY))
+                .clicked()
+                || enter)
+                && !checking
+            {
+                self.probe_ollama(ctx);
+            }
+        });
+        let root = self.url.trim().trim_end_matches('/').to_string();
+        if !valid_ollama_url(&root) {
+            ui.label(RichText::new(text::SET_OLLAMA_BAD_URL).color(t.danger));
+            return;
+        }
+        match &self.ollama {
+            Ollama::Idle | Ollama::Checking(_) => {
+                ui.label(RichText::new(text::FIRST_LOCAL_CHECKING).color(t.text2));
+            }
+            Ollama::Failed => {
+                ui.label(RichText::new(text::FIRST_LOCAL_NONE).color(t.text2));
+            }
+            Ollama::Found(models) if models.is_empty() => {
+                ui.label(RichText::new(text::FIRST_LOCAL_EMPTY).color(t.text2));
+            }
+            Ollama::Found(models) => {
+                ui.label(RichText::new(text::SET_OLLAMA_INSTALLED).color(t.text2));
+                let models = models.clone();
+                for m in models {
+                    let used = self
+                        .cfg
+                        .engines
+                        .iter()
+                        .position(|e| is_ollama_for(e, &root) && e.models.contains(&m));
+                    ui.horizontal(|ui| {
+                        ui.label(&m);
+                        match used {
+                            Some(ei) => {
+                                ui.label(RichText::new(text::SET_OLLAMA_USED).color(t.text2));
+                                let mi = self.cfg.engines[ei].models.iter().position(|x| *x == m);
+                                if let Some(mi) = mi
+                                    && ui
+                                        .add_enabled(!locked, egui::Button::new(text::SET_REMOVE))
+                                        .clicked()
+                                {
+                                    self.edit_engines(|e| {
+                                        remove_model(e, ei, mi);
+                                        Ok(())
+                                    });
+                                }
+                            }
+                            None => {
+                                if ui
+                                    .add_enabled(!locked, egui::Button::new(text::SET_OLLAMA_USE))
+                                    .clicked()
+                                {
+                                    let (r, m) = (root.clone(), m.clone());
+                                    self.edit_engines(|e| add_ollama_model(e, &r, &m));
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Model order
+    // -----------------------------------------------------------------------
+
+    fn order(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+        ui.label(text::title(text::SET_ORDER));
+        ui.add_space(8.0);
+        ui.label(RichText::new(text::SET_ORDER_HINT).color(t.text2));
+        ui.add_space(8.0);
+        self.source_block(ui, t);
+        let locked = self.source == Source::File;
+        let engines = self.cfg.engines.clone();
+        if engines.iter().all(|e| e.models.is_empty()) {
+            ui.label(RichText::new(text::SET_ORDER_EMPTY).color(t.text2));
+            return;
+        }
+        let (from, to) = (self.cfg.source_lang.clone(), self.cfg.target_lang.clone());
+        let mut engine_move: Option<(usize, bool)> = None;
+        let mut model_move: Option<(usize, usize, bool)> = None;
+        let last = engines.len().saturating_sub(1);
+        for (ei, e) in engines.iter().enumerate() {
+            if e.models.is_empty() {
+                continue;
+            }
+            Self::card(ui, t, |ui| {
+                ui.horizontal(|ui| {
+                    let name = if e.profile() == Profile::Local {
+                        text::MODEL_LOCAL
+                    } else {
+                        text::MODEL_CLOUD
+                    };
+                    ui.label(text::section(name));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(!locked && ei < last, egui::Button::new("↓"))
+                            .on_hover_text(text::SET_MOVE_DOWN)
+                            .clicked()
+                        {
+                            engine_move = Some((ei, false));
+                        }
+                        if ui
+                            .add_enabled(!locked && ei > 0, egui::Button::new("↑"))
+                            .on_hover_text(text::SET_MOVE_UP)
+                            .clicked()
+                        {
+                            engine_move = Some((ei, true));
+                        }
+                    });
+                });
+                let lastm = e.models.len() - 1;
+                for (mi, m) in e.models.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(m);
+                        let q = quality_label(e.kind, m, &from, &to)
+                            .unwrap_or_else(|| text::SET_UNMEASURED.to_string());
+                        ui.label(RichText::new(q).color(t.text2));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(!locked && mi < lastm, egui::Button::new("↓"))
+                                .on_hover_text(text::SET_MOVE_DOWN)
+                                .clicked()
+                            {
+                                model_move = Some((ei, mi, false));
+                            }
+                            if ui
+                                .add_enabled(!locked && mi > 0, egui::Button::new("↑"))
+                                .on_hover_text(text::SET_MOVE_UP)
+                                .clicked()
+                            {
+                                model_move = Some((ei, mi, true));
+                            }
+                        });
+                    });
+                }
+            });
+        }
+        if let Some((i, up)) = engine_move {
+            self.edit_engines(|e| {
+                move_engine(e, i, up);
+                Ok(())
+            });
+        }
+        if let Some((ei, mi, up)) = model_move {
+            self.edit_engines(|e| {
+                move_model(e, ei, mi, up);
+                Ok(())
+            });
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Speech recognition
+    // -----------------------------------------------------------------------
+
+    fn speech(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens) {
+        ui.label(text::title(text::SET_SPEECH));
+        ui.add_space(8.0);
+        ui.label(RichText::new(text::SET_SPEECH_HINT).color(t.text2));
+        ui.add_space(8.0);
+        let in_use = self.cfg.whisper.model.clone();
+        let dir = self.models_dir.clone();
+        Self::card(ui, t, |ui| {
+            for info in CATALOG {
+                let installed = model::is_installed_in(&dir, info);
+                let size = crate::uninstall::human_size(info.size);
+                let busy = self.download.as_ref().map(|d| d.name);
+                ui.horizontal(|ui| {
+                    ui.label(info.name);
+                    ui.label(RichText::new(size).color(t.text2));
+                    if installed && info.name == in_use {
+                        ui.label(RichText::new(text::SET_SPEECH_IN_USE).color(t.text2));
+                    } else if installed {
+                        ui.label(RichText::new(text::SET_SPEECH_INSTALLED).color(t.text2));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if busy == Some(info.name) {
+                            let f = partial_fraction(partial_bytes(&dir, info), info.size);
+                            ui.label(
+                                RichText::new(text::set_downloading((f * 100.0) as u32))
+                                    .color(t.text2),
+                            );
+                        } else if installed {
+                            if ui.button(text::SET_DELETE).clicked() {
+                                self.confirm_model = Some(info);
+                            }
+                        } else if ui
+                            .add_enabled(busy.is_none(), egui::Button::new(text::SET_DOWNLOAD))
+                            .clicked()
+                        {
+                            let name = info.name;
+                            self.note = None;
+                            self.download = Some(Download {
+                                name,
+                                rx: spawn(ctx, async move {
+                                    model::download(name)
+                                        .await
+                                        .map(|_| ())
+                                        .map_err(|e| e.to_string())
+                                }),
+                            });
+                        }
+                    });
+                });
+                if busy == Some(info.name) {
+                    let f = partial_fraction(partial_bytes(&dir, info), info.size);
+                    ui.add(egui::ProgressBar::new(f).desired_height(4.0));
+                }
+            }
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Cache
+    // -----------------------------------------------------------------------
+
+    fn cache(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens) {
+        ui.label(text::title(text::SET_CACHE));
+        ui.add_space(8.0);
+        if matches!(self.size, Size::Unknown) && self.clearing.is_none() {
+            let root = self.cache_root.clone();
+            let (tx, rx) = mpsc::channel();
+            let c = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::uninstall::dir_size(&root));
+                c.request_repaint();
+            });
+            self.size = Size::Measuring(rx);
+        }
+        let label = match &self.size {
+            Size::Known(n) => crate::uninstall::human_size(*n),
+            _ => text::SET_CACHE_MEASURING.to_string(),
+        };
+        Self::card(ui, t, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(text::SET_CACHE_SIZE).color(t.text2));
+                ui.label(label);
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(text::SET_CACHE_OPEN).clicked() {
+                    let _ = std::fs::create_dir_all(&self.cache_root);
+                    if super::launcher::open_folder(&self.cache_root).is_err() {
+                        self.say(text::SET_ACTION_FAILED, true);
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        self.clearing.is_none(),
+                        egui::Button::new(text::SET_CACHE_CLEAR),
+                    )
+                    .clicked()
+                {
+                    self.confirm_clear = true;
+                }
+            });
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Playback
+    // -----------------------------------------------------------------------
+
+    fn playback(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context, t: &Tokens) {
+        ui.label(text::title(text::SET_PLAYBACK));
+        ui.add_space(8.0);
+        if cfg!(target_os = "linux") {
+            Self::card(ui, t, |ui| {
+                let mut on = self.app.clipboard_watch;
+                let busy = self.watch.is_some();
+                if ui
+                    .add_enabled(!busy, egui::Checkbox::new(&mut on, text::SET_WATCH))
+                    .changed()
+                {
+                    let (tx, rx) = mpsc::channel();
+                    let c = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::setup::run_setup(true, !on));
+                        c.request_repaint();
+                    });
+                    self.watch = Some((on, rx));
+                }
+                ui.label(RichText::new(text::SET_WATCH_NOTE).color(t.text2));
+            });
+        }
+        Self::card(ui, t, |ui| {
+            let mut ext = self.app.external_player;
+            if ui.checkbox(&mut ext, text::SET_EXTERNAL).changed() {
+                self.update(|s| {
+                    s.external_player = ext;
+                    Ok(())
+                });
+            }
+            ui.label(RichText::new(text::SET_EXTERNAL_NOTE).color(t.text2));
+        });
+        Self::card(ui, t, |ui| {
+            ui.label(text::section(text::SET_DIRECTION));
+            let mut save = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(text::SET_DIRECTION_FROM).color(t.text2));
+                let a = ui.add(egui::TextEdit::singleline(&mut self.from).desired_width(48.0));
+                if ui
+                    .button(egui_phosphor::regular::ARROWS_LEFT_RIGHT)
+                    .on_hover_text(text::MODEL_SWAP)
+                    .clicked()
+                {
+                    std::mem::swap(&mut self.from, &mut self.to);
+                    save = true;
+                }
+                ui.label(RichText::new(text::SET_DIRECTION_TO).color(t.text2));
+                let b = ui.add(egui::TextEdit::singleline(&mut self.to).desired_width(48.0));
+                save |= a.lost_focus() || b.lost_focus();
+            });
+            if !valid_lang(&self.from) || !valid_lang(&self.to) {
+                ui.label(RichText::new(text::SET_DIRECTION_BAD).color(t.danger));
+            } else if save {
+                let (f, to) = (
+                    self.from.trim().to_ascii_lowercase(),
+                    self.to.trim().to_ascii_lowercase(),
+                );
+                self.update(|s| {
+                    s.default_from = Some(f);
+                    s.default_to = Some(to);
+                    Ok(())
+                });
+            }
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Look
+    // -----------------------------------------------------------------------
+
+    fn look(&mut self, ui: &mut egui::Ui) {
+        ui.label(text::title(text::SET_LOOK));
+        ui.add_space(8.0);
+        ui.label(text::section(text::SET_THEME));
+        let mut theme = self.app.theme;
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut theme, Theme::System, text::SET_THEME_SYSTEM);
+            ui.selectable_value(&mut theme, Theme::Dark, text::SET_THEME_DARK);
+            ui.selectable_value(&mut theme, Theme::Light, text::SET_THEME_LIGHT);
+        });
+        if theme != self.app.theme {
+            self.update(|s| {
+                s.theme = theme;
+                Ok(())
+            });
+        }
+        ui.add_space(12.0);
+        let mut rm = self.app.reduce_motion;
+        if ui.checkbox(&mut rm, text::SET_REDUCE_MOTION).changed() {
+            self.update(|s| {
+                s.reduce_motion = rm;
+                Ok(())
+            });
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Confirmation dialogs
+    // -----------------------------------------------------------------------
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if let Some((ei, ki)) = self.confirm_key {
+            let (mut yes, mut no) = (false, false);
+            let m = egui::Modal::new(egui::Id::new("confirm-key")).show(ctx, |ui| {
+                ask(
+                    ui,
+                    text::SET_KEY_DEL_TITLE,
+                    text::SET_KEY_DEL_BODY,
+                    &mut yes,
+                    &mut no,
+                );
+            });
+            if yes {
+                self.edit_engines(|e| {
+                    remove_gemini_key(e, ei, ki);
+                    Ok(())
+                });
+            }
+            if yes || no || m.should_close() {
+                self.confirm_key = None;
+            }
+        }
+        if let Some(info) = self.confirm_model {
+            let (mut yes, mut no) = (false, false);
+            let m = egui::Modal::new(egui::Id::new("confirm-model")).show(ctx, |ui| {
+                ask(
+                    ui,
+                    text::SET_MODEL_DEL_TITLE,
+                    text::SET_MODEL_DEL_BODY,
+                    &mut yes,
+                    &mut no,
+                );
+            });
+            if yes {
+                let dir = self.models_dir.clone();
+                // Off the UI thread; the file listing re-reads next frame.
+                let c = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = delete_speech_model(&dir, info);
+                    c.request_repaint();
+                });
+            }
+            if yes || no || m.should_close() {
+                self.confirm_model = None;
+            }
+        }
+        if self.confirm_clear {
+            let (mut yes, mut no) = (false, false);
+            let m = egui::Modal::new(egui::Id::new("confirm-clear")).show(ctx, |ui| {
+                ask(
+                    ui,
+                    text::SET_CACHE_CLEAR_TITLE,
+                    text::SET_CACHE_CLEAR_BODY,
+                    &mut yes,
+                    &mut no,
+                );
+            });
+            if yes {
+                let root = self.cache_root.clone();
+                let (tx, rx) = mpsc::channel();
+                let c = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(clear_cache(&root));
+                    c.request_repaint();
+                });
+                self.clearing = Some(rx);
+            }
+            if yes || no || m.should_close() {
+                self.confirm_clear = false;
+            }
+        }
+    }
+}
+
+fn ui_gap(ui: &mut egui::Ui) {
+    ui.add_space(4.0);
+}
+
+fn ask(ui: &mut egui::Ui, title: &str, body: &str, yes: &mut bool, no: &mut bool) {
+    ui.set_width(360.0);
+    ui.label(text::section(title));
+    ui.add_space(4.0);
+    ui.label(body);
+    ui.add_space(16.0);
+    ui.horizontal(|ui| {
+        *yes = ui.button(text::DELETE_CONFIRM).clicked();
+        *no = ui.button(text::CANCEL).clicked();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gem(keys: &[&str]) -> EngineConfig {
+        let mut e = gemini_engine("x").unwrap();
+        e.api_keys = keys.iter().map(|k| (*k).to_string()).collect();
+        e
+    }
+
+    fn names(engines: &[EngineConfig]) -> Vec<Vec<String>> {
+        engines.iter().map(|e| e.models.clone()).collect()
+    }
+
+    #[test]
+    fn key_mask_shows_at_most_the_last_four() {
+        assert_eq!(mask_key("AIzaSyABCDEFGHIJ1234"), "••••••••1234");
+        // Short keys show no characters at all.
+        assert_eq!(mask_key("abcd"), "••••••••");
+        assert_eq!(mask_key("  "), "••••••••");
+        let shown = mask_key("AIzaSyABCDEFGHIJ1234");
+        assert!(!shown.contains("AIza") && !shown.contains("GHIJ"));
+    }
+
+    #[test]
+    fn which_file_is_in_effect() {
+        assert_eq!(source_of(true, 3), Source::App);
+        assert_eq!(source_of(true, 0), Source::App);
+        assert_eq!(source_of(false, 2), Source::File);
+        assert_eq!(source_of(false, 0), Source::None);
+        assert!(source_line(Source::App).contains("app.toml"));
+        assert!(source_line(Source::File).contains("config.toml"));
+    }
+
+    #[test]
+    fn engine_and_model_moves_stay_in_bounds() {
+        let mut e = vec![gem(&["a"]), ollama_engine("m1").unwrap()];
+        e[1].models.push("m2".into());
+        assert!(!move_engine(&mut e, 0, true));
+        assert!(!move_engine(&mut e, 1, false));
+        assert!(move_engine(&mut e, 1, true));
+        assert_eq!(e[0].models, vec!["m1", "m2"]);
+        assert!(move_model(&mut e, 0, 0, false));
+        assert_eq!(e[0].models, vec!["m2", "m1"]);
+        assert!(!move_model(&mut e, 0, 1, false));
+        assert!(!move_model(&mut e, 0, 0, true));
+        assert!(!move_model(&mut e, 9, 0, true));
+        assert_eq!(names(&e)[0], vec!["m2", "m1"]);
+    }
+
+    #[test]
+    fn keys_are_added_once_and_removed_with_their_empty_engine() {
+        let mut e = Vec::new();
+        add_gemini_key(&mut e, " K1 ").unwrap();
+        add_gemini_key(&mut e, "K1").unwrap();
+        add_gemini_key(&mut e, "K2").unwrap();
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].api_keys, vec!["K1", "K2"]);
+        assert!(add_gemini_key(&mut e, "  ").is_err());
+        assert!(!remove_gemini_key(&mut e, 0, 5));
+        assert!(remove_gemini_key(&mut e, 0, 0));
+        assert_eq!(e[0].api_keys, vec!["K2"]);
+        assert!(remove_gemini_key(&mut e, 0, 0));
+        assert!(e.is_empty());
+    }
+
+    #[test]
+    fn ollama_models_join_the_matching_connection() {
+        let mut e = Vec::new();
+        add_ollama_model(&mut e, "http://localhost:11434/", "a").unwrap();
+        add_ollama_model(&mut e, "http://localhost:11434", "b").unwrap();
+        add_ollama_model(&mut e, "http://localhost:11434", "b").unwrap();
+        add_ollama_model(&mut e, "http://box:1", "c").unwrap();
+        assert_eq!(names(&e), vec![vec!["a", "b"], vec!["c"]]);
+        assert_eq!(e[0].base_url.as_deref(), Some("http://localhost:11434/v1"));
+        assert!(remove_model(&mut e, 1, 0));
+        assert_eq!(e.len(), 1);
+        assert_eq!(
+            ollama_root("http://localhost:11434/v1/"),
+            "http://localhost:11434"
+        );
+        assert!(valid_ollama_url("http://localhost:11434"));
+        assert!(!valid_ollama_url("localhost:11434"));
+        assert!(!valid_ollama_url("http://"));
+    }
+
+    #[test]
+    fn download_fraction_is_clamped() {
+        assert_eq!(partial_fraction(0, 0), 0.0);
+        assert_eq!(partial_fraction(50, 200), 0.25);
+        assert_eq!(partial_fraction(300, 200), 1.0);
+    }
+
+    #[test]
+    fn language_codes_are_two_or_three_letters() {
+        assert!(valid_lang("en") && valid_lang(" tr ") && valid_lang("fil"));
+        assert!(!valid_lang("") && !valid_lang("e") && !valid_lang("en-US") && !valid_lang("t1"));
+    }
+
+    #[test]
+    fn measured_quality_is_labelled_and_unmeasured_is_none() {
+        let q = quality_label(EngineKind::Gemini, "gemini-3.5-flash-lite", "en", "tr").unwrap();
+        assert_eq!(q, "ölçüm 7,9");
+        assert!(quality_label(EngineKind::Gemini, "gemini-3.8-flash", "en", "tr").is_none());
+        assert!(quality_label(EngineKind::Gemini, "nope", "en", "tr").is_none());
+    }
+
+    #[test]
+    fn speech_model_delete_removes_file_and_part_inside_chevren() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("chevren").join("models");
+        std::fs::create_dir_all(&dir).unwrap();
+        let info = &CATALOG[0];
+        std::fs::write(model::model_path_in(&dir, info), b"x").unwrap();
+        std::fs::write(part_path(&dir, info), b"yy").unwrap();
+        assert_eq!(partial_bytes(&dir, info), 2);
+        delete_speech_model(&dir, info).unwrap();
+        assert!(!model::model_path_in(&dir, info).exists());
+        assert_eq!(partial_bytes(&dir, info), 0);
+        // Nothing to delete is fine.
+        delete_speech_model(&dir, info).unwrap();
+    }
+
+    #[test]
+    fn deletes_refuse_paths_outside_chevren_or_relative() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let info = &CATALOG[0];
+        std::fs::write(model::model_path_in(&other, info), b"x").unwrap();
+        assert!(delete_speech_model(&other, info).is_err());
+        assert!(model::model_path_in(&other, info).exists());
+        assert!(delete_speech_model(Path::new("models"), info).is_err());
+        let dotted = tmp.path().join("chevren").join("..").join("other");
+        assert!(delete_speech_model(&dotted, info).is_err());
+        assert!(clear_cache(&other).is_err());
+        assert!(clear_cache(Path::new("chevren-cache")).is_err());
+    }
+
+    #[test]
+    fn clearing_the_cache_keeps_the_root_and_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("chevren");
+        std::fs::create_dir_all(root.join("abcdefghijk")).unwrap();
+        std::fs::create_dir_all(root.join(crate::cache::RUSTYPIPE_DIR)).unwrap();
+        assert_eq!(clear_cache(&root).unwrap(), 1);
+        assert!(root.exists() && root.join(crate::cache::RUSTYPIPE_DIR).exists());
+    }
+
+    fn page(dir: &Path) -> Settings {
+        Settings::with_dirs(
+            dir.join("chevren").join("config.toml"),
+            dir.join("chevren").join("cache"),
+            dir.join("chevren").join("models"),
+        )
+    }
+
+    const FILE_CFG: &str = "[[engines]]\nkind = \"openai_compat\"\nmodels = [\"a\"]\nbase_url = \"http://localhost:11434/v1\"\n";
+
+    #[test]
+    fn move_to_app_copies_without_touching_config_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfgp = tmp.path().join("chevren").join("config.toml");
+        std::fs::create_dir_all(cfgp.parent().unwrap()).unwrap();
+        std::fs::write(&cfgp, FILE_CFG).unwrap();
+        let before = std::fs::read(&cfgp).unwrap();
+        let mut s = page(tmp.path());
+        assert_eq!(s.source, Source::File);
+        // Editing is refused until the move.
+        assert!(!s.edit_engines(|e| add_gemini_key(e, "K")));
+        assert!(s.app.engines.is_none());
+        let copy = s.file_engines.clone();
+        assert!(s.update(|a| {
+            a.engines = Some(copy);
+            Ok(())
+        }));
+        assert_eq!(s.source, Source::App);
+        assert_eq!(s.cfg.engines[0].models, vec!["a"]);
+        assert!(s.edit_engines(|e| add_ollama_model(e, "http://localhost:11434", "z")));
+        assert_eq!(std::fs::read(&cfgp).unwrap(), before);
+        assert_eq!(s.cfg.engines[0].models, vec!["a", "z"]);
+    }
+
+    #[test]
+    fn a_broken_app_toml_is_not_overwritten_by_an_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = page(tmp.path());
+        std::fs::create_dir_all(tmp.path().join("chevren")).unwrap();
+        let p = tmp.path().join("chevren").join("app.toml");
+        std::fs::write(&p, "engines = [[[").unwrap();
+        assert!(!s.edit_engines(|e| add_gemini_key(e, "SECRETKEY")));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "engines = [[[");
+        assert!(
+            s.note
+                .as_ref()
+                .is_some_and(|(m, e)| *e && !m.contains("SECRETKEY"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_keys_land_in_a_private_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = page(tmp.path());
+        assert!(s.edit_engines(|e| add_gemini_key(e, "AIzaSyABCDEFGHIJ1234")));
+        let p = tmp.path().join("chevren").join("app.toml");
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(s.cfg.engines[0].api_keys, vec!["AIzaSyABCDEFGHIJ1234"]);
+        assert!(s.changed);
+    }
+}

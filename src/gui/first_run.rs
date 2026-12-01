@@ -76,7 +76,7 @@ pub fn save_engine(path: &Path, engine: EngineConfig) -> std::io::Result<()> {
 }
 
 /// Runs a connection check on its own thread and returns the receiver.
-fn spawn<T: Send + 'static>(
+pub(super) fn spawn<T: Send + 'static>(
     ctx: &egui::Context,
     f: impl std::future::Future<Output = T> + Send + 'static,
 ) -> Receiver<T> {
