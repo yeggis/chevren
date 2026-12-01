@@ -497,7 +497,7 @@ impl Windower {
     fn ingest(&mut self, bytes: &[u8]) {
         self.partial.extend_from_slice(bytes);
         let whole = self.partial.len() / 4 * 4;
-        for c in self.partial[..whole].chunks_exact(4) {
+        for c in self.partial[..whole].as_chunks::<4>().0 {
             if self.skip > 0 {
                 self.skip -= 1;
                 continue;

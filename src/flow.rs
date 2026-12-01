@@ -540,10 +540,10 @@ where
     }
     // The windower may begin past window 0 (start time): treat that as a seek
     // so the skipped windows become gaps and are filled in later.
-    if let Some(Ok(Some(w))) = &first {
-        if w.index > 0 {
-            plan.seek(w.start_ms);
-        }
+    if let Some(Ok(Some(w))) = &first
+        && w.index > 0
+    {
+        plan.seek(w.start_ms);
     }
     let (mut playhead, mut seek) = (playhead, seek);
     let mut prefetched = first;

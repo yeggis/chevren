@@ -111,18 +111,19 @@ where
         let mut groups = translation.groups;
         carried = 0;
         let last_batch = end >= source.len();
-        if translation.open_tail && (!last_batch || hold_tail) {
-            if let Some(tail) = groups.last() {
-                let tail_len = tail.last - tail.first + 1;
-                // Keep the next request within 2x the regular batch size.
-                if tail_len <= regular {
-                    if last_batch {
-                        held = tail_len;
-                    } else {
-                        carried = tail_len;
-                    }
-                    groups.pop();
+        if translation.open_tail
+            && (!last_batch || hold_tail)
+            && let Some(tail) = groups.last()
+        {
+            let tail_len = tail.last - tail.first + 1;
+            // Keep the next request within 2x the regular batch size.
+            if tail_len <= regular {
+                if last_batch {
+                    held = tail_len;
+                } else {
+                    carried = tail_len;
                 }
+                groups.pop();
             }
         }
         let mut produced = false;

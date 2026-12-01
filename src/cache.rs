@@ -558,13 +558,11 @@ impl Cache {
             }
             return Err(e);
         }
-        if cur_exists {
-            if let Err(e) = rename(&tmp, &prev) {
-                // Undo: the old prev goes back to prev, the current one to srt.
-                let _ = fs::rename(&srt, &prev);
-                let _ = fs::rename(&tmp, &srt);
-                return Err(e);
-            }
+        if cur_exists && let Err(e) = rename(&tmp, &prev) {
+            // Undo: the old prev goes back to prev, the current one to srt.
+            let _ = fs::rename(&srt, &prev);
+            let _ = fs::rename(&tmp, &srt);
+            return Err(e);
         }
         remove_if_exists(&done)?;
         remove_if_exists(&prev_done)?;

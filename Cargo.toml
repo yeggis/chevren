@@ -2,7 +2,7 @@
 name = "chevren"
 version = "2.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT"
 description = "Personal YouTube subtitle translator"
 
@@ -29,7 +29,7 @@ whisper-rs = "0.16"
 sha2 = "0.10"
 rustypipe = { version = "0.11", default-features = false, features = ["rustls-tls-webpki-roots"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-# GUI (feature "gui"). eframe 0.32 is the newest line that builds on MSRV 1.85.
+# GUI (feature "gui"). eframe 0.32 line; MSRV 1.88 (let-chains).
 eframe = { version = "0.32.3", optional = true, default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "accesskit"] }
 egui-phosphor = { version = "0.10", optional = true }
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg"] }

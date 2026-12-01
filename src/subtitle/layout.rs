@@ -224,10 +224,10 @@ impl<'a> Layout<'a> {
             let last = history.last().cloned().unwrap_or_default();
             let mut best: Option<(i64, usize)> = None;
             for a in i + 1..j {
-                if let Some((cost, _)) = last[a][j] {
-                    if best.is_none_or(|(bc, _)| cost < bc) {
-                        best = Some((cost, a));
-                    }
+                if let Some((cost, _)) = last[a][j]
+                    && best.is_none_or(|(bc, _)| cost < bc)
+                {
+                    best = Some((cost, a));
                 }
             }
             if let Some((cost, mut a)) = best {

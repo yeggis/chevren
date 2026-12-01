@@ -757,10 +757,10 @@ impl PlayerUi {
                 }
                 let frac_at = |x: f32| ((x - track.left()) / track.width()).clamp(0.0, 1.0);
                 if let Some(d) = dur {
-                    if resp.dragged() || resp.drag_started() {
-                        if let Some(pt) = resp.interact_pointer_pos() {
-                            self.seeking = Some(frac_at(pt.x));
-                        }
+                    if (resp.dragged() || resp.drag_started())
+                        && let Some(pt) = resp.interact_pointer_pos()
+                    {
+                        self.seeking = Some(frac_at(pt.x));
                     }
                     if resp.drag_stopped() {
                         if let Some(f) = self.seeking.take() {
@@ -1827,14 +1827,14 @@ fn slider(
         pos2(rect.right() - 8.0, rect.center().y + 1.0),
     );
     let mut changed = false;
-    if resp.dragged() || resp.clicked() || resp.drag_started() {
-        if let Some(p) = resp.interact_pointer_pos() {
-            let f = ((p.x - track.left()) / track.width()).clamp(0.0, 1.0);
-            let nv = ((lo + f * (hi - lo)) * 10.0).round() / 10.0;
-            if (nv - *v).abs() > f32::EPSILON {
-                *v = nv;
-                changed = true;
-            }
+    if (resp.dragged() || resp.clicked() || resp.drag_started())
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        let f = ((p.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        let nv = ((lo + f * (hi - lo)) * 10.0).round() / 10.0;
+        if (nv - *v).abs() > f32::EPSILON {
+            *v = nv;
+            changed = true;
         }
     }
     let f = ((*v - lo) / (hi - lo)).clamp(0.0, 1.0);

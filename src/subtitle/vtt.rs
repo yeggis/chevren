@@ -136,20 +136,20 @@ pub fn clean_auto(cues: Vec<Cue>) -> Vec<Cue> {
             continue;
         }
         let mut lines: Vec<&str> = cue.text.lines().filter(|l| !is_sound_tag(l)).collect();
-        if let (Some(prev), Some(first)) = (out.last(), lines.first()) {
-            if prev.text.lines().next_back() == Some(*first) {
-                lines.remove(0);
-            }
+        if let (Some(prev), Some(first)) = (out.last(), lines.first())
+            && prev.text.lines().next_back() == Some(*first)
+        {
+            lines.remove(0);
         }
         if lines.is_empty() {
             continue;
         }
         cue.text = lines.join("\n");
-        if let Some(prev) = out.last_mut() {
-            if prev.end_ms > cue.start_ms {
-                // Never before the previous cue's own start (unordered input).
-                prev.end_ms = cue.start_ms.max(prev.start_ms);
-            }
+        if let Some(prev) = out.last_mut()
+            && prev.end_ms > cue.start_ms
+        {
+            // Never before the previous cue's own start (unordered input).
+            prev.end_ms = cue.start_ms.max(prev.start_ms);
         }
         out.push(cue);
     }

@@ -226,7 +226,7 @@ pub fn locative_suffix(h: u32, m: u32) -> &'static str {
             20 => 1,
             _ => h % 10,
         }
-    } else if m % 10 == 0 {
+    } else if m.is_multiple_of(10) {
         // on, yirmi, otuz, kırk, elli
         return if matches!(m, 10 | 30 | 40) {
             "da"

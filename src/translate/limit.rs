@@ -86,10 +86,10 @@ impl MinuteGate {
             self.sent.pop_front();
         }
         let mut at = now;
-        if self.sent.len() == rpm {
-            if let Some(first) = self.sent.front() {
-                at = at.max(*first + self.window);
-            }
+        if self.sent.len() == rpm
+            && let Some(first) = self.sent.front()
+        {
+            at = at.max(*first + self.window);
         }
         self.sent.push_back(at);
         at.saturating_duration_since(now)

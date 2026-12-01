@@ -80,10 +80,10 @@ pub(crate) fn rate_limit_error(retry_after: Option<&str>, body: &str) -> EngineE
     let mut texts: Vec<String> = Vec::new();
     for d in error["details"].as_array().into_iter().flatten() {
         let kind = d["@type"].as_str().unwrap_or("");
-        if kind.ends_with("RetryInfo") {
-            if let Some(v) = d["retryDelay"].as_str().and_then(parse_secs) {
-                delay = Some(v);
-            }
+        if kind.ends_with("RetryInfo")
+            && let Some(v) = d["retryDelay"].as_str().and_then(parse_secs)
+        {
+            delay = Some(v);
         }
         for v in d["violations"].as_array().into_iter().flatten() {
             for f in ["quotaId", "quotaMetric"] {
