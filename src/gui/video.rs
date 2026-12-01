@@ -73,6 +73,25 @@ unsafe extern "C" fn get_proc(ctx: *mut c_void, name: *const c_char) -> *mut c_v
     }
 }
 
+/// The commands of one load. `start` is set as a plain property before
+/// `loadfile` (the per-file option slot of `loadfile` needs mpv 0.38; older
+/// distro libmpv rejects it) and is set back to `none` when the load has none,
+/// so a later load never inherits an earlier resume point.
+fn load_commands(media: &str, options: &[(String, String)]) -> Vec<Vec<String>> {
+    let mut cmds: Vec<Vec<String>> = options
+        .iter()
+        .filter(|(k, _)| k != "start")
+        .map(|(k, v)| vec!["set".into(), k.clone(), v.clone()])
+        .collect();
+    let start = options
+        .iter()
+        .find(|(k, _)| k == "start")
+        .map_or("none", |(_, v)| v.as_str());
+    cmds.push(vec!["set".into(), "start".into(), start.into()]);
+    cmds.push(vec!["loadfile".into(), media.into(), "replace".into()]);
+    cmds
+}
+
 impl EmbeddedMpv {
     /// Must be called with the GL context current (eframe's creation hook).
     /// `get_proc_address` is the GL loader from `eframe::CreationContext`.
@@ -221,21 +240,16 @@ impl EmbeddedMpv {
         } = req;
         // Armed before the command: the file's events must find the waiter.
         self.gate.arm(loaded);
-        let mut file_opts = Vec::new();
-        for (k, v) in &options {
-            if k == "start" {
-                file_opts.push(format!("{k}={v}"));
-            } else {
-                // A style option mpv refuses must not block the video.
-                let _ = self.command(&["set", k, v]);
+        let mut res = Ok(());
+        for argv in load_commands(&media, &options) {
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let is_load = argv[0] == "loadfile";
+            let r = self.command(&argv);
+            // A style option mpv refuses must not block the video.
+            if is_load {
+                res = r;
             }
         }
-        let res = if file_opts.is_empty() {
-            self.command(&["loadfile", &media, "replace"])
-        } else {
-            let joined = file_opts.join(",");
-            self.command(&["loadfile", &media, "replace", "-1", &joined])
-        };
         if res.is_err() {
             self.gate.disarm();
         }
@@ -385,5 +399,33 @@ impl Drop for EmbeddedMpv {
             (self.lib.terminate_destroy)(self.handle);
             drop(Box::from_raw(self.repaint));
         }
+    }
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::load_commands;
+
+    fn opt(k: &str, v: &str) -> (String, String) {
+        (k.into(), v.into())
+    }
+
+    #[test]
+    fn start_is_a_property_set_before_a_plain_loadfile() {
+        let cmds = load_commands("u", &[opt("sub-font-size", "40"), opt("start", "95")]);
+        assert_eq!(
+            cmds,
+            [
+                vec!["set", "sub-font-size", "40"],
+                vec!["set", "start", "95"],
+                vec!["loadfile", "u", "replace"],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_load_without_start_clears_the_previous_one() {
+        let cmds = load_commands("u", &[]);
+        assert_eq!(cmds, [vec!["set", "start", "none"], vec!["loadfile", "u", "replace"]]);
     }
 }
