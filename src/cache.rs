@@ -128,6 +128,7 @@ async fn fetch_thumbnail_from(base_url: &str, video_id: &str, dest: &Path) -> Re
     );
     let fail = |e: &dyn std::fmt::Display| messages::err_thumb_fetch(&e.to_string());
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| fail(&e))?;
@@ -135,8 +136,10 @@ async fn fetch_thumbnail_from(base_url: &str, video_id: &str, dest: &Path) -> Re
         .get(url)
         .send()
         .await
-        .and_then(|r| r.error_for_status())
         .map_err(|e| fail(&e.without_url()))?;
+    if !resp.status().is_success() {
+        return Err(fail(&resp.status()));
+    }
     if resp
         .content_length()
         .is_some_and(|n| n > THUMB_MAX_BYTES as u64)
@@ -366,8 +369,8 @@ impl Cache {
         write_atomic(&self.meta_path(video_id), &json)
     }
 
-    /// Saves the playback position; keeps every other meta field. No-op
-    /// error-free path is not taken: a video without `meta.json` is an error.
+    /// Saves the playback position and keeps every other meta field. A video
+    /// without `meta.json` is an error.
     pub fn set_position(&self, video_id: &str, secs: u64) -> io::Result<()> {
         let Some(mut m) = self.read_meta(video_id) else {
             return Err(not_found(messages::err_cache_not_found(video_id)));
@@ -434,7 +437,9 @@ impl Cache {
             let thumbnail = meta
                 .as_ref()
                 .and_then(|m| m.thumbnail.as_deref())
-                .filter(|n| !n.contains(['/', '\\']) && *n != "..")
+                .filter(|n| {
+                    !n.contains(['/', '\\', ':']) && *n != ".." && !Path::new(n).is_absolute()
+                })
                 .map(|n| entry.path().join(n))
                 .filter(|p| p.is_file());
             out.push(Listing {
@@ -1288,6 +1293,30 @@ mod gui_fields_tests {
         );
         assert!(!dest.exists());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn thumbnail_redirect_and_error_status_fail() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("thumb.jpg");
+        for resp in [
+            ResponseTemplate::new(302).insert_header("location", "http://127.0.0.1:1/x"),
+            ResponseTemplate::new(404),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(resp)
+                .mount(&server)
+                .await;
+            assert!(
+                fetch_thumbnail_from(&server.uri(), "abcdefghijk", &dest)
+                    .await
+                    .is_err()
+            );
+            assert!(!dest.exists());
+        }
     }
 
     #[tokio::test]

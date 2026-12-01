@@ -63,14 +63,17 @@ impl AppSettings {
             std::fs::create_dir_all(dir)?;
         }
         let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut tmp = path.as_os_str().to_owned();
-        tmp.push(format!(".{}.tmp", std::process::id()));
+        tmp.push(format!(".{}.{n}.tmp", std::process::id()));
         let tmp = PathBuf::from(tmp);
         let _ = std::fs::remove_file(&tmp); // a stale file would keep its old mode
-        crate::private_file::write_private(&tmp, &text)?;
-        std::fs::rename(&tmp, path).inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })
+        crate::private_file::write_private(&tmp, &text)
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })
     }
 }
 
@@ -102,6 +105,27 @@ mod tests {
         let cfg = Config::load_or_init(&cfgp).unwrap();
         assert_eq!(cfg.engines.len(), 1);
         assert_eq!(cfg.engines[0].models, vec!["zzz".to_string()]);
+    }
+
+    #[test]
+    fn app_toml_applies_when_config_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        AppSettings {
+            engines: Some(vec![engine("zzz")]),
+            ..Default::default()
+        }
+        .save(&AppSettings::path_beside(&cfgp))
+        .unwrap();
+        let cfg = Config::load_or_init(&cfgp).unwrap();
+        assert_eq!(cfg.engines[0].models, vec!["zzz".to_string()]);
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        std::fs::write(dir.path().join(APP_FILE), "engines = [[[").unwrap();
+        assert!(matches!(
+            Config::load_or_init(&cfgp),
+            Err(ConfigError::AppFile(_))
+        ));
     }
 
     #[test]

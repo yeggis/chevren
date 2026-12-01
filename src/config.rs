@@ -724,16 +724,16 @@ impl Config {
 
     /// Loads the config, writing a commented default file if none exists.
     pub fn load_or_init(path: &Path) -> Result<Config, ConfigError> {
-        if !path.exists() {
+        let mut cfg = if !path.exists() {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             crate::private_file::write_private(path, messages::DEFAULT_CONFIG)?;
-            return Ok(Config::default());
-        }
-        let text = std::fs::read_to_string(path)?;
-        let mut cfg: Config = toml::from_str(&text)
-            .map_err(|e| ConfigError::Parse(describe_toml_error(&e, &text)))?;
+            Config::default()
+        } else {
+            let text = std::fs::read_to_string(path)?;
+            toml::from_str(&text).map_err(|e| ConfigError::Parse(describe_toml_error(&e, &text)))?
+        };
         // GUI-managed engines live beside config.toml; config.toml is never written.
         let app = crate::app_settings::AppSettings::load(
             &crate::app_settings::AppSettings::path_beside(path),
