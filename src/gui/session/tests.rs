@@ -687,3 +687,15 @@ fn run_without_playback_translates_and_finishes_without_a_player() {
     assert!(s.take_player_commands().is_empty());
     assert!(rig.cache.is_complete("vid1", "tr"));
 }
+
+#[test]
+fn opening_another_video_keeps_the_old_ones_position() {
+    let (rig, factory) = rig(0);
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    s.send(open("vid1"));
+    reached(&rig);
+    s.set_playhead(s.playhead_generation(), Some(57));
+    s.send(open("vid2"));
+    s.flush();
+    assert_eq!(rig.cache.read_meta("vid1").unwrap().position_secs, 57);
+}

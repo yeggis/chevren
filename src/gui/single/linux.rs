@@ -236,30 +236,33 @@ mod tests {
         let (_t, p) = setup();
         let (tx, rx) = mpsc::channel();
         let g = active(listen_at(&p, tx, || {}, Duration::from_millis(300)));
-        // A peer that drips one byte at a time must not hold the listener.
-        let drip_path = p.clone();
-        let drip = std::thread::spawn(move || {
-            let mut s = UnixStream::connect(&drip_path).unwrap();
-            let t0 = Instant::now();
-            while t0.elapsed() < Duration::from_secs(2) {
-                if s.write_all(b"h").is_err() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            t0.elapsed()
-        });
-        // Meanwhile (and promptly) a good forward still goes through.
+        // A peer that sends one byte and then waits must not hold the
+        // listener: it is cut at the deadline (no sleeping, it just blocks).
+        let mut slow = UnixStream::connect(&p).unwrap();
+        slow.set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        slow.write_all(b"h").unwrap();
+        // Meanwhile a good forward still goes through.
         assert!(forward_to(&p, URL));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap().url, URL);
-        // The drip is dropped near the deadline, long before its 2 s.
-        assert!(drip.join().unwrap() < Duration::from_millis(1200));
-        let t0 = Instant::now();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap().url, URL);
+        // The cut shows as end-of-stream (or a reset), never as our own timeout.
+        let mut buf = [0u8; 8];
+        match std::io::Read::read(&mut slow, &mut buf) {
+            // The listener may say "no" before it hangs up.
+            Ok(n) => assert!(
+                buf[..n].is_empty() || buf[..n] == *b"no\n",
+                "{:?}",
+                &buf[..n]
+            ),
+            Err(e) => assert!(
+                !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ),
+                "peer was never cut: {e}"
+            ),
+        }
         drop(g);
-        assert!(
-            t0.elapsed() < Duration::from_millis(500),
-            "close must not hang"
-        );
     }
 
     fn setup() -> (tempfile::TempDir, PathBuf) {

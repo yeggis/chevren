@@ -481,8 +481,13 @@ impl Actor {
                 refresh_whisper,
                 start_secs,
             } => {
-                // The previous run must be gone before the next one speaks.
+                // The previous run must be gone before the next one speaks; the
+                // old video keeps where it was (as `Close` does).
+                let pos = self.handle.playhead.get();
                 self.stop_run().await;
+                if let Some(secs) = pos {
+                    self.save(secs);
+                }
                 self.handle.playhead.bump();
                 let opts = RunOptions {
                     from,
