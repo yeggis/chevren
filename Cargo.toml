@@ -32,6 +32,8 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 # GUI (feature "gui"). eframe 0.32 is the newest line that builds on MSRV 1.85.
 eframe = { version = "0.32.3", optional = true, default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "accesskit"] }
 egui-phosphor = { version = "0.10", optional = true }
+image = { version = "0.25", optional = true, default-features = false, features = ["jpeg"] }
+arboard = { version = "3", optional = true, default-features = false }
 libloading = { version = "0.8", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -46,7 +48,7 @@ tokio = { version = "1", features = ["test-util"] }
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe", "dep:egui-phosphor", "dep:libloading"]
+gui = ["dep:eframe", "dep:egui-phosphor", "dep:libloading", "dep:image", "dep:arboard"]
 cuda = ["whisper-rs/cuda"]
 vulkan = ["whisper-rs/vulkan"]
 

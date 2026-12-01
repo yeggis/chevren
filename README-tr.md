@@ -230,6 +230,12 @@ chevren <URL> --start 90            # 90. saniyeden başla (mpv ve Whisper orada
 
 Bağlantılar sıkı doğrulanır: yalnız `open`, 11 karakterlik video kimliği ve isteğe bağlı `t` (0-86400) kabul edilir; gerisi reddedilir. Tarayıcı chevren'i başlatınca açık terminal olmadığından hatalar masaüstü bildirimi (`notify-send`) olarak gösterilir. Whisper ile çeviri istenen andan başlar, atlanan baş kısım sonradan tamamlanır.
 
+## Pencere
+
+`chevren` argümansız çalışınca pencere açılır. Açık video yokken başlatıcıyı gösterir: bağlantı alanı (açılışta odaklı; YouTube bağlantısını yapıştırıp Enter'a bas ya da doğrudan Ctrl+V yap), panoda YouTube bağlantısı varsa tek satırlık öneri, sağ üstte kullanılan model ve **Son izlenenler**: küçük resim, başlık, süre ve kaldığın yeri gösteren çizgi. Satırda yalnız olağandışı bir durum varsa not görünür (yarım kalan çeviri, birden çok çeviri, YouTube'un kendi altyazısı). Satırdaki `...` menüsü: önceki çeviriye dön, yeniden çevir, konuşma tanımayla yeniden yaz, önbellekten sil (önce sorar), klasörü aç. Esc videodan çıkıp başlatıcıya döner.
+
+İlk açılışta kullanılabilir bir çeviri yolu yoksa pencere nasıl çevireceğini sorar: **Bulut** (Gemini anahtarını yapıştır, Dene'ye bas; test geçmeden kaydedilmez) ya da **Bu bilgisayarda** (Ollama `localhost:11434` adresinde aranır, modelleri listelenir). **Şimdilik geç** atlar: insan yazımı Türkçe altyazısı olan videolar yine açılır. Seçim `config.toml`'un yanındaki `app.toml` dosyasına yazılır (yalnız sahibi okur); `config.toml` hiç yeniden yazılmaz.
+
 ## Pano izleyici
 
 `chevren watch` (Linux, Wayland; `wl-clipboard` ve `notify-send` gerekir) ön planda bekler. Bir YouTube linki kopyalayınca bildirim "çevrilsin mi?" diye sorar ve "Aç" düğmesi gösterir; düğme `chevren <link>` komutunu başlatır. Bildirim 60 saniye ekranda kalır. Görünürken aynı linki yeniden kopyalamak bir şey yapmaz; süresi dolunca ya da kapatılınca linki yeniden kopyalarsan yine sorar; "Aç"a basınca aynı link 10 dakika sorulmaz. İzleyici başlarken panoda zaten duran link sorulmaz. Her oturumda arka planda çalışması için: `chevren setup --watch` bir systemd kullanıcı servisi (`~/.config/systemd/user/chevren-watch.service`) kurar ve başlatır; `chevren setup --watch --remove` durdurup siler. Bu komutu çalıştırmadıkça servis açılmaz.

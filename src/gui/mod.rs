@@ -2,6 +2,8 @@
 
 mod app;
 pub mod connect;
+pub mod first_run;
+pub mod launcher;
 pub mod mpv_ffi;
 pub mod session;
 pub mod single;

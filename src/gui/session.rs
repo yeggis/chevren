@@ -28,6 +28,8 @@ pub enum Command {
         to: Option<String>,
         pin_model: Option<String>,
         refresh: bool,
+        /// Redo only the speech-recognition part.
+        refresh_whisper: bool,
         start_secs: u64,
     },
     /// Stop translating; the video keeps playing.
@@ -459,6 +461,7 @@ impl Actor {
                 to,
                 pin_model,
                 refresh,
+                refresh_whisper,
                 start_secs,
             } => {
                 // The previous run must be gone before the next one speaks.
@@ -468,6 +471,7 @@ impl Actor {
                     from,
                     to,
                     refresh,
+                    refresh_whisper,
                     start_secs,
                     pin_model,
                     ..Default::default()

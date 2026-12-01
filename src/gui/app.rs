@@ -7,6 +7,8 @@ use std::sync::{Arc, OnceLock};
 
 use eframe::{egui, egui_glow, glow};
 
+use super::first_run::{self, FirstRun, Outcome};
+use super::launcher::{self, Launcher};
 use super::mpv_ffi::MpvLib;
 use super::session::{Command, PlayerCommand, Session, embedded_deps, gui_socket_path};
 use super::single::{self, Forwarded, Listen};
@@ -37,8 +39,16 @@ struct GuiApp {
     forwarded: mpsc::Receiver<Forwarded>,
     _single: Option<single::Guard>,
     tokens: theme::Tokens,
-    /// Temporary entry (the launcher replaces it): the link being typed.
-    url_input: String,
+    launcher: Launcher,
+    /// Shown instead of the launcher until a way to translate is set (or skipped).
+    first_run: Option<FirstRun>,
+    config_path: std::path::PathBuf,
+    /// Model name for the launcher's top-right corner.
+    model: Option<String>,
+    /// A video is open (opening, playing); otherwise the launcher shows.
+    playing: bool,
+    /// The run reported the video's info (it is really loading).
+    video_started: bool,
     status: String,
     status_is_error: bool,
 }
@@ -50,8 +60,14 @@ fn open_command(r: Forwarded) -> Command {
         to: None,
         pin_model: None,
         refresh: false,
+        refresh_whisper: false,
         start_secs: r.start_secs,
     }
+}
+
+/// First engine's first model, for display.
+fn model_label(cfg: &Config) -> Option<String> {
+    cfg.engines.iter().find_map(|e| e.models.first().cloned())
 }
 
 /// libmpv inside the window when possible; otherwise say why not.
@@ -113,6 +129,18 @@ impl GuiApp {
             },
             cc.egui_ctx.clone(),
         );
+        let config_path = Config::default_path();
+        let (cfg, cfg_error) = match Config::load_or_init(&config_path) {
+            Ok(c) => (c, None),
+            Err(e) => (Config::default(), Some(e.to_string())),
+        };
+        let first_run =
+            (start.is_none() && cfg_error.is_none() && first_run::needs_first_run(&cfg))
+                .then(|| FirstRun::new(&cc.egui_ctx));
+        let mut launcher = Launcher::new(&cc.egui_ctx, Cache::new(Cache::default_root()));
+        if let Some(e) = cfg_error {
+            launcher.set_error(e);
+        }
         let mut app = GuiApp {
             playback,
             session: Some(session),
@@ -120,7 +148,12 @@ impl GuiApp {
             forwarded,
             _single: guard,
             tokens: theme::Tokens::for_mode(dark),
-            url_input: String::new(),
+            launcher,
+            first_run,
+            config_path,
+            model: model_label(&cfg),
+            playing: false,
+            video_started: false,
             status: String::new(),
             status_is_error: false,
         };
@@ -139,15 +172,35 @@ impl GuiApp {
         match single::parse_line(input.trim()) {
             Some(r) => {
                 self.status_is_error = false;
-                if let Some(s) = &self.session {
-                    s.send(open_command(r));
-                }
+                self.send_open(open_command(r));
             }
             None => {
                 self.status = text::BAD_LINK.to_string();
                 self.status_is_error = true;
             }
         }
+    }
+
+    fn send_open(&mut self, cmd: Command) {
+        if let Some(s) = &self.session {
+            s.send(cmd);
+            self.playing = true;
+            self.video_started = false;
+            self.status.clear();
+            self.status_is_error = false;
+        }
+    }
+
+    /// Back to the launcher: stop the run and the playback.
+    fn close_video(&mut self, ctx: &egui::Context) {
+        if let Some(s) = &self.session {
+            s.send(Command::Close);
+        }
+        self.playing = false;
+        self.video_started = false;
+        self.status.clear();
+        self.status_is_error = false;
+        self.launcher.entered(ctx);
     }
 
     /// Once per frame: run the engine's player requests, publish the
@@ -169,20 +222,74 @@ impl GuiApp {
         for e in session.poll() {
             match e {
                 RunEvent::Error { message } => {
-                    self.status = message;
-                    self.status_is_error = true;
+                    if self.playing && !self.video_started {
+                        // Nothing to watch: say it on the launcher instead.
+                        self.playing = false;
+                        self.launcher.entered(ctx);
+                        self.launcher.set_error(message);
+                    } else {
+                        self.status = message;
+                        self.status_is_error = true;
+                    }
                 }
-                RunEvent::Finished(_) => {}
-                other => {
-                    self.status = format!("{other:?}");
-                    self.status_is_error = false;
-                }
+                RunEvent::VideoInfo { .. } => self.video_started = true,
+                _ => {}
             }
         }
         let incoming: Vec<_> = self.forwarded.try_iter().collect();
+        let opened = !incoming.is_empty();
         for r in incoming {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             session.send(open_command(r));
+        }
+        if opened {
+            self.playing = true;
+            self.video_started = false;
+            self.first_run = None;
+        }
+    }
+}
+
+impl GuiApp {
+    /// The first-run screen or the launcher, whichever applies.
+    fn launcher_screen(&mut self, ctx: &egui::Context) {
+        let t = self.tokens;
+        let settings_path = AppSettings::path_beside(&self.config_path);
+        let mut open = None;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(t.bg))
+            .show(ctx, |ui| {
+                if let Some(fr) = &mut self.first_run {
+                    match fr.show(ui, &t, &settings_path) {
+                        Outcome::Stay => {}
+                        Outcome::Skipped => self.first_run = None,
+                        Outcome::Saved => {
+                            self.first_run = None;
+                            if let Ok(c) = Config::load_or_init(&self.config_path) {
+                                self.model = model_label(&c);
+                            }
+                        }
+                    }
+                } else {
+                    open = self.launcher.show(ui, &t, self.model.as_deref());
+                }
+            });
+        if let Some(launcher::Action::Open {
+            input,
+            start_secs,
+            refresh,
+            refresh_whisper,
+        }) = open
+        {
+            self.send_open(Command::Open {
+                input,
+                from: None,
+                to: None,
+                pin_model: None,
+                refresh,
+                refresh_whisper,
+                start_secs,
+            });
         }
     }
 }
@@ -206,28 +313,31 @@ impl eframe::App for GuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
 
-        egui::TopBottomPanel::top("entry").show(ctx, |ui| {
+        if !self.playing {
+            self.launcher_screen(ctx);
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.close_video(ctx);
+            return;
+        }
+        egui::TopBottomPanel::top("back").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.url_input)
-                        .hint_text(text::URL_HINT)
-                        .desired_width(f32::INFINITY),
-                );
-                if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    let input = std::mem::take(&mut self.url_input);
-                    self.open(&input);
-                    edit.request_focus();
+                if ui.button(text::BACK).clicked() {
+                    self.close_video(ctx);
+                }
+                let t = self.tokens;
+                if !self.video_started {
+                    ui.label(egui::RichText::new(text::OPENING).color(t.text2));
+                } else if !self.status.is_empty() {
+                    let color = if self.status_is_error {
+                        t.danger
+                    } else {
+                        t.text2
+                    };
+                    ui.label(egui::RichText::new(&self.status).color(color));
                 }
             });
-            if !self.status.is_empty() {
-                let t = self.tokens;
-                let color = if self.status_is_error {
-                    t.danger
-                } else {
-                    t.text2
-                };
-                ui.label(egui::RichText::new(&self.status).color(color));
-            }
         });
 
         egui::CentralPanel::default()

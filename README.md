@@ -230,6 +230,12 @@ chevren <URL> --start 90            # start 90 s in (mpv and Whisper both begin 
 
 Links are validated strictly: only `open` with an 11-character video id and an optional `t` (0-86400); anything else is refused. Because no terminal is open when the browser starts chevren, errors are shown as a desktop notification (`notify-send`). With Whisper, transcription starts at the requested time and the skipped beginning is filled in afterwards.
 
+## The window
+
+`chevren` with no arguments opens the window. With no video open it shows the launcher: a link field (focused on open; paste a YouTube link and press Enter, or just press Ctrl+V), a one-line offer when the clipboard holds a YouTube link, the model in use at the top right, and **Recently watched** with a thumbnail, title, length and a line for where you stopped. A row shows a note only when something is unusual (unfinished translation, more than one translation, YouTube's own captions). The `...` menu on a row: go back to the previous translation, translate again, rewrite with speech recognition, delete from the cache (asks first), open the folder. Esc leaves a video and returns to the launcher.
+
+On the first run, with no usable translation engine, the window asks how to translate: **Cloud** (paste a Gemini key and press Try; it is saved only when the test passes) or **On this computer** (Ollama is looked for at `localhost:11434` and its models are listed). **Not now** skips it: videos that already have human-written Turkish subtitles still open. The choice goes to `app.toml` next to `config.toml` (owner-only permissions); `config.toml` is never rewritten.
+
 ## Clipboard watcher
 
 `chevren watch` (Linux, Wayland; needs `wl-clipboard` and `notify-send`) waits in the foreground. When you copy a YouTube link, a notification asks whether to translate it, with an "Aç" (open) button; pressing it starts `chevren <link>`. The notification stays for 60 seconds. While it is showing, copying the same link again does nothing; once it expired or was dismissed, copying the link again asks again; after you press "Aç" the same link is not asked about for 10 minutes. A link that was already on the clipboard when the watcher started is not offered. To run it in the background at every login: `chevren setup --watch` installs and starts a systemd user service (`~/.config/systemd/user/chevren-watch.service`); `chevren setup --watch --remove` stops and deletes it. It is never enabled unless you run that command.

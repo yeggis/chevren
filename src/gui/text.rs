@@ -59,3 +59,50 @@ pub const NO_PLAYBACK: &str = "Bu sistemde video oynatma yok; çeviri yalnız do
 // Connection tests (`gui::connect`).
 pub const CONNECT_BAD_KEY: &str = "Anahtar kabul edilmedi.";
 pub const CONNECT_NETWORK: &str = "Bağlantı kurulamadı.";
+
+// Launcher.
+pub const OPENING: &str = "Açılıyor…";
+pub const BACK: &str = "Başlatıcıya dön";
+pub const RECENT: &str = "Son izlenenler";
+pub const RECENT_LOADING: &str = "Yükleniyor…";
+pub const RECENT_EMPTY: &str =
+    "Henüz video yok. Bir bağlantı yapıştır ya da YouTube'daki TR düğmesine bas.";
+pub const RECENT_FAILED: &str = "Önbellek okunamadı.";
+pub const CLIPBOARD_OFFER: &str = "Panodaki video";
+pub const CLIPBOARD_ENTER: &str = "Enter ile aç";
+pub const MENU_RESTORE_PREV: &str = "Önceki çeviriye dön";
+pub const MENU_RETRANSLATE: &str = "Yeniden çevir";
+pub const MENU_REWRITE_WHISPER: &str = "Konuşma tanımayla yeniden yaz";
+pub const MENU_DELETE: &str = "Önbellekten sil";
+pub const MENU_OPEN_FOLDER: &str = "Klasörü aç";
+pub const MENU_MORE: &str = "Diğer işlemler";
+pub const DELETE_TITLE: &str = "Bu videonun önbelleği silinsin mi?";
+pub const DELETE_BODY: &str = "Çeviriler ve küçük resim silinir. Geri alınamaz.";
+pub const DELETE_CONFIRM: &str = "Sil";
+pub const CANCEL: &str = "Vazgeç";
+pub const ACTION_FAILED: &str = "İşlem yapılamadı.";
+pub const STATUS_PARTIAL: &str = "Yarım kaldı";
+pub const STATUS_NONE: &str = "Çeviri yok";
+pub const STATUS_MANY: &str = "Birden çok çeviri";
+pub const STATUS_CHANNEL: &str = "YouTube altyazısı";
+pub const UNTITLED: &str = "Başlıksız video";
+pub const NO_MODEL: &str = "Model seçilmedi";
+
+// First run.
+pub const FIRST_TITLE: &str = "Çeviri için bir yol seç.";
+pub const FIRST_CLOUD: &str = "Bulut (Gemini)";
+pub const FIRST_CLOUD_HINT: &str = "Google AI Studio'dan aldığın anahtarı yapıştır.";
+pub const FIRST_KEY_HINT: &str = "Gemini anahtarı";
+pub const FIRST_TRY: &str = "Dene";
+pub const FIRST_TRYING: &str = "Deneniyor…";
+pub const FIRST_KEY_OK: &str = "Anahtar çalışıyor.";
+pub const FIRST_LOCAL: &str = "Bu bilgisayarda (Ollama)";
+pub const FIRST_LOCAL_FOUND: &str = "Ollama bulundu. Bir model seç.";
+pub const FIRST_LOCAL_NONE: &str = "Ollama bulunamadı. Açıksa ve model yüklüyse tekrar dene.";
+pub const FIRST_LOCAL_EMPTY: &str = "Ollama açık ama yüklü model yok.";
+pub const FIRST_LOCAL_CHECKING: &str = "Aranıyor…";
+pub const FIRST_RETRY: &str = "Tekrar dene";
+pub const FIRST_SAVE: &str = "Kaydet";
+pub const FIRST_SKIP: &str = "Şimdilik geç";
+pub const FIRST_SKIP_NOTE: &str = "Geçersen insan yazımı Türkçe altyazılı videolar yine açılır.";
+pub const FIRST_SAVE_FAILED: &str = "Ayar dosyası yazılamadı.";

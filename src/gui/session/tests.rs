@@ -224,6 +224,7 @@ fn open(input: &str) -> Command {
         to: None,
         pin_model: None,
         refresh: false,
+        refresh_whisper: false,
         start_secs: 0,
     }
 }
