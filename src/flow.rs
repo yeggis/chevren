@@ -155,7 +155,8 @@ impl Publisher {
             .collect();
         let done = ranges.len();
         let total = st.cues.len();
-        drop(st);
+        // Sent while `state` is still held so concurrent publishers cannot
+        // deliver an older snapshot after a newer one (channel is unbounded).
         send(
             &tx,
             RunEvent::Translated {
@@ -164,6 +165,7 @@ impl Publisher {
                 total,
             },
         );
+        drop(st);
     }
 
     /// Takes a newer cumulative auto-caption translation: Whisper-owned

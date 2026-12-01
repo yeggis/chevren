@@ -33,6 +33,10 @@ pub enum RunEvent {
     /// The first subtitle file is written (and loaded by the player, if any).
     FirstSub,
     /// Time ranges (ms) that already have translated text.
+    ///
+    /// `done` and `total` count published cues (translated / all published),
+    /// not source cues: the source total is unknown for progressive sources.
+    /// The GUI derives percent from range coverage over the video duration.
     Translated {
         ranges: Vec<(u64, u64)>,
         done: usize,
