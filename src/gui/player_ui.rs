@@ -18,7 +18,7 @@ use egui_phosphor::regular as icon;
 
 use super::layout::{
     self, BAND_LINES, chrome_visible, clock, counter_cells, coverage_percent, is_behind,
-    is_covered, popover_rect, range_fractions, step_alpha,
+    is_covered, popover_lift, popover_rect, range_fractions, step_alpha,
 };
 use super::strips::{Strip, StripKind, Strips, display_name};
 use super::text;
@@ -231,6 +231,9 @@ pub enum Cmd {
     DimBox(bool),
     /// The window's controls are up: the subtitle sits above them.
     Controls(bool),
+    /// A box stands over the subtitle: keep it this many (real) px higher
+    /// while the controls are up; 0 = none.
+    Lift(u32),
     Overlay(Option<Overlay>),
     Retranslate {
         model: String,
@@ -311,6 +314,8 @@ pub struct PlayerUi {
     popover_anim: f32,
     model_anchor: Rect,
     look_anchor: Rect,
+    /// The extra subtitle lift last sent for an open box (real px).
+    sent_extra_lift: u32,
     seeking: Option<f32>,
     slider_drag: bool,
     sent_lift: bool,
@@ -351,6 +356,7 @@ impl Default for PlayerUi {
             popover_anim: 0.0,
             model_anchor: Rect::NOTHING,
             look_anchor: Rect::NOTHING,
+            sent_extra_lift: 0,
             seeking: None,
             slider_drag: false,
             sent_lift: false,
@@ -631,8 +637,21 @@ impl PlayerUi {
             mt: (video.top() - win.top()).max(0.0),
             mb: (win.bottom() - video.bottom()).max(0.0),
         };
-        let placed = place(&self.style, Some(dims), lifted);
-        let band = layout::placed_band(win, video, BAND_LINES, &self.style, lifted);
+        // An open box stays on its button; the subtitle goes up over it.
+        let lift = match self.popover_target(env, win) {
+            Some(pop) if lifted => popover_lift(pop, win, |extra| {
+                layout::placed_band(win, video, BAND_LINES, &self.lifted_style(extra), true)
+            }),
+            _ => 0,
+        };
+        let shown_style = self.lifted_style(lift);
+        let placed = place(&shown_style, Some(dims), lifted);
+        let band = layout::placed_band(win, video, BAND_LINES, &shown_style, lifted);
+        let lift_real = (lift as f32 * ctx.pixels_per_point()).round() as u32;
+        if lift_real != self.sent_extra_lift {
+            self.sent_extra_lift = lift_real;
+            out.push(Cmd::Lift(lift_real));
+        }
 
         // The waiting line / the preview, in the subtitle's own place.
         let pos_ms = (media.pos.max(0.0) * 1000.0) as u64;
@@ -664,7 +683,7 @@ impl PlayerUi {
         if self.alpha > 0.0 {
             self.chrome(ctx, env, media, win, band, &mut out);
         }
-        self.popovers(ctx, env, media, win, band, &mut out);
+        self.popovers(ctx, env, media, win, &mut out);
         self.notes(ctx, env, win, band, &mut out);
 
         // A click on the video itself: close a box, or play/pause.
@@ -1105,31 +1124,15 @@ impl PlayerUi {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn popovers(
-        &mut self,
-        ctx: &Context,
-        env: &Env,
-        media: &Media,
-        win: Rect,
-        band: Rect,
-        out: &mut Vec<Cmd>,
-    ) {
+    fn popovers(&mut self, ctx: &Context, env: &Env, media: &Media, win: Rect, out: &mut Vec<Cmd>) {
         let Some(pop) = self.popover else {
             self.popover_anim = 0.0;
             return;
         };
         let t = env.t;
-        let (anchor, size) = match pop {
-            Pop::Model => (
-                self.model_anchor,
-                vec2(340.0, self.model_content_height(env)),
-            ),
-            Pop::Look => (self.look_anchor, vec2(300.0, 224.0)),
-        };
-        if anchor == Rect::NOTHING {
+        let Some(rect) = self.popover_target(env, win) else {
             return;
-        }
-        let rect = popover_rect(anchor, size, band, win);
+        };
         if rect.height() < 1.0 {
             return;
         }
@@ -1175,6 +1178,28 @@ impl PlayerUi {
             out.push(c);
         }
         let _ = media;
+    }
+
+    /// The open box's rectangle: on its button, never moved by the subtitle.
+    fn popover_target(&self, env: &Env, win: Rect) -> Option<Rect> {
+        let (anchor, size) = match self.popover? {
+            Pop::Model => (
+                self.model_anchor,
+                vec2(340.0, self.model_content_height(env)),
+            ),
+            Pop::Look => (self.look_anchor, vec2(300.0, 224.0)),
+        };
+        if anchor == Rect::NOTHING {
+            return None;
+        }
+        Some(popover_rect(anchor, size, win)).filter(|r| r.height() >= 1.0)
+    }
+
+    /// The subtitle style with `extra` more px of room above the controls.
+    fn lifted_style(&self, extra: u32) -> SubtitleStyle {
+        let mut s = self.style.clone();
+        s.controls_px = s.controls_px.saturating_add(extra);
+        s
     }
 
     fn last_dt(&self) -> f32 {

@@ -798,6 +798,22 @@ pub fn place(base: &SubtitleStyle, dims: Option<Dims>, controls_visible: bool) -
     }
 }
 
+/// [`place`] with `extra` px more room kept clear above the window's controls
+/// (a box of the window stands there).
+pub fn place_lifted(
+    base: &SubtitleStyle,
+    dims: Option<Dims>,
+    controls_visible: bool,
+    extra: u32,
+) -> Placed {
+    if extra == 0 {
+        return place(base, dims, controls_visible);
+    }
+    let mut b = base.clone();
+    b.controls_px = b.controls_px.saturating_add(extra);
+    place(&b, dims, controls_visible)
+}
+
 /// The bar stays up this long after the mouse last moved (OSC and uosc hide
 /// after about one second of rest).
 const OSC_HOLD: Duration = Duration::from_millis(1500);
@@ -937,6 +953,7 @@ pub fn adjust_style(base: &SubtitleStyle, key: StyleKey) -> (SubtitleStyle, Stri
 /// `script-message` names the window sends to the style controller.
 pub const MSG_SUB_SET: &str = "chevren-sub-set";
 pub const MSG_CONTROLS: &str = "chevren-controls";
+pub const MSG_LIFT: &str = "chevren-lift";
 
 /// What the embedding window asks of the style controller.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -945,6 +962,9 @@ pub enum GuiMessage {
     SubSet { margin: u32, font_size: f32 },
     /// The window's own controls are on screen: keep the subtitle above them.
     Controls(bool),
+    /// A box of the window stands over the subtitle: hold it this many real
+    /// px higher while the controls are up (0 = none).
+    Lift(u32),
 }
 
 /// The window message in a `client-message` event line.
@@ -964,6 +984,9 @@ pub fn parse_gui_message(line: &str) -> Option<GuiMessage> {
             })
         }
         MSG_CONTROLS => Some(GuiMessage::Controls(args.get(1)?.as_str()? == "1")),
+        MSG_LIFT => Some(GuiMessage::Lift(
+            args.get(1)?.as_str()?.parse::<u32>().ok()?,
+        )),
         _ => None,
     }
 }
@@ -2231,6 +2254,8 @@ mod tests {
         assert_eq!(parse_gui_message(on), Some(GuiMessage::Controls(true)));
         let off = r#"{"event":"client-message","args":["chevren-controls","0"]}"#;
         assert_eq!(parse_gui_message(off), Some(GuiMessage::Controls(false)));
+        let lift = r#"{"event":"client-message","args":["chevren-lift","240"]}"#;
+        assert_eq!(parse_gui_message(lift), Some(GuiMessage::Lift(240)));
         for bad in [
             r#"{"event":"client-message","args":["chevren-sub-set","x","30"]}"#,
             r#"{"event":"client-message","args":["chevren-sub-set","4"]}"#,

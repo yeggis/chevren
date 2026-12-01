@@ -504,6 +504,8 @@ async fn run_style_controller(
     let mut tracker = OscTracker::default();
     // The window says its own controls are up (it has no mouse for mpv).
     let mut forced = false;
+    // Extra room a box of the window needs above the controls.
+    let mut lift = 0u32;
     let mut dims: Option<Dims> = None;
     let mut shown = Placed::plain(base.clone());
     loop {
@@ -545,6 +547,7 @@ async fn run_style_controller(
         } else if let Some(msg) = parse_gui_message(&line) {
             match msg {
                 GuiMessage::Controls(on) => forced = on,
+                GuiMessage::Lift(px) => lift = px,
                 GuiMessage::SubSet { margin, font_size } => {
                     let before = base.clone();
                     let set = apply_sub_set(&mut base, margin, font_size);
@@ -570,7 +573,7 @@ async fn run_style_controller(
             continue;
         }
         tracker.on_window(dims.map_or(0.0, |d| d.win_h), base.controls_px);
-        let want = place(&base, dims, forced || tracker.lifted(now));
+        let want = place_lifted(&base, dims, forced || tracker.lifted(now), lift);
         // A height change hidden under the lifted subtitle says so.
         let osd = pressed.map(|(key, text)| {
             let hidden = want == shown
