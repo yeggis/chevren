@@ -63,6 +63,8 @@ struct GuiApp {
     reduce_motion: bool,
     /// What the open video was opened with (a link or a file), to reopen it.
     input: String,
+    /// Source and target language of the open video's run.
+    langs: (String, String),
     /// `has_prev` of the open video, looked up at most once a second.
     prev_check: (Instant, bool),
 }
@@ -179,6 +181,7 @@ impl GuiApp {
             cache: Cache::new(Cache::default_root()),
             reduce_motion: settings.reduce_motion,
             input: String::new(),
+            langs: (String::new(), String::new()),
             prev_check: (Instant::now(), false),
         };
         app.status = match app.playback {
@@ -208,22 +211,36 @@ impl GuiApp {
     fn send_open(&mut self, cmd: Command) {
         let Some(s) = &self.session else { return };
         if let Command::Open {
-            input, pin_model, ..
+            input,
+            pin_model,
+            from,
+            to,
+            ..
         } = &cmd
         {
             let (input, pin) = (input.clone(), pin_model.clone());
+            let langs = (from.clone(), to.clone());
             s.send(cmd);
-            self.begin_video(input, pin);
+            self.begin_video(input, pin, langs);
         } else {
             s.send(cmd);
         }
     }
 
     /// A video is being opened: the screen starts clean.
-    fn begin_video(&mut self, input: String, pin_model: Option<String>) {
+    fn begin_video(
+        &mut self,
+        input: String,
+        pin_model: Option<String>,
+        langs: (Option<String>, Option<String>),
+    ) {
         let cfg = Config::load_or_init(&self.config_path).unwrap_or_else(|_| self.cfg.clone());
         let style = merged_style(&self.config_path, cfg.subtitle.clone());
         self.ui.begin(models_from_config(&cfg), style, pin_model);
+        self.langs = (
+            langs.0.unwrap_or_else(|| cfg.source_lang.clone()),
+            langs.1.unwrap_or_else(|| cfg.target_lang.clone()),
+        );
         self.cfg = cfg;
         self.input = input;
         self.playing = true;
@@ -234,10 +251,10 @@ impl GuiApp {
 
     /// The same video again (a retranslation): keep its title, start the
     /// translation state clean.
-    fn reopen_video(&mut self, pin_model: Option<String>) {
+    fn reopen_video(&mut self, pin_model: Option<String>, langs: (String, String)) {
         let title = std::mem::take(&mut self.ui.title);
         let input = self.input.clone();
-        self.begin_video(input, pin_model);
+        self.begin_video(input, pin_model, (Some(langs.0), Some(langs.1)));
         self.ui.title = title;
         self.video_started = true;
     }
@@ -294,7 +311,10 @@ impl GuiApp {
                         self.status_is_error = true;
                     }
                 }
-                RunEvent::VideoInfo { .. } => self.video_started = true,
+                RunEvent::VideoInfo { video_id, .. } => {
+                    self.video_started = true;
+                    self.seed_from_cache(&video_id);
+                }
                 _ => {}
             }
         }
@@ -317,6 +337,21 @@ impl GuiApp {
                 self.send_open(open_command(r));
             }
         }
+    }
+
+    /// A video with cached translation starts with its coverage known.
+    fn seed_from_cache(&mut self, video_id: &str) {
+        let Ok(Some(f)) = self.cache.read_cues(video_id, &self.langs.1) else {
+            return;
+        };
+        let spans: Vec<(u64, u64)> = f
+            .cues
+            .iter()
+            .filter(|c| !c.untranslated)
+            .map(|c| (c.start_ms, c.end_ms))
+            .collect();
+        self.ui
+            .seed_coverage(crate::events::merge_ranges(&spans), f.cues.len());
     }
 
     fn embedded(&self) -> Option<&Arc<EmbeddedMpv>> {
@@ -372,13 +407,18 @@ impl GuiApp {
                 continue;
             };
             let cmd = match action {
-                Action::Back => {
-                    if !self.ui.back() {
+                Action::Back => match self.ui.back() {
+                    Some(cmds) => {
+                        for c in cmds {
+                            self.apply(ctx, c);
+                        }
+                        continue;
+                    }
+                    None => {
                         self.close_video(ctx);
                         return;
                     }
-                    continue;
-                }
+                },
                 Action::TogglePause => Cmd::TogglePause,
                 Action::Seek(s) => {
                     self.mpv(&["seek", &s.to_string(), "relative"]);
@@ -496,27 +536,25 @@ impl GuiApp {
                 ]);
             }
             Cmd::Retranslate { model, swap } => {
-                let (from, to) = if swap {
-                    (
-                        Some(self.cfg.target_lang.clone()),
-                        Some(self.cfg.source_lang.clone()),
-                    )
+                // The direction of this run, turned if asked.
+                let langs = if swap {
+                    (self.langs.1.clone(), self.langs.0.clone())
                 } else {
-                    (None, None)
+                    self.langs.clone()
                 };
                 let start_secs = self.position();
                 if let Some(s) = &self.session {
                     s.send(Command::Open {
                         input: self.input.clone(),
-                        from,
-                        to,
+                        from: Some(langs.0.clone()),
+                        to: Some(langs.1.clone()),
                         pin_model: Some(model.clone()),
                         refresh: true,
                         refresh_whisper: false,
                         start_secs,
                     });
                 }
-                self.reopen_video(Some(model));
+                self.reopen_video(Some(model), langs);
             }
             Cmd::RestorePrev => {
                 let (Some(id), start_secs) =
@@ -524,15 +562,19 @@ impl GuiApp {
                 else {
                     return;
                 };
+                let pin = self.ui.active_model().map(str::to_string);
+                let langs = self.langs.clone();
                 if let Some(s) = &self.session {
                     s.send(Command::RestorePrev {
                         input: self.input.clone(),
                         video_id: id,
-                        lang: self.cfg.target_lang.clone(),
+                        lang: langs.1.clone(),
+                        from: Some(langs.0.clone()),
+                        pin_model: pin.clone(),
                         start_secs,
                     });
                 }
-                self.reopen_video(None);
+                self.reopen_video(pin, langs);
             }
             Cmd::AnswerWhisper(yes) => {
                 if let Some(s) = &self.session {
@@ -541,18 +583,20 @@ impl GuiApp {
             }
             Cmd::Retry(model) => {
                 let start_secs = self.position();
+                let pin = Some(model).filter(|m| !m.is_empty());
+                let langs = self.langs.clone();
                 if let Some(s) = &self.session {
                     s.send(Command::Open {
                         input: self.input.clone(),
-                        from: None,
-                        to: None,
-                        pin_model: Some(model.clone()).filter(|m| !m.is_empty()),
+                        from: Some(langs.0.clone()),
+                        to: Some(langs.1.clone()),
+                        pin_model: pin.clone(),
                         refresh: false,
                         refresh_whisper: false,
                         start_secs,
                     });
                 }
-                self.reopen_video(Some(model).filter(|m| !m.is_empty()));
+                self.reopen_video(pin, langs);
             }
             Cmd::CopyLog(text) => ctx.copy_text(text),
             Cmd::OpenIncoming { input, start_secs } => {
@@ -648,7 +692,7 @@ impl eframe::App for GuiApp {
             let has = self
                 .ui
                 .video_id()
-                .is_some_and(|id| self.cache.has_prev(id, &self.cfg.target_lang));
+                .is_some_and(|id| self.cache.has_prev(id, &self.langs.1));
             self.prev_check = (Instant::now(), has);
         }
         let models = models_from_config(&self.cfg);
@@ -658,8 +702,8 @@ impl eframe::App for GuiApp {
             models: &models,
             reduce_motion: self.reduce_motion,
             has_prev: self.prev_check.1,
-            from: &self.cfg.source_lang,
-            to: &self.cfg.target_lang,
+            from: &self.langs.0,
+            to: &self.langs.1,
         };
         let cmds = self.ui.show(ctx, &env, &media);
         for c in cmds {

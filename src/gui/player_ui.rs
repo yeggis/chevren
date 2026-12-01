@@ -18,7 +18,7 @@ use egui_phosphor::regular as icon;
 
 use super::layout::{
     self, BAND_LINES, chrome_visible, clock, counter_cells, coverage_percent, is_behind,
-    is_covered, popover_rect, range_fractions, step_alpha, subtitle_band,
+    is_covered, popover_rect, range_fractions, step_alpha,
 };
 use super::strips::{Strip, StripKind, Strips, display_name};
 use super::text;
@@ -385,6 +385,10 @@ impl PlayerUi {
         self.selected_model = None;
     }
 
+    pub fn active_model(&self) -> Option<&str> {
+        self.active_model.as_deref()
+    }
+
     pub fn video_id(&self) -> Option<&str> {
         self.video_id.as_deref()
     }
@@ -413,9 +417,35 @@ impl PlayerUi {
         self.toast = Some((text.into(), Instant::now()));
     }
 
-    /// Esc: closes the open box and says so; `false` leaves the layer to the caller.
-    pub fn back(&mut self) -> bool {
-        self.popover.take().is_some()
+    /// Esc closes one layer: an open box, then the incoming-link card, then
+    /// the top strip. `None` when there is none, so the caller leaves the video.
+    pub fn back(&mut self) -> Option<Vec<Cmd>> {
+        if self.popover.take().is_some() || self.incoming.take().is_some() {
+            return Some(Vec::new());
+        }
+        let first = self.strips.items().first()?;
+        let cmds = if matches!(
+            first.kind,
+            StripKind::Whisper {
+                downloading: false,
+                ..
+            }
+        ) {
+            vec![Cmd::AnswerWhisper(false)]
+        } else {
+            Vec::new()
+        };
+        self.strips.dismiss(0);
+        Some(cmds)
+    }
+
+    /// Translated ranges already known when the video opens (the cache);
+    /// a first `Translated` event replaces them.
+    pub fn seed_coverage(&mut self, ranges: Vec<(u64, u64)>, total: usize) {
+        if self.ranges.is_empty() {
+            self.ranges = ranges;
+            self.total = total;
+        }
     }
 
     /// Key steps for the subtitle size / height; `None` at the limits.
@@ -559,10 +589,9 @@ impl PlayerUi {
         if moved {
             self.last_activity = now;
         }
-        let over_bars = self.alpha > 0.0
-            && pointer.is_some_and(|p| p.y >= win.bottom() - BAR_H || p.y <= win.top() + TOP_H);
-        let held =
-            self.popover.is_some() || self.seeking.is_some() || self.slider_drag || over_bars;
+        // Only a box or a drag holds the controls up: a pointer resting on
+        // the bar does not (they hide after 2 s of stillness).
+        let held = self.popover.is_some() || self.seeking.is_some() || self.slider_drag;
         let idle = now.saturating_duration_since(self.last_activity);
         let visible = chrome_visible(idle, held);
         let before = self.alpha;
@@ -593,11 +622,7 @@ impl PlayerUi {
             mb: (win.bottom() - video.bottom()).max(0.0),
         };
         let placed = place(&self.style, Some(dims), lifted);
-        // mpv measures the margin from the window edge (black bars included),
-        // so the band is worked out against the whole window.
-        let mut shown = placed.style.clone();
-        shown.margin = placed.mpv_margin;
-        let band = subtitle_band(win.height(), win, BAND_LINES, &shown);
+        let band = layout::placed_band(win, video, BAND_LINES, &self.style, lifted);
 
         // The waiting line / the preview, in the subtitle's own place.
         let pos_ms = (media.pos.max(0.0) * 1000.0) as u64;
@@ -630,7 +655,7 @@ impl PlayerUi {
             self.chrome(ctx, env, media, win, band, &mut out);
         }
         self.popovers(ctx, env, media, win, band, &mut out);
-        self.notes(ctx, env, win, &mut out);
+        self.notes(ctx, env, win, band, &mut out);
 
         // A click on the video itself: close a box, or play/pause.
         let (clicked, double) = ctx.input(|i| {
@@ -1290,7 +1315,7 @@ impl PlayerUi {
         edit
     }
 
-    fn notes(&mut self, ctx: &Context, env: &Env, win: Rect, out: &mut Vec<Cmd>) {
+    fn notes(&mut self, ctx: &Context, env: &Env, win: Rect, band: Rect, out: &mut Vec<Cmd>) {
         let t = env.t;
         let now = Instant::now();
         let right = win.right() - SIDE;
@@ -1310,11 +1335,17 @@ impl PlayerUi {
                 let lay = layout_wrapped(ctx, &label, w - 24.0, t.text);
                 let h = 12.0 + lay.size().y + 8.0 + 32.0 + 12.0;
                 let rect = Rect::from_min_size(pos2(right - w, y), vec2(w, h));
-                self.hit.push(rect);
+                let room = layout::fits_clear_of_band(y, h, band);
+                if room {
+                    self.hit.push(rect);
+                }
                 Area::new(Id::new("player-incoming"))
                     .order(Order::Foreground)
                     .fixed_pos(rect.min)
                     .show(ctx, |ui| {
+                        if !room {
+                            return;
+                        }
                         ui.allocate_exact_size(rect.size(), Sense::hover());
                         card(ui.painter(), rect, t);
                         ui.painter().galley(
@@ -1336,7 +1367,9 @@ impl PlayerUi {
                             incoming_act = Some(false);
                         }
                     });
-                y += h + 8.0;
+                if room {
+                    y += h + 8.0;
+                }
             }
         }
         match incoming_act {
@@ -1357,21 +1390,26 @@ impl PlayerUi {
                 self.already_open = None;
             } else {
                 ctx.request_repaint_after(Duration::from_millis(200));
-                let h = pill_note(
-                    ctx,
-                    "player-already",
-                    text::ALREADY_OPEN,
-                    pos2(right, y),
-                    true,
-                    t,
-                    &mut self.hit,
-                );
-                y += h + 8.0;
+                if layout::fits_clear_of_band(y, 32.0, band) {
+                    let h = pill_note(
+                        ctx,
+                        "player-already",
+                        text::ALREADY_OPEN,
+                        pos2(right, y),
+                        true,
+                        t,
+                        &mut self.hit,
+                    );
+                    y += h + 8.0;
+                }
             }
         }
         // Strips, one column.
         for (i, s) in self.strips.items().to_vec().iter().enumerate() {
-            let h = self.strip(ctx, t, i, s, pos2(right - w, y), w, &mut acts);
+            // No more cards once the next one would reach the subtitle.
+            let Some(h) = self.strip(ctx, t, i, s, pos2(right - w, y), w, band, &mut acts) else {
+                break;
+            };
             y += h + 8.0;
         }
         for (i, a) in acts.into_iter().rev() {
@@ -1403,15 +1441,18 @@ impl PlayerUi {
             } else {
                 ctx.request_repaint_after(Duration::from_millis(200));
                 let s = s.clone();
-                pill_note(
-                    ctx,
-                    "player-toast",
-                    &s,
-                    pos2(win.center().x, win.top() + TOP_H + 12.0),
-                    false,
-                    t,
-                    &mut self.hit,
-                );
+                let ty = win.top() + TOP_H + 12.0;
+                if layout::fits_clear_of_band(ty, 32.0, band) {
+                    pill_note(
+                        ctx,
+                        "player-toast",
+                        &s,
+                        pos2(win.center().x, win.top() + TOP_H + 12.0),
+                        false,
+                        t,
+                        &mut self.hit,
+                    );
+                }
             }
         }
     }
@@ -1425,8 +1466,9 @@ impl PlayerUi {
         s: &Strip,
         pos: Pos2,
         w: f32,
+        band: Rect,
         acts: &mut Vec<(usize, StripAct)>,
-    ) -> f32 {
+    ) -> Option<f32> {
         let dot = matches!(s.kind, StripKind::Error);
         let inset = if dot { 24.0 } else { 12.0 };
         let downloading = matches!(
@@ -1444,6 +1486,9 @@ impl PlayerUi {
         let lay = layout_wrapped(ctx, &body, w - 12.0 - inset, t.text);
         let buttons = !downloading;
         let h = 12.0 + lay.size().y + if buttons { 8.0 + 32.0 } else { 0.0 } + 12.0;
+        if !layout::fits_clear_of_band(pos.y, h, band) {
+            return None;
+        }
         let rect = Rect::from_min_size(pos, vec2(w, h));
         self.hit.push(rect);
         Area::new(Id::new(("player-strip", i)))
@@ -1510,7 +1555,7 @@ impl PlayerUi {
                     }
                 }
             });
-        h
+        Some(h)
     }
 }
 
@@ -1994,5 +2039,59 @@ mod tests {
             panic!("a step up changes the height");
         };
         assert_eq!(margin, 4);
+    }
+
+    #[test]
+    fn overlay_box_follows_the_chosen_level() {
+        let mk = |opacity| Overlay {
+            lines: vec!["x".into()],
+            win: (1280.0, 720.0),
+            ppp: 1.0,
+            margin: 24,
+            font_size: 30.0,
+            opacity,
+        };
+        // Dark (0.70): 30 % transparent border; none: fully transparent.
+        assert!(overlay_ass(&mk(BOX_LEVELS[2])).0.contains("\\3a&H4D&"));
+        assert!(overlay_ass(&mk(BOX_LEVELS[0])).0.contains("\\3a&HFF&"));
+    }
+
+    #[test]
+    fn esc_closes_one_layer_at_a_time() {
+        let mut ui = PlayerUi {
+            popover: Some(Pop::Look),
+            ..PlayerUi::default()
+        };
+        ui.incoming("https://x".into(), 0, "t".into(), false);
+        ui.strips.on_event(
+            &RunEvent::WhisperMissing {
+                model: "small".into(),
+                size_bytes: 1_000_000,
+            },
+            &chrono::Utc,
+        );
+        assert_eq!(ui.back(), Some(Vec::new()));
+        assert!(ui.popover.is_none() && ui.incoming.is_some());
+        assert_eq!(ui.back(), Some(Vec::new()));
+        assert!(ui.incoming.is_none());
+        // The speech-model question is answered "no" when Esc closes it.
+        assert_eq!(ui.back(), Some(vec![Cmd::AnswerWhisper(false)]));
+        assert_eq!(ui.back(), None);
+    }
+
+    #[test]
+    fn cached_coverage_seeds_once() {
+        let mut ui = PlayerUi::default();
+        ui.seed_coverage(vec![(0, 5_000)], 12);
+        assert_eq!((ui.ranges.clone(), ui.total), (vec![(0, 5_000)], 12));
+        ui.on_event(&RunEvent::Translated {
+            ranges: vec![(0, 9_000)],
+            done: 3,
+            total: 20,
+        });
+        assert_eq!((ui.ranges.clone(), ui.total), (vec![(0, 9_000)], 20));
+        // A later seed does not overwrite live data.
+        ui.seed_coverage(vec![(0, 1)], 1);
+        assert_eq!(ui.total, 20);
     }
 }

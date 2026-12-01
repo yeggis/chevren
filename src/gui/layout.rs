@@ -7,7 +7,7 @@ use std::time::Duration;
 use eframe::egui::{Rect, Vec2, pos2, vec2};
 
 use crate::config::SubtitleStyle;
-use crate::player::mpv::{Frame, band_fractions};
+use crate::player::mpv::{Dims, Frame, band_fractions, place};
 
 /// Clear space between the subtitle band and anything above or below it.
 pub const BAND_GAP: f32 = 12.0;
@@ -40,6 +40,32 @@ pub fn subtitle_band(frame_h: f32, video_rect: Rect, lines: usize, style: &Subti
         pos2(video_rect.left(), video_rect.top() + top * h),
         pos2(video_rect.right(), video_rect.top() + bottom * h),
     )
+}
+
+/// The band as mpv really draws it: `place` decides the margin (which mpv
+/// measures from the window edge, black bars included, and lifts above the
+/// controls while `lifted`), the band is then worked out against the window.
+pub fn placed_band(
+    win: Rect,
+    video: Rect,
+    lines: usize,
+    base: &SubtitleStyle,
+    lifted: bool,
+) -> Rect {
+    let dims = Dims {
+        win_h: win.height(),
+        mt: (video.top() - win.top()).max(0.0),
+        mb: (win.bottom() - video.bottom()).max(0.0),
+    };
+    let placed = place(base, Some(dims), lifted);
+    let mut shown = placed.style;
+    shown.margin = placed.mpv_margin;
+    subtitle_band(win.height(), win, lines, &shown)
+}
+
+/// Whether a card at `[y, y + h]` keeps `BAND_GAP` clear of `band`.
+pub fn fits_clear_of_band(y: f32, h: f32, band: Rect) -> bool {
+    y + h <= band.top() - BAND_GAP || y >= band.bottom() + BAND_GAP
 }
 
 /// The `size` popover for a button at `anchor`: right edges aligned, inside
@@ -258,6 +284,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn popover_never_enters_band_when_the_video_is_letterboxed() {
+        let style = SubtitleStyle::default();
+        for (ww, wh) in [
+            (1256.0, 1390.0),
+            (960.0, 800.0),
+            (1920.0, 1080.0),
+            (700.0, 900.0),
+        ] {
+            // 16:9 and 4:3 pictures fitted into the window, bars above and below.
+            for aspect in [16.0 / 9.0_f32, 4.0 / 3.0, 2.39] {
+                for lifted in [false, true] {
+                    let win = window(ww, wh);
+                    let h = (ww / aspect).min(wh);
+                    let video = Rect::from_center_size(win.center(), vec2(ww.min(h * aspect), h));
+                    let band = placed_band(win, video, BAND_LINES, &style, lifted);
+                    let anchor = Rect::from_min_size(pos2(ww - 140.0, wh - 56.0), vec2(80.0, 32.0));
+                    let r = popover_rect(anchor, vec2(320.0, 300.0), band, win);
+                    let (zt, zb) = zone(band);
+                    let clear =
+                        r.height() == 0.0 || r.bottom() <= zt + 0.01 || r.top() >= zb - 0.01;
+                    assert!(
+                        clear,
+                        "{ww}x{wh} aspect {aspect} lifted {lifted}: {r:?} vs {band:?}"
+                    );
+                    assert!(band.bottom() <= wh + 0.01 && band.top() >= 0.0, "{band:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cards_stop_before_the_band() {
+        let style = SubtitleStyle::default();
+        let win = window(960.0, 300.0);
+        let band = subtitle_band(300.0, win, 2, &style);
+        // One card fits, one that would reach into the 12 px gap does not.
+        assert!(fits_clear_of_band(16.0, 40.0, band));
+        assert!(!fits_clear_of_band(band.top() - 20.0, 40.0, band));
+        assert!(!fits_clear_of_band(band.top() - BAND_GAP + 1.0, 1.0, band));
+        assert!(fits_clear_of_band(band.top() - BAND_GAP - 10.0, 10.0, band));
     }
 
     #[test]

@@ -43,6 +43,9 @@ pub enum Command {
         input: String,
         video_id: String,
         lang: String,
+        /// The run's source language (`None`: the configured one).
+        from: Option<String>,
+        pin_model: Option<String>,
         start_secs: u64,
     },
     AnswerWhisper(bool),
@@ -503,6 +506,8 @@ impl Actor {
                 input,
                 video_id,
                 lang,
+                from,
+                pin_model,
                 start_secs,
             } => {
                 self.stop_run().await;
@@ -513,6 +518,9 @@ impl Actor {
                 }
                 self.handle.playhead.bump();
                 let opts = RunOptions {
+                    from,
+                    to: Some(lang),
+                    pin_model,
                     start_secs,
                     ..Default::default()
                 };

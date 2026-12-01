@@ -88,8 +88,32 @@ impl Strips {
         }
     }
 
+    /// The speech model arrived (or the run went on without it): the
+    /// "downloading" note has done its job.
+    pub fn whisper_done(&mut self) {
+        self.items.retain(|s| {
+            !matches!(
+                s.kind,
+                StripKind::Whisper {
+                    downloading: true,
+                    ..
+                }
+            )
+        });
+    }
+
     /// Takes in one run event; events that are no strip are ignored.
     pub fn on_event<Tz: TimeZone>(&mut self, e: &RunEvent, tz: &Tz) {
+        // Anything that follows the question means the download is over.
+        if matches!(
+            e,
+            RunEvent::Stage { .. }
+                | RunEvent::FirstSub
+                | RunEvent::Error { .. }
+                | RunEvent::Finished(_)
+        ) {
+            self.whisper_done();
+        }
         match e {
             RunEvent::DailyQuotaHit {
                 model,
@@ -294,6 +318,39 @@ mod tests {
             }
         );
         assert!(s.items()[0].text.contains("78 MB"));
+    }
+
+    #[test]
+    fn downloading_note_goes_with_the_next_stage_or_end() {
+        let ask = RunEvent::WhisperMissing {
+            model: "small".into(),
+            size_bytes: 574_000_000,
+        };
+        let after = [
+            RunEvent::FirstSub,
+            RunEvent::Stage {
+                stage: crate::events::Stage::Transcribing,
+                since: std::time::Instant::now(),
+            },
+            RunEvent::Error {
+                message: "x".into(),
+            },
+        ];
+        for ev in after {
+            let mut s = Strips::default();
+            s.on_event(&ask, &utc());
+            // Before the answer the question stays (it has its buttons).
+            s.on_event(&RunEvent::FirstSub, &utc());
+            assert_eq!(s.items().len(), 1, "question stays until answered");
+            s.whisper_downloading();
+            s.on_event(&ev, &utc());
+            assert!(
+                s.items()
+                    .iter()
+                    .all(|i| !matches!(i.kind, StripKind::Whisper { .. })),
+                "{ev:?}"
+            );
+        }
     }
 
     #[test]

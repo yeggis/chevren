@@ -652,6 +652,8 @@ fn restore_prev_swaps_files_after_the_old_run_is_gone() {
         input: "vid1".into(),
         video_id: "vid1".into(),
         lang: "tr".into(),
+        from: None,
+        pin_model: Some("m".into()),
         start_secs: 0,
     });
     s.flush();
