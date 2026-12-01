@@ -704,8 +704,12 @@ impl Settings {
                 ui.add_space(12.0);
                 ui.label(text::title(text::SETTINGS));
                 ui.add_space(8.0);
+                let before = self.section;
                 for (s, name) in SECTIONS {
                     ui.selectable_value(&mut self.section, s, name);
+                }
+                if self.section != before && before == Section::Playback {
+                    self.commit_direction();
                 }
             });
             ui.add_space(24.0);
@@ -739,6 +743,10 @@ impl Settings {
         self.dialogs(&ctx);
         if self.back {
             self.back = false;
+            if self.section == Section::Playback {
+                self.commit_direction();
+            }
+            // `changed` stays set: the window takes the settings in on its way back.
             return Outcome::Back;
         }
         if std::mem::take(&mut self.changed) {
@@ -1188,6 +1196,29 @@ impl Settings {
     // Playback
     // -----------------------------------------------------------------------
 
+    /// Saves the typed direction when it is valid and differs from the saved
+    /// one. Called when a field loses focus, and also when the page is left
+    /// (another section, back), where no focus loss is seen any more.
+    fn commit_direction(&mut self) {
+        let cur_from = self
+            .app
+            .default_from
+            .clone()
+            .unwrap_or_else(|| self.cfg.source_lang.clone());
+        let cur_to = self
+            .app
+            .default_to
+            .clone()
+            .unwrap_or_else(|| self.cfg.target_lang.clone());
+        if let Some((f, to)) = direction_to_save(&self.from, &self.to, &cur_from, &cur_to) {
+            self.update(|s| {
+                s.default_from = Some(f);
+                s.default_to = Some(to);
+                Ok(())
+            });
+        }
+    }
+
     fn playback(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context, t: &Tokens) {
         ui.label(text::title(text::SET_PLAYBACK));
         ui.add_space(8.0);
@@ -1240,27 +1271,8 @@ impl Settings {
             });
             if !valid_lang(&self.from) || !valid_lang(&self.to) {
                 ui.label(RichText::new(text::SET_DIRECTION_BAD).color(t.danger));
-            } else if save
-                && let Some((f, to)) = direction_to_save(
-                    &self.from,
-                    &self.to,
-                    &self
-                        .app
-                        .default_from
-                        .clone()
-                        .unwrap_or_else(|| self.cfg.source_lang.clone()),
-                    &self
-                        .app
-                        .default_to
-                        .clone()
-                        .unwrap_or_else(|| self.cfg.target_lang.clone()),
-                )
-            {
-                self.update(|s| {
-                    s.default_from = Some(f);
-                    s.default_to = Some(to);
-                    Ok(())
-                });
+            } else if save {
+                self.commit_direction();
             }
         });
     }
@@ -1545,6 +1557,25 @@ mod tests {
             dir.join("chevren").join("cache"),
             dir.join("chevren").join("models"),
         )
+    }
+
+    #[test]
+    fn a_typed_direction_is_saved_when_the_page_is_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("chevren")).unwrap();
+        let mut p = page(tmp.path());
+        p.from = "TR".into();
+        p.to = "en".into();
+        p.commit_direction();
+        assert!(p.changed);
+        let saved = AppSettings::load(&p.app_path).unwrap();
+        assert_eq!(saved.default_from.as_deref(), Some("tr"));
+        assert_eq!(saved.default_to.as_deref(), Some("en"));
+        // An invalid one is left alone.
+        p.changed = false;
+        p.from = "türkçe!".into();
+        p.commit_direction();
+        assert!(!p.changed);
     }
 
     const FILE_CFG: &str = "[[engines]]\nkind = \"openai_compat\"\nmodels = [\"a\"]\nbase_url = \"http://localhost:11434/v1\"\n";

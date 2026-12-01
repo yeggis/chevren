@@ -130,6 +130,13 @@ fn prev_lang(cache: &Cache, l: &Listing) -> Option<String> {
         .cloned()
 }
 
+/// Puts the earlier version back. `restore` answers whether the version it
+/// brought back is complete; "no" is still a success (a half-done earlier
+/// run), only an error means nothing was swapped.
+fn restored(cache: &Cache, id: &str, prev: Option<&str>) -> bool {
+    prev.is_some_and(|lang| cache.restore(id, lang).is_ok())
+}
+
 /// Ids whose thumbnail fetch failed in this process.
 fn failed_fetches() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
     static FAILED: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
@@ -588,9 +595,7 @@ impl Launcher {
             let input = open_input(l);
             match item {
                 MenuItem::RestorePrev => {
-                    let ok = prev
-                        .as_deref()
-                        .is_some_and(|lang| self.cache.restore(&l.id, lang).unwrap_or(false));
+                    let ok = restored(&self.cache, &l.id, prev.as_deref());
                     match input.filter(|_| ok) {
                         Some(input) => {
                             *action = Some(Action::Open {
@@ -728,6 +733,24 @@ mod tests {
             thumbnail: None,
             duration_secs: None,
         }
+    }
+
+    #[test]
+    fn restoring_an_unfinished_earlier_version_is_not_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path().join("cache"));
+        let srt = cache.srt_path("abcdefghijk", "tr");
+        std::fs::create_dir_all(srt.parent().unwrap()).unwrap();
+        std::fs::write(&srt, "1\n00:00:01,000 --> 00:00:02,000\nnew\n").unwrap();
+        std::fs::write(srt.with_file_name("tr.prev.srt"), "old").unwrap();
+        // The earlier version has no `.done`: restore says `Ok(false)`.
+        assert!(!cache.restore("abcdefghijk", "tr").unwrap());
+        std::fs::write(&srt, "x").unwrap();
+        std::fs::write(srt.with_file_name("tr.prev.srt"), "y").unwrap();
+        assert!(restored(&cache, "abcdefghijk", Some("tr")));
+        // Nothing to restore, or nothing to restore from, is the failure.
+        assert!(!restored(&cache, "abcdefghijk", None));
+        assert!(!restored(&cache, "zzzzzzzzzzz", Some("tr")));
     }
 
     #[test]

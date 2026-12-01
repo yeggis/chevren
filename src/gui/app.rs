@@ -135,11 +135,13 @@ impl SubSave {
 /// The player's OSD overlay used for the waiting line and the preview.
 const OVERLAY_ID: &str = "1";
 
-fn open_command(r: Forwarded) -> Command {
+/// `Open` for a link that came in (typed, forwarded, `chevren://`), in the
+/// direction the settings chose (`None`: the configuration's own).
+fn open_command(r: Forwarded, langs: &(Option<String>, Option<String>)) -> Command {
     Command::Open {
         input: r.url,
-        from: None,
-        to: None,
+        from: langs.0.clone(),
+        to: langs.1.clone(),
         pin_model: None,
         refresh: false,
         refresh_whisper: false,
@@ -281,7 +283,7 @@ impl GuiApp {
         match single::parse_line(input.trim()) {
             Some(r) => {
                 self.status_is_error = false;
-                self.send_open(open_command(r));
+                self.send_open(open_command(r, &self.default_langs));
             }
             None => self.launcher.set_error(text::BAD_LINK.to_string()),
         }
@@ -445,7 +447,7 @@ impl GuiApp {
             } else {
                 self.first_run = None;
                 self.settings = None;
-                self.send_open(open_command(r));
+                self.send_open(open_command(r, &self.default_langs));
             }
         }
     }
@@ -787,10 +789,14 @@ impl GuiApp {
             }
             Cmd::CopyLog(text) => ctx.copy_text(text),
             Cmd::OpenIncoming { input, start_secs } => {
-                self.send_open(open_command(Forwarded {
-                    url: input,
-                    start_secs,
-                }));
+                let langs = self.default_langs.clone();
+                self.send_open(open_command(
+                    Forwarded {
+                        url: input,
+                        start_secs,
+                    },
+                    &langs,
+                ));
             }
         }
     }
@@ -890,6 +896,9 @@ impl GuiApp {
             settings::Outcome::Stay => {}
             settings::Outcome::Changed => self.apply_settings(ctx),
             settings::Outcome::Back => {
+                // A change made on the last frame (or a direction typed just
+                // before leaving) still counts.
+                self.apply_settings(ctx);
                 self.settings = None;
                 self.launcher.entered(ctx);
             }
@@ -1076,6 +1085,23 @@ pub fn run_gui_dev(start: Option<String>, dev_play: Option<String>) -> ExitCode 
 #[cfg(test)]
 mod status_tests {
     use super::*;
+
+    #[test]
+    fn links_open_in_the_chosen_direction() {
+        let r = || Forwarded {
+            url: "u".into(),
+            start_secs: 3,
+        };
+        let langs = (Some("tr".to_string()), Some("en".to_string()));
+        let Command::Open { from, to, .. } = open_command(r(), &langs) else {
+            panic!("open");
+        };
+        assert_eq!((from.as_deref(), to.as_deref()), (Some("tr"), Some("en")));
+        let Command::Open { from, to, .. } = open_command(r(), &(None, None)) else {
+            panic!("open");
+        };
+        assert_eq!((from, to), (None, None));
+    }
 
     #[test]
     fn a_drag_is_one_write_of_the_last_value() {
