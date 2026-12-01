@@ -7,6 +7,8 @@ pub mod child;
 pub mod config;
 pub mod cue;
 pub mod flow;
+#[cfg(feature = "gui")]
+pub mod gui;
 pub mod link;
 pub mod merge;
 pub mod messages;

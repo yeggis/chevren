@@ -4,7 +4,7 @@ use chevren::app::{Deps, Outcome, RunOptions, run_until};
 use chevren::cache::Cache;
 use chevren::config::Config;
 use chevren::messages;
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(version, about = messages::ABOUT, args_conflicts_with_subcommands = true)]
@@ -70,6 +70,15 @@ enum Command {
         /// Print machine-readable JSON (stable schema, see `usage` module docs)
         #[arg(long)]
         json: bool,
+    },
+    /// Open the desktop window
+    #[cfg(feature = "gui")]
+    Gui {
+        /// Video URL to open
+        input: Option<String>,
+        /// Developer spike: play a local file in the embedded player
+        #[arg(long, hide = true, value_name = "FILE")]
+        dev_play: Option<String>,
     },
     /// Manage Whisper speech models
     Model {
@@ -354,6 +363,8 @@ async fn main() -> ExitCode {
         Some(Command::Cache { action }) => cache_command(action),
         Some(Command::Usage { json }) => usage_command(json),
         Some(Command::UninstallData { yes }) => uninstall_data(yes),
+        #[cfg(feature = "gui")]
+        Some(Command::Gui { input, dev_play }) => chevren::gui::run_gui_dev(input, dev_play),
         Some(Command::WatchHook) => {
             chevren::watch::run_hook();
             ExitCode::SUCCESS
@@ -371,8 +382,14 @@ async fn main() -> ExitCode {
         },
         None => {
             let Some(input) = cli.input else {
-                let _ = Cli::command().print_help();
-                return ExitCode::from(2);
+                #[cfg(feature = "gui")]
+                return chevren::gui::run_gui(None);
+                #[cfg(not(feature = "gui"))]
+                {
+                    use clap::CommandFactory;
+                    let _ = Cli::command().print_help();
+                    return ExitCode::from(2);
+                }
             };
             let (input, link_start) = if chevren::link::is_chevren_link(&input) {
                 match chevren::link::parse_chevren_url(&input) {
