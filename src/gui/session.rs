@@ -36,6 +36,15 @@ pub enum Command {
     Stop,
     /// Stop the run and the playback (back to the launcher).
     Close,
+    /// Put the earlier translation back (`<lang>.prev.srt`), then open the
+    /// video again without redoing it. The previous run is gone first, so
+    /// it cannot write over the restored file.
+    RestorePrev {
+        input: String,
+        video_id: String,
+        lang: String,
+        start_secs: u64,
+    },
     AnswerWhisper(bool),
     SavePosition(u64),
 }
@@ -489,6 +498,25 @@ impl Actor {
                 }
                 self.handle.playhead.bump();
                 self.handle.stop();
+            }
+            Command::RestorePrev {
+                input,
+                video_id,
+                lang,
+                start_secs,
+            } => {
+                self.stop_run().await;
+                if let Err(e) = self.deps.cache.restore(&video_id, &lang) {
+                    self.sink.push(RunEvent::Error {
+                        message: e.to_string(),
+                    });
+                }
+                self.handle.playhead.bump();
+                let opts = RunOptions {
+                    start_secs,
+                    ..Default::default()
+                };
+                self.start_run(input, opts);
             }
             Command::AnswerWhisper(yes) => {
                 let reply = self

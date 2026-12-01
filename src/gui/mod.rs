@@ -3,11 +3,15 @@
 mod app;
 pub mod connect;
 pub mod first_run;
+pub mod keymap;
 pub mod launcher;
+pub mod layout;
 pub mod mpv_ffi;
+pub mod player_ui;
 pub mod session;
 pub mod single;
 mod socket;
+pub mod strips;
 pub mod text;
 pub mod theme;
 pub mod video;

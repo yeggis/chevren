@@ -236,6 +236,14 @@ Bağlantılar sıkı doğrulanır: yalnız `open`, 11 karakterlik video kimliği
 
 İlk açılışta kullanılabilir bir çeviri yolu yoksa pencere nasıl çevireceğini sorar: **Bulut** (Gemini anahtarını yapıştır, Dene'ye bas; test geçmeden kaydedilmez) ya da **Bu bilgisayarda** (Ollama `localhost:11434` adresinde aranır, modelleri listelenir). **Şimdilik geç** atlar: insan yazımı Türkçe altyazısı olan videolar yine açılır. Seçim `config.toml`'un yanındaki `app.toml` dosyasına yazılır (yalnız sahibi okur); `config.toml` hiç yeniden yazılmaz.
 
+### Oynatıcı
+
+Video oynarken pencerede yalnız video ve altyazı görünür. Fareyi oynat (ya da bir tuşa bas); kontroller belirir: üstte geri ve başlık, altta ilerleme çizgisi (oynatılan kısım 4 px dolu; üstünde çevrilmiş kısımlar için düz 2 px çizgi, çeviri sürerken kesikli), oynat, ses, `4:12 / 11:05`, çeviri sürerken "Çevriliyor · %58 · Durdur", model düğmesi (`Flash-Lite`), `Aa` ve tam ekran. 2 saniye kıpırdamayınca kontroller ve imleç kaybolur. Kontroller açıkken altyazı üstlerine kalkar; hiçbir kutu altyazının iki satırını kapatmaz.
+
+**Model kutusu** zincirindeki modelleri (bulut ya da bu bilgisayarda), çeviri yönünü ve bedeliyle birlikte "Bu modelle yeniden çevir · ~N istek" düğmesini gösterir; varsa "Önceki çeviriye dön" de çıkar. **`Aa` kutusu** altyazı boyutunu, yüksekliğini ve kutuyu (yok / hafif / koyu) canlı videoda ayarlar; değerler `subtitle-overrides.toml` dosyasında saklanır. Kota, hata, yerel model ve konuşma modeli uyarıları sağ üstte şerit olarak çıkar. Video oynarken gelen bir bağlantı videoyu değiştirmez; küçük bir kart ("Şimdi aç" / "Sonra izle") sorar.
+
+Tuşlar: Boşluk / K oynat-duraklat, Sol / Sağ 5 sn, J / L 10 sn, Yukarı / Aşağı ses, M sessiz, F tam ekran, C altyazı aç/kapa, `+` / `-` (ya da Ctrl+= / Ctrl+-) altyazı boyutu, Shift+Yukarı / Shift+Aşağı altyazı yüksekliği, Esc önce kutuyu kapatır, sonra videodan çıkar. Düğmeler klavye odağı almaz; Boşluk her zaman oynatır/duraklatır.
+
 ## Pano izleyici
 
 `chevren watch` (Linux, Wayland; `wl-clipboard` ve `notify-send` gerekir) ön planda bekler. Bir YouTube linki kopyalayınca bildirim "çevrilsin mi?" diye sorar ve "Aç" düğmesi gösterir; düğme `chevren <link>` komutunu başlatır. Bildirim 60 saniye ekranda kalır. Görünürken aynı linki yeniden kopyalamak bir şey yapmaz; süresi dolunca ya da kapatılınca linki yeniden kopyalarsan yine sorar; "Aç"a basınca aynı link 10 dakika sorulmaz. İzleyici başlarken panoda zaten duran link sorulmaz. Her oturumda arka planda çalışması için: `chevren setup --watch` bir systemd kullanıcı servisi (`~/.config/systemd/user/chevren-watch.service`) kurar ve başlatır; `chevren setup --watch --remove` durdurup siler. Bu komutu çalıştırmadıkça servis açılmaz.

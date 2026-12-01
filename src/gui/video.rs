@@ -242,9 +242,9 @@ impl EmbeddedMpv {
         res
     }
 
-    /// Playback position in whole seconds; `None` while nothing is loaded.
-    pub fn time_pos(&self) -> Option<u64> {
-        let name = MpvLib::cstring("time-pos").ok()?;
+    /// A numeric property; `None` while mpv has no value for it.
+    pub fn property_f64(&self, name: &str) -> Option<f64> {
+        let name = MpvLib::cstring(name).ok()?;
         let mut v: f64 = 0.0;
         // SAFETY: valid handle, NUL-terminated name, `v` is a double.
         let rc = unsafe {
@@ -255,7 +255,30 @@ impl EmbeddedMpv {
                 &mut v as *mut f64 as *mut c_void,
             )
         };
-        (rc >= 0 && v.is_finite() && v >= 0.0).then_some(v as u64)
+        (rc >= 0 && v.is_finite()).then_some(v)
+    }
+
+    /// A yes/no property; `None` while mpv has no value for it.
+    pub fn property_flag(&self, name: &str) -> Option<bool> {
+        let name = MpvLib::cstring(name).ok()?;
+        let mut v: c_int = 0;
+        // SAFETY: valid handle, NUL-terminated name, `v` is a C int.
+        let rc = unsafe {
+            (self.lib.get_property)(
+                self.handle,
+                name.as_ptr(),
+                MPV_FORMAT_FLAG,
+                &mut v as *mut c_int as *mut c_void,
+            )
+        };
+        (rc >= 0).then_some(v != 0)
+    }
+
+    /// Playback position in whole seconds; `None` while nothing is loaded.
+    pub fn time_pos(&self) -> Option<u64> {
+        self.property_f64("time-pos")
+            .filter(|v| *v >= 0.0)
+            .map(|v| v as u64)
     }
 
     /// Frees the render context (idempotent). mpv releases GL objects here, so

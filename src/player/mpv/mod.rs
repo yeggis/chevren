@@ -934,6 +934,56 @@ pub fn adjust_style(base: &SubtitleStyle, key: StyleKey) -> (SubtitleStyle, Stri
     (s, text)
 }
 
+/// `script-message` names the window sends to the style controller.
+pub const MSG_SUB_SET: &str = "chevren-sub-set";
+pub const MSG_CONTROLS: &str = "chevren-controls";
+
+/// What the embedding window asks of the style controller.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GuiMessage {
+    /// Subtitle height (720 space) and size, as the `Aa` box sets them.
+    SubSet { margin: u32, font_size: f32 },
+    /// The window's own controls are on screen: keep the subtitle above them.
+    Controls(bool),
+}
+
+/// The window message in a `client-message` event line.
+pub fn parse_gui_message(line: &str) -> Option<GuiMessage> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    if v["event"].as_str() != Some("client-message") {
+        return None;
+    }
+    let args = v["args"].as_array()?;
+    match args.first()?.as_str()? {
+        MSG_SUB_SET => {
+            let margin = args.get(1)?.as_str()?.parse::<f32>().ok()?;
+            let font_size = args.get(2)?.as_str()?.parse::<f32>().ok()?;
+            (margin.is_finite() && font_size.is_finite()).then_some(GuiMessage::SubSet {
+                margin: margin.round().max(0.0) as u32,
+                font_size,
+            })
+        }
+        MSG_CONTROLS => Some(GuiMessage::Controls(args.get(1)?.as_str()? == "1")),
+        _ => None,
+    }
+}
+
+/// Puts a `SubSet` into `base` (clamped) and returns the overrides it makes.
+pub fn apply_sub_set(
+    base: &mut SubtitleStyle,
+    margin: u32,
+    font_size: f32,
+) -> crate::subtitle_overrides::SubtitleOverrides {
+    use crate::subtitle_overrides::{FONT_SIZE_MAX, FONT_SIZE_MIN, MARGIN_MAX, SubtitleOverrides};
+    base.margin = margin.min(MARGIN_MAX);
+    base.font_size = font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
+    SubtitleOverrides {
+        margin: Some(base.margin),
+        font_size: Some(base.font_size),
+        ..Default::default()
+    }
+}
+
 /// The values to persist for `base`, keeping what was already overridden.
 pub fn overrides_after(
     prev: crate::subtitle_overrides::SubtitleOverrides,
@@ -2168,6 +2218,34 @@ mod tests {
     }
 
     #[test]
+    fn gui_messages_parse_and_sub_set_clamps() {
+        let line = r#"{"event":"client-message","args":["chevren-sub-set","40","30.5"]}"#;
+        assert_eq!(
+            parse_gui_message(line),
+            Some(GuiMessage::SubSet {
+                margin: 40,
+                font_size: 30.5
+            })
+        );
+        let on = r#"{"event":"client-message","args":["chevren-controls","1"]}"#;
+        assert_eq!(parse_gui_message(on), Some(GuiMessage::Controls(true)));
+        let off = r#"{"event":"client-message","args":["chevren-controls","0"]}"#;
+        assert_eq!(parse_gui_message(off), Some(GuiMessage::Controls(false)));
+        for bad in [
+            r#"{"event":"client-message","args":["chevren-sub-set","x","30"]}"#,
+            r#"{"event":"client-message","args":["chevren-sub-set","4"]}"#,
+            r#"{"event":"client-message","args":["chevren-sub-bigger"]}"#,
+            r#"{"event":"idle"}"#,
+        ] {
+            assert_eq!(parse_gui_message(bad), None, "{bad}");
+        }
+        let mut s = classic();
+        let o = apply_sub_set(&mut s, 9999, 1.0);
+        assert_eq!((s.margin, s.font_size), (300, 12.0));
+        assert_eq!((o.margin, o.font_size), (Some(300), Some(12.0)));
+    }
+
+    #[test]
     fn overrides_after_keeps_the_other_field() {
         use crate::subtitle_overrides::SubtitleOverrides;
         let mut s = classic();
@@ -2176,6 +2254,7 @@ mod tests {
         let prev = SubtitleOverrides {
             margin: None,
             font_size: Some(30.0),
+            ..Default::default()
         };
         let o = overrides_after(prev, &s, StyleKey::Raise);
         assert_eq!((o.margin, o.font_size), (Some(40), Some(30.0)));

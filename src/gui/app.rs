@@ -4,12 +4,15 @@
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use eframe::{egui, egui_glow, glow};
 
 use super::first_run::{self, FirstRun, Outcome};
+use super::keymap::{self, Action};
 use super::launcher::{self, Launcher};
 use super::mpv_ffi::MpvLib;
+use super::player_ui::{Cmd, Env, Media, PlayerUi, models_from_config, overlay_ass};
 use super::session::{Command, PlayerCommand, Session, embedded_deps, gui_socket_path};
 use super::single::{self, Forwarded, Listen};
 use super::video::EmbeddedMpv;
@@ -17,9 +20,10 @@ use super::{socket, text, theme};
 use crate::app::Deps;
 use crate::app_settings::{AppSettings, Theme};
 use crate::cache::Cache;
-use crate::config::Config;
+use crate::config::{Config, SubtitleStyle, mpv_color};
 use crate::events::RunEvent;
 use crate::messages;
+use crate::subtitle_overrides::{SubtitleOverrides, merged_style};
 
 /// How the video is shown.
 enum Playback {
@@ -51,7 +55,20 @@ struct GuiApp {
     video_started: bool,
     status: String,
     status_is_error: bool,
+    /// The player screen's chrome, boxes and strips.
+    ui: PlayerUi,
+    /// The configuration as of the last open (models, languages, subtitle look).
+    cfg: Config,
+    cache: Cache,
+    reduce_motion: bool,
+    /// What the open video was opened with (a link or a file), to reopen it.
+    input: String,
+    /// `has_prev` of the open video, looked up at most once a second.
+    prev_check: (Instant, bool),
 }
+
+/// The player's OSD overlay used for the waiting line and the preview.
+const OVERLAY_ID: &str = "1";
 
 fn open_command(r: Forwarded) -> Command {
     Command::Open {
@@ -138,6 +155,7 @@ impl GuiApp {
             (start.is_none() && cfg_error.is_none() && first_run::needs_first_run(&cfg))
                 .then(|| FirstRun::new(&cc.egui_ctx));
         let mut launcher = Launcher::new(&cc.egui_ctx, Cache::new(Cache::default_root()));
+        let model = model_label(&cfg);
         if let Some(e) = cfg_error {
             launcher.set_error(e);
         }
@@ -151,11 +169,17 @@ impl GuiApp {
             launcher,
             first_run,
             config_path,
-            model: model_label(&cfg),
+            model,
             playing: false,
             video_started: false,
             status: String::new(),
             status_is_error: false,
+            ui: PlayerUi::default(),
+            cfg,
+            cache: Cache::new(Cache::default_root()),
+            reduce_motion: settings.reduce_motion,
+            input: String::new(),
+            prev_check: (Instant::now(), false),
         };
         app.status = match app.playback {
             Playback::External => messages::INFO_VIDEO_EXTERNAL.to_string(),
@@ -182,13 +206,40 @@ impl GuiApp {
     }
 
     fn send_open(&mut self, cmd: Command) {
-        if let Some(s) = &self.session {
+        let Some(s) = &self.session else { return };
+        if let Command::Open {
+            input, pin_model, ..
+        } = &cmd
+        {
+            let (input, pin) = (input.clone(), pin_model.clone());
             s.send(cmd);
-            self.playing = true;
-            self.video_started = false;
-            self.status.clear();
-            self.status_is_error = false;
+            self.begin_video(input, pin);
+        } else {
+            s.send(cmd);
         }
+    }
+
+    /// A video is being opened: the screen starts clean.
+    fn begin_video(&mut self, input: String, pin_model: Option<String>) {
+        let cfg = Config::load_or_init(&self.config_path).unwrap_or_else(|_| self.cfg.clone());
+        let style = merged_style(&self.config_path, cfg.subtitle.clone());
+        self.ui.begin(models_from_config(&cfg), style, pin_model);
+        self.cfg = cfg;
+        self.input = input;
+        self.playing = true;
+        self.video_started = false;
+        self.status.clear();
+        self.status_is_error = false;
+    }
+
+    /// The same video again (a retranslation): keep its title, start the
+    /// translation state clean.
+    fn reopen_video(&mut self, pin_model: Option<String>) {
+        let title = std::mem::take(&mut self.ui.title);
+        let input = self.input.clone();
+        self.begin_video(input, pin_model);
+        self.ui.title = title;
+        self.video_started = true;
     }
 
     /// Back to the launcher: stop the run and the playback.
@@ -196,6 +247,10 @@ impl GuiApp {
         if let Some(s) = &self.session {
             s.send(Command::Close);
         }
+        if let Playback::Embedded(m) = &self.playback {
+            let _ = m.command(&["osd-overlay", OVERLAY_ID, "none", ""]);
+        }
+        self.ui = PlayerUi::default();
         self.playing = false;
         self.video_started = false;
         self.status.clear();
@@ -206,28 +261,35 @@ impl GuiApp {
     /// Once per frame: run the engine's player requests, publish the
     /// position, take in engine events and forwarded links.
     fn pump(&mut self, ctx: &egui::Context) {
-        let Some(session) = &self.session else { return };
-        for cmd in session.take_player_commands() {
+        let (cmds, events) = match &self.session {
+            Some(s) => (s.take_player_commands(), s.poll()),
+            None => return,
+        };
+        for cmd in cmds {
             let stop = matches!(cmd, PlayerCommand::Stop);
             if let Playback::Embedded(m) = &self.playback {
                 // A stop or a failed load leaves no file to report a position for.
                 self.generation = m.handle(cmd).filter(|_| !stop);
             }
         }
-        if let (Playback::Embedded(m), Some(generation)) = (&self.playback, self.generation) {
+        if let (Playback::Embedded(m), Some(generation), Some(session)) =
+            (&self.playback, self.generation, &self.session)
+        {
             // `None` while nothing is loaded: the session must not keep an old position.
             session.set_playhead(generation, m.time_pos());
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            ctx.request_repaint_after(Duration::from_millis(500));
         }
-        for e in session.poll() {
+        for e in events {
+            self.ui.on_event(&e);
             match e {
                 RunEvent::Error { message } => {
                     if self.playing && !self.video_started {
                         // Nothing to watch: say it on the launcher instead.
                         self.playing = false;
+                        self.ui = PlayerUi::default();
                         self.launcher.entered(ctx);
                         self.launcher.set_error(message);
-                    } else {
+                    } else if !matches!(self.playback, Playback::Embedded(_)) {
                         self.status = message;
                         self.status_is_error = true;
                     }
@@ -237,15 +299,268 @@ impl GuiApp {
             }
         }
         let incoming: Vec<_> = self.forwarded.try_iter().collect();
-        let opened = !incoming.is_empty();
         for r in incoming {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            session.send(open_command(r));
+            if self.playing {
+                // A video is open: it never changes by itself. Ask first.
+                let id = crate::source::youtube::video_id_from_url(&r.url);
+                let same = id.is_some() && id.as_deref() == self.ui.video_id();
+                let label = id
+                    .as_deref()
+                    .and_then(|i| self.cache.read_meta(i))
+                    .map(|m| m.title)
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| r.url.trim_start_matches("https://").to_string());
+                self.ui.incoming(r.url, r.start_secs, label, same);
+            } else {
+                self.first_run = None;
+                self.send_open(open_command(r));
+            }
         }
-        if opened {
-            self.playing = true;
-            self.video_started = false;
-            self.first_run = None;
+    }
+
+    fn embedded(&self) -> Option<&Arc<EmbeddedMpv>> {
+        match &self.playback {
+            Playback::Embedded(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    fn mpv(&self, args: &[&str]) {
+        if let Some(m) = self.embedded()
+            && let Err(e) = m.command(args)
+            && std::env::var_os("CHEVREN_DEBUG").is_some()
+        {
+            eprintln!("gui: mpv {args:?}: {e}");
+        }
+    }
+
+    fn read_media(&self, ctx: &egui::Context) -> Media {
+        let Some(m) = self.embedded() else {
+            return Media::default();
+        };
+        let size = m
+            .property_f64("dwidth")
+            .zip(m.property_f64("dheight"))
+            .map(|(w, h)| (w as f32, h as f32));
+        Media {
+            pos: m.property_f64("time-pos").unwrap_or(0.0),
+            duration: m.property_f64("duration"),
+            paused: m.property_flag("pause").unwrap_or(false),
+            volume: m.property_f64("volume").unwrap_or(100.0),
+            muted: m.property_flag("mute").unwrap_or(false),
+            buffering: m.property_flag("paused-for-cache").unwrap_or(false),
+            video_size: size,
+            fullscreen: ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
+        }
+    }
+
+    /// Where the video is now, in whole seconds.
+    fn position(&self) -> u64 {
+        self.embedded().and_then(|m| m.time_pos()).unwrap_or(0)
+    }
+
+    /// The box colour at `opacity`, as mpv takes it.
+    fn box_color(style: &SubtitleStyle, opacity: f32) -> String {
+        mpv_color(&style.background_color, opacity)
+    }
+
+    fn handle_keys(&mut self, ctx: &egui::Context) {
+        let events = ctx.input(|i| i.events.clone());
+        for e in &events {
+            let Some(action) = keymap::action(e) else {
+                continue;
+            };
+            let cmd = match action {
+                Action::Back => {
+                    if !self.ui.back() {
+                        self.close_video(ctx);
+                        return;
+                    }
+                    continue;
+                }
+                Action::TogglePause => Cmd::TogglePause,
+                Action::Seek(s) => {
+                    self.mpv(&["seek", &s.to_string(), "relative"]);
+                    self.ui.note_seek();
+                    continue;
+                }
+                Action::Volume(d) => Cmd::Volume(d),
+                Action::ToggleMute => Cmd::ToggleMute,
+                Action::ToggleFullscreen => Cmd::ToggleFullscreen,
+                Action::ToggleSubs => Cmd::ToggleSubs,
+                Action::SubSize(n) => match self.ui.step_sub(n, 0) {
+                    Some(c) => c,
+                    None => continue,
+                },
+                Action::SubHeight(n) => match self.ui.step_sub(0, n) {
+                    Some(c) => c,
+                    None => continue,
+                },
+            };
+            self.apply(ctx, cmd);
+        }
+    }
+
+    /// Carries out one request of the player screen.
+    fn apply(&mut self, ctx: &egui::Context, cmd: Cmd) {
+        match cmd {
+            Cmd::Back => self.close_video(ctx),
+            Cmd::TogglePause => self.mpv(&["cycle", "pause"]),
+            Cmd::SeekTo(secs) => {
+                self.mpv(&["seek", &format!("{secs:.2}"), "absolute"]);
+                self.ui.note_seek();
+            }
+            Cmd::Volume(d) => {
+                self.mpv(&["add", "volume", &d.to_string()]);
+                if let Some(v) = self.embedded().and_then(|m| m.property_f64("volume")) {
+                    self.ui.toast(text::toast_volume(v.round().max(0.0) as u32));
+                }
+            }
+            Cmd::ToggleMute => {
+                self.mpv(&["cycle", "mute"]);
+                if self
+                    .embedded()
+                    .and_then(|m| m.property_flag("mute"))
+                    .unwrap_or(false)
+                {
+                    self.ui.toast(text::TOAST_MUTED);
+                }
+            }
+            Cmd::ToggleFullscreen => {
+                let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!on));
+            }
+            Cmd::ToggleSubs => {
+                self.mpv(&["cycle", "sub-visibility"]);
+                let on = self
+                    .embedded()
+                    .and_then(|m| m.property_flag("sub-visibility"))
+                    .unwrap_or(true);
+                self.ui.toast(if on {
+                    text::TOAST_SUBS_ON
+                } else {
+                    text::TOAST_SUBS_OFF
+                });
+            }
+            Cmd::StopTranslation => {
+                if let Some(s) = &self.session {
+                    s.send(Command::Stop);
+                }
+                self.ui.note_stopped();
+            }
+            Cmd::SubSet { margin, font_size } => self.mpv(&[
+                "script-message",
+                crate::player::mpv::MSG_SUB_SET,
+                &margin.to_string(),
+                &font_size.to_string(),
+            ]),
+            Cmd::SubBox(opacity) => {
+                let color = Self::box_color(self.ui.style(), opacity);
+                self.mpv(&["set", "sub-back-color", &color]);
+                let path = SubtitleOverrides::path_beside(&self.config_path);
+                // Written off the UI thread; the file is merged, nothing else in it changes.
+                std::thread::spawn(move || {
+                    let o = SubtitleOverrides {
+                        box_opacity: Some(opacity),
+                        ..Default::default()
+                    };
+                    if let Err(e) = o.save(&path)
+                        && std::env::var_os("CHEVREN_DEBUG").is_some()
+                    {
+                        eprintln!("gui: box opacity not saved: {e}");
+                    }
+                });
+            }
+            Cmd::DimBox(dim) => {
+                let style = self.ui.style();
+                let o = style.background_opacity * if dim { 0.4 } else { 1.0 };
+                let color = Self::box_color(style, o);
+                self.mpv(&["set", "sub-back-color", &color]);
+            }
+            Cmd::Controls(up) => self.mpv(&[
+                "script-message",
+                crate::player::mpv::MSG_CONTROLS,
+                if up { "1" } else { "0" },
+            ]),
+            Cmd::Overlay(None) => self.mpv(&["osd-overlay", OVERLAY_ID, "none", ""]),
+            Cmd::Overlay(Some(o)) => {
+                let (ass, w, h) = overlay_ass(&o);
+                self.mpv(&[
+                    "osd-overlay",
+                    OVERLAY_ID,
+                    "ass-events",
+                    &ass,
+                    &w.to_string(),
+                    &h.to_string(),
+                ]);
+            }
+            Cmd::Retranslate { model, swap } => {
+                let (from, to) = if swap {
+                    (
+                        Some(self.cfg.target_lang.clone()),
+                        Some(self.cfg.source_lang.clone()),
+                    )
+                } else {
+                    (None, None)
+                };
+                let start_secs = self.position();
+                if let Some(s) = &self.session {
+                    s.send(Command::Open {
+                        input: self.input.clone(),
+                        from,
+                        to,
+                        pin_model: Some(model.clone()),
+                        refresh: true,
+                        refresh_whisper: false,
+                        start_secs,
+                    });
+                }
+                self.reopen_video(Some(model));
+            }
+            Cmd::RestorePrev => {
+                let (Some(id), start_secs) =
+                    (self.ui.video_id().map(str::to_string), self.position())
+                else {
+                    return;
+                };
+                if let Some(s) = &self.session {
+                    s.send(Command::RestorePrev {
+                        input: self.input.clone(),
+                        video_id: id,
+                        lang: self.cfg.target_lang.clone(),
+                        start_secs,
+                    });
+                }
+                self.reopen_video(None);
+            }
+            Cmd::AnswerWhisper(yes) => {
+                if let Some(s) = &self.session {
+                    s.send(Command::AnswerWhisper(yes));
+                }
+            }
+            Cmd::Retry(model) => {
+                let start_secs = self.position();
+                if let Some(s) = &self.session {
+                    s.send(Command::Open {
+                        input: self.input.clone(),
+                        from: None,
+                        to: None,
+                        pin_model: Some(model.clone()).filter(|m| !m.is_empty()),
+                        refresh: false,
+                        refresh_whisper: false,
+                        start_secs,
+                    });
+                }
+                self.reopen_video(Some(model).filter(|m| !m.is_empty()));
+            }
+            Cmd::CopyLog(text) => ctx.copy_text(text),
+            Cmd::OpenIncoming { input, start_secs } => {
+                self.send_open(open_command(Forwarded {
+                    url: input,
+                    start_secs,
+                }));
+            }
         }
     }
 }
@@ -317,6 +632,69 @@ impl eframe::App for GuiApp {
             self.launcher_screen(ctx);
             return;
         }
+        if self.embedded().is_none() {
+            self.simple_player(ctx);
+            return;
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| self.paint_video(ui));
+        self.handle_keys(ctx);
+        if !self.playing {
+            return;
+        }
+        let media = self.read_media(ctx);
+        if self.prev_check.0.elapsed() >= Duration::from_secs(1) {
+            let has = self
+                .ui
+                .video_id()
+                .is_some_and(|id| self.cache.has_prev(id, &self.cfg.target_lang));
+            self.prev_check = (Instant::now(), has);
+        }
+        let models = models_from_config(&self.cfg);
+        let tokens = self.tokens;
+        let env = Env {
+            t: &tokens,
+            models: &models,
+            reduce_motion: self.reduce_motion,
+            has_prev: self.prev_check.1,
+            from: &self.cfg.source_lang,
+            to: &self.cfg.target_lang,
+        };
+        let cmds = self.ui.show(ctx, &env, &media);
+        for c in cmds {
+            self.apply(ctx, c);
+            if !self.playing {
+                break;
+            }
+        }
+    }
+}
+
+impl GuiApp {
+    /// The video fills the whole window; nothing here shrinks it.
+    fn paint_video(&self, ui: &egui::Ui) {
+        let Some(video) = self.embedded() else { return };
+        let video = Arc::clone(video);
+        let rect = ui.max_rect();
+        let ppp = ui.ctx().pixels_per_point();
+        let (w, h) = (
+            (rect.width() * ppp).round() as i32,
+            (rect.height() * ppp).round() as i32,
+        );
+        ui.painter().add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |_info, painter| {
+                // SAFETY: egui_glow runs paint callbacks on the GL thread
+                // with the context current; `free_render` also runs there.
+                unsafe { video.paint(painter.gl(), None, w, h) };
+            })),
+        });
+    }
+
+    /// Player screen without an embedded video (external mpv, or none at
+    /// all): a back button and one line of status.
+    fn simple_player(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.close_video(ctx);
             return;
@@ -339,28 +717,7 @@ impl eframe::App for GuiApp {
                 }
             });
         });
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ctx, |ui| {
-                let rect = ui.max_rect();
-                if let Playback::Embedded(video) = &self.playback {
-                    let video = Arc::clone(video);
-                    let ppp = ctx.pixels_per_point();
-                    let (w, h) = (
-                        (rect.width() * ppp).round() as i32,
-                        (rect.height() * ppp).round() as i32,
-                    );
-                    ui.painter().add(egui::PaintCallback {
-                        rect,
-                        callback: Arc::new(egui_glow::CallbackFn::new(move |_info, painter| {
-                            // SAFETY: egui_glow runs paint callbacks on the GL thread
-                            // with the context current; `free_render` also runs there.
-                            unsafe { video.paint(painter.gl(), None, w, h) };
-                        })),
-                    });
-                }
-            });
+        egui::CentralPanel::default().show(ctx, |_| {});
     }
 }
 

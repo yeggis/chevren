@@ -7,6 +7,9 @@ use eframe::egui::{
 
 use super::text;
 
+/// Family of the icon glyphs alone.
+pub const ICON_FAMILY: &str = "Icons";
+
 const INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
 const INTER_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/Inter-Medium.ttf");
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
@@ -91,6 +94,10 @@ pub fn fonts() -> FontDefinitions {
         .or_default()
         .insert(0, text::FAMILY_REGULAR.to_string());
     egui_phosphor::add_to_fonts(&mut f, egui_phosphor::Variant::Regular);
+    f.families.insert(
+        FontFamily::Name(ICON_FAMILY.into()),
+        vec!["phosphor".to_string()],
+    );
     f
 }
 

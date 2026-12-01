@@ -106,3 +106,84 @@ pub const FIRST_SAVE: &str = "Kaydet";
 pub const FIRST_SKIP: &str = "Şimdilik geç";
 pub const FIRST_SKIP_NOTE: &str = "Geçersen insan yazımı Türkçe altyazılı videolar yine açılır.";
 pub const FIRST_SAVE_FAILED: &str = "Ayar dosyası yazılamadı.";
+
+// Player: chrome.
+pub const PLAY: &str = "Oynat";
+pub const PAUSE: &str = "Duraklat";
+pub const MUTE: &str = "Sesi kapat";
+pub const UNMUTE: &str = "Sesi aç";
+pub const FULLSCREEN: &str = "Tam ekran";
+pub const LEAVE_FULLSCREEN: &str = "Tam ekrandan çık";
+pub const SUB_LOOK: &str = "Altyazı görünümü";
+pub const TRANSLATING: &str = "Çevriliyor";
+pub const STOP: &str = "Durdur";
+pub const TRANSLATION_STOPPED: &str = "Çeviri durdu. Çevrilen kısım saklandı.";
+
+// Player: waiting line (shown where the subtitle goes).
+pub const WAIT_BEHIND: &str = "Çeviri geliyor";
+pub const WAIT_JUMPED: &str = "Bu kısım öne alındı · çevriliyor";
+pub const WAIT_FIRST_LOCAL: &str = "İlk satır genelde 45 sn sürer. Sonrası daha hızlı.";
+pub const WAIT_VRAM: &str = "Konuşma tanıma ve yerel model sırayla çalışır.";
+pub const WAIT_PREPARING_SPEECH: &str = "Konuşma tanıma hazırlanıyor";
+pub const WAIT_FETCHING: &str = "YouTube altyazısı alınıyor";
+pub const WAIT_TRANSCRIBING: &str = "Konuşma yazıya dökülüyor";
+pub const WAIT_TRANSLATING: &str = "Çeviri hazırlanıyor";
+pub const PREVIEW_LINE: &str = "Altyazı böyle görünür.";
+
+pub fn wait_with_secs(what: &str, secs: u64) -> String {
+    format!("{what} · {secs} sn")
+}
+pub fn wait_preparing_model(name: &str, secs: u64) -> String {
+    format!("{name} hazırlanıyor · {secs} sn")
+}
+pub fn wait_rate_limit(secs: u64) -> String {
+    format!("Kısa bir bekleme · {secs} sn")
+}
+
+// Player: model box.
+pub const MODEL_CLOUD: &str = "Bulut";
+pub const MODEL_LOCAL: &str = "Bu bilgisayarda";
+pub const MODEL_LOCAL_FIRST: &str = "ilk satır ~45 sn";
+pub const MODEL_DIRECTION: &str = "Çeviri yönü";
+pub const MODEL_SWAP: &str = "Yönü çevir";
+pub const RETRANSLATE: &str = "Bu modelle yeniden çevir";
+pub const RESTORE_PREVIOUS: &str = "Önceki çeviriye dön";
+pub fn retranslate_with_cost(requests: usize) -> String {
+    format!("{RETRANSLATE} · ~{requests} istek")
+}
+
+// Player: subtitle look box.
+pub const AA_SIZE: &str = "Boyut";
+pub const AA_HEIGHT: &str = "Yükseklik";
+pub const AA_BOX: &str = "Kutu";
+pub const BOX_NONE: &str = "Yok";
+pub const BOX_LIGHT: &str = "Hafif";
+pub const BOX_DARK: &str = "Koyu";
+
+// Player: strips and incoming link.
+pub const STRIP_CLOSE: &str = "Kapat";
+pub const STRIP_DOWNLOAD: &str = "İndir";
+pub const STRIP_DOWNLOADING: &str = "Model indiriliyor…";
+pub const STRIP_COPY_LOG: &str = "Günlüğü kopyala";
+pub const STRIP_RETRY: &str = "Yeniden dene";
+pub const INCOMING: &str = "Yeni video";
+pub const INCOMING_NOW: &str = "Şimdi aç";
+pub const INCOMING_LATER: &str = "Sonra izle";
+pub const ALREADY_OPEN: &str = "Bu video zaten açık";
+
+// Player: short notes.
+pub const TOAST_SUBS_ON: &str = "Altyazı açık";
+pub const TOAST_SUBS_OFF: &str = "Altyazı kapalı";
+pub const TOAST_MUTED: &str = "Ses kapalı";
+pub fn toast_volume(v: u32) -> String {
+    format!("Ses {v}")
+}
+pub fn toast_sub_size(pct: f32) -> String {
+    format!("Altyazı boyutu %{}", format!("{pct:.1}").replace('.', ","))
+}
+pub fn toast_sub_height(pct: f32) -> String {
+    format!(
+        "Altyazı yüksekliği %{}",
+        format!("{pct:.1}").replace('.', ",")
+    )
+}

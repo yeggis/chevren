@@ -1,4 +1,4 @@
-//! Live subtitle adjustments (height, size), kept in their own file beside
+//! Live subtitle adjustments (height, size, box), kept in their own file beside
 //! `config.toml` so the hand-written config is never rewritten. A future GUI
 //! writes this same file; it is merged over the `[subtitle]` style at load.
 
@@ -25,6 +25,9 @@ pub struct SubtitleOverrides {
     pub margin: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
+    /// Opacity of the subtitle box, 0 (none) to 1 (solid).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub box_opacity: Option<f32>,
 }
 
 impl SubtitleOverrides {
@@ -50,6 +53,11 @@ impl SubtitleOverrides {
                         .map(|f| f as f32)
                         .filter(|f| f.is_finite())
                 }),
+                box_opacity: t
+                    .get("box_opacity")
+                    .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+                    .map(|f| f as f32)
+                    .filter(|f| (0.0..=1.0).contains(f)),
             }),
         }
     }
@@ -68,6 +76,9 @@ impl SubtitleOverrides {
         }
         if let Some(f) = self.font_size {
             table.insert("font_size".into(), toml::Value::Float(f64::from(f)));
+        }
+        if let Some(o) = self.box_opacity {
+            table.insert("box_opacity".into(), toml::Value::Float(f64::from(o)));
         }
         let text = toml::to_string(&table).map_err(std::io::Error::other)?;
         if let Some(dir) = path.parent() {
@@ -89,6 +100,9 @@ impl SubtitleOverrides {
         }
         if let Some(f) = self.font_size.filter(|f| f.is_finite()) {
             style.font_size = f.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
+        }
+        if let Some(o) = self.box_opacity.filter(|o| o.is_finite()) {
+            style.background_opacity = o.clamp(0.0, 1.0);
         }
     }
 }
@@ -134,6 +148,7 @@ mod tests {
         let o = SubtitleOverrides {
             margin: Some(64),
             font_size: Some(34.0),
+            ..Default::default()
         };
         o.save(&path).unwrap();
         assert_eq!(SubtitleOverrides::load(&path).unwrap(), o);
@@ -151,6 +166,7 @@ mod tests {
         SubtitleOverrides {
             margin: Some(10),
             font_size: None,
+            ..Default::default()
         }
         .save(&path)
         .unwrap();
@@ -162,6 +178,23 @@ mod tests {
     }
 
     #[test]
+    fn box_opacity_round_trips_applies_and_ignores_bad_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let o = SubtitleOverrides {
+            box_opacity: Some(0.35),
+            ..Default::default()
+        };
+        o.save(&path).unwrap();
+        assert_eq!(SubtitleOverrides::load(&path).unwrap(), o);
+        let mut s = SubtitleStyle::default();
+        o.apply(&mut s);
+        assert_eq!(s.background_opacity, 0.35);
+        std::fs::write(&path, "box_opacity = 7.0\n").unwrap();
+        assert_eq!(SubtitleOverrides::load(&path).unwrap().box_opacity, None);
+    }
+
+    #[test]
     fn apply_merges_over_style_and_clamps() {
         let mut s = SubtitleStyle::default();
         let (m, f) = (s.margin, s.font_size);
@@ -170,12 +203,14 @@ mod tests {
         SubtitleOverrides {
             margin: Some(9999),
             font_size: Some(1.0),
+            ..Default::default()
         }
         .apply(&mut s);
         assert_eq!((s.margin, s.font_size), (MARGIN_MAX, FONT_SIZE_MIN));
         SubtitleOverrides {
             margin: Some(50),
             font_size: Some(40.0),
+            ..Default::default()
         }
         .apply(&mut s);
         assert_eq!((s.margin, s.font_size), (50, 40.0));
@@ -225,6 +260,7 @@ mod tests {
         SubtitleOverrides {
             margin: Some(20),
             font_size: None,
+            ..Default::default()
         }
         .save(&path)
         .unwrap();
@@ -242,6 +278,7 @@ mod tests {
         let err = SubtitleOverrides {
             margin: Some(20),
             font_size: None,
+            ..Default::default()
         }
         .save(&path);
         assert!(err.is_err());

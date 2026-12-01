@@ -236,6 +236,14 @@ Links are validated strictly: only `open` with an 11-character video id and an o
 
 On the first run, with no usable translation engine, the window asks how to translate: **Cloud** (paste a Gemini key and press Try; it is saved only when the test passes) or **On this computer** (Ollama is looked for at `localhost:11434` and its models are listed). **Not now** skips it: videos that already have human-written Turkish subtitles still open. The choice goes to `app.toml` next to `config.toml` (owner-only permissions); `config.toml` is never rewritten.
 
+### The player
+
+While a video plays the window shows only the video and its subtitle. Move the mouse (or press a key) and the controls fade in: back and title on top; below, the progress line (played part 4 px solid; above it a plain 2 px line for the translated stretches, dashed where translation is still going), play, volume, `4:12 / 11:05`, "Translating · 58% · Stop" while it runs, the model button (`Flash-Lite`), `Aa` and full screen. After 2 seconds without movement the controls and the cursor disappear. The subtitle rises above the controls while they are up, and no box ever covers the two subtitle lines.
+
+The **model box** lists the models of your chain (cloud or on this computer), the translation direction, and "Translate again with this model · ~N requests" with its price; "Back to the previous translation" appears when there is one. The **`Aa` box** sets subtitle size, height and box (none / light / dark) on the live video; the values are kept in `subtitle-overrides.toml`. Quota, error, local-model and speech-model notices appear as strips at the top right. A link that arrives while a video plays opens a small card ("Open now" / "Watch later") instead of replacing the video.
+
+Keys: Space / K play-pause, Left / Right 5 s, J / L 10 s, Up / Down volume, M mute, F full screen, C subtitles on/off, `+` / `-` (or Ctrl+= / Ctrl+-) subtitle size, Shift+Up / Shift+Down subtitle height, Esc closes a box, then leaves the video. The buttons never take keyboard focus, so Space always plays and pauses.
+
 ## Clipboard watcher
 
 `chevren watch` (Linux, Wayland; needs `wl-clipboard` and `notify-send`) waits in the foreground. When you copy a YouTube link, a notification asks whether to translate it, with an "Aç" (open) button; pressing it starts `chevren <link>`. The notification stays for 60 seconds. While it is showing, copying the same link again does nothing; once it expired or was dismissed, copying the link again asks again; after you press "Aç" the same link is not asked about for 10 minutes. A link that was already on the clipboard when the watcher started is not offered. To run it in the background at every login: `chevren setup --watch` installs and starts a systemd user service (`~/.config/systemd/user/chevren-watch.service`); `chevren setup --watch --remove` stops and deletes it. It is never enabled unless you run that command.

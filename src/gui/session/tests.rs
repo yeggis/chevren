@@ -638,3 +638,27 @@ fn closing_does_not_wait_for_blocking_work() {
     drop(release_tx);
     drop(rig);
 }
+
+#[test]
+fn restore_prev_swaps_files_after_the_old_run_is_gone() {
+    let (rig, factory) = rig(1);
+    let s = Session::start(factory, eframe::egui::Context::default());
+    s.send(open("vid1"));
+    assert_eq!(reached(&rig), 2);
+    // An earlier translation waits next to the one being written.
+    let dir = rig.cache.video_dir_of("vid1");
+    std::fs::write(dir.join("tr.prev.srt"), "PREV\n").unwrap();
+    s.send(Command::RestorePrev {
+        input: "vid1".into(),
+        video_id: "vid1".into(),
+        lang: "tr".into(),
+        start_secs: 0,
+    });
+    s.flush();
+    // The swap happened: the old text sits in `.prev`, the earlier one is current.
+    let prev = std::fs::read_to_string(dir.join("tr.prev.srt")).unwrap();
+    assert!(prev.contains("tr:line 0"), "{prev}");
+    // The first run was dropped before the restore, the second one started.
+    let log = rig.log.lock().unwrap().clone();
+    assert_eq!(&log[..2], ["new1", "drop1"], "{log:?}");
+}
