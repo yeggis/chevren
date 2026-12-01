@@ -1741,6 +1741,18 @@ mod tests {
         let driver = async {
             until_calls(&calls, 2).await;
             s.0.send_replace(20_000);
+            // The request for the 20 s playhead must go out before the seek
+            // skips past it; waiting only on Whisper calls raced on loaded CI.
+            while seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|l| l[0].starts_with("line"))
+                .count()
+                < 2
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             until_calls(&calls, 3).await;
             do_seek(&s, 300_000);
             until_calls(&calls, 5).await;
