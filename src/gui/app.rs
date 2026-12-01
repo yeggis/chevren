@@ -49,6 +49,8 @@ struct GuiApp {
     first_run: Option<FirstRun>,
     /// The settings page, while it is open.
     settings: Option<Settings>,
+    /// Speech model download; it keeps running when the settings page closes.
+    downloads: settings::Downloads,
     /// Direction new videos open with (the settings' default, when set).
     default_langs: (Option<String>, Option<String>),
     config_path: std::path::PathBuf,
@@ -182,6 +184,7 @@ impl GuiApp {
             launcher,
             first_run,
             settings: None,
+            downloads: settings::Downloads::default(),
             default_langs: (settings.default_from.clone(), settings.default_to.clone()),
             config_path,
             model,
@@ -710,7 +713,7 @@ impl GuiApp {
             .frame(egui::Frame::new().fill(t.bg))
             .show(ctx, |ui| {
                 if let Some(page) = &mut self.settings {
-                    outcome = page.show(ui, &t);
+                    outcome = page.show(ui, &t, &mut self.downloads);
                 }
             });
         match outcome {
@@ -742,6 +745,7 @@ impl eframe::App for GuiApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
+        self.downloads.poll(ctx);
 
         if !self.playing {
             self.launcher_screen(ctx);

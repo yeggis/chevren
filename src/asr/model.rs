@@ -440,6 +440,13 @@ pub async fn download(name: &str) -> Result<PathBuf, ModelError> {
     download_from(BASE_URL, &models_dir(), info, true).await
 }
 
+/// As [`download`] without terminal progress output (the GUI polls the
+/// partial file size instead).
+pub async fn download_quiet(name: &str) -> Result<PathBuf, ModelError> {
+    let info = lookup(name)?;
+    download_from(BASE_URL, &models_dir(), info, false).await
+}
+
 /// Path of the installed model, asking to download it when missing and `interactive`.
 pub async fn ensure_model(name: &str, interactive: bool) -> Result<PathBuf, ModelError> {
     ensure_model_with(name, interactive, &mut StdinAnswer).await

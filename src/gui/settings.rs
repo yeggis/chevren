@@ -45,10 +45,14 @@ pub enum Source {
     /// Only `config.toml` has connections.
     File,
     None,
+    /// `app.toml` cannot be read: nothing is in effect until it is fixed.
+    Broken,
 }
 
-pub fn source_of(app_has_engines: bool, file_engines: usize) -> Source {
-    if app_has_engines {
+pub fn source_of(broken: bool, app_has_engines: bool, file_engines: usize) -> Source {
+    if broken {
+        Source::Broken
+    } else if app_has_engines {
         Source::App
     } else if file_engines > 0 {
         Source::File
@@ -63,6 +67,7 @@ pub fn source_line(src: Source) -> &'static str {
         Source::App => text::SET_IN_EFFECT_APP,
         Source::File => text::SET_IN_EFFECT_CONFIG,
         Source::None => text::SET_IN_EFFECT_NONE,
+        Source::Broken => "",
     }
 }
 
@@ -253,6 +258,121 @@ pub fn clear_cache(root: &Path) -> std::io::Result<usize> {
     Cache::new(root.to_path_buf()).clear()
 }
 
+/// A key may be added once it passed the test, or when the test could not
+/// reach the service; only a refused key (or no test yet) blocks it.
+pub fn key_addable(test: Option<&Result<(), ConnectError>>) -> bool {
+    matches!(test, Some(Ok(())) | Some(Err(ConnectError::Network)))
+}
+
+/// The pair to save when the typed direction differs from the current one.
+pub fn direction_to_save(
+    from: &str,
+    to: &str,
+    cur_from: &str,
+    cur_to: &str,
+) -> Option<(String, String)> {
+    if !valid_lang(from) || !valid_lang(to) {
+        return None;
+    }
+    let (f, t) = (
+        from.trim().to_ascii_lowercase(),
+        to.trim().to_ascii_lowercase(),
+    );
+    (f != cur_from.to_ascii_lowercase() || t != cur_to.to_ascii_lowercase()).then_some((f, t))
+}
+
+/// Another process (or an earlier run) holds the download lock of `info`.
+pub fn lock_is_live(dir: &Path, info: &ModelInfo) -> bool {
+    let lock = format!("{}.lock", part_path(dir, info).display());
+    std::fs::metadata(lock)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < Duration::from_secs(60))
+}
+
+/// Body of the model delete dialog.
+pub fn model_del_body(in_use: bool) -> String {
+    if in_use {
+        format!(
+            "{} {}",
+            text::SET_MODEL_DEL_BODY,
+            text::SET_MODEL_DEL_IN_USE
+        )
+    } else {
+        text::SET_MODEL_DEL_BODY.to_string()
+    }
+}
+
+/// A speech model download that outlives the settings page.
+#[derive(Default)]
+pub struct Downloads {
+    cur: Option<Download>,
+    failed: bool,
+}
+
+struct Download {
+    name: &'static str,
+    rx: Receiver<Result<(), String>>,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    cancelled: bool,
+}
+
+impl Downloads {
+    pub fn active(&self) -> Option<&'static str> {
+        self.cur.as_ref().map(|d| d.name)
+    }
+
+    pub fn start(&mut self, ctx: &egui::Context, name: &'static str) {
+        if self.cur.is_some() {
+            return;
+        }
+        let (tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
+        let rx = spawn(ctx, async move {
+            tokio::select! {
+                r = model::download_quiet(name) => r.map(|_| ()).map_err(|e| e.to_string()),
+                _ = &mut cancel_rx => Err(String::new()),
+            }
+        });
+        self.cur = Some(Download {
+            name,
+            rx,
+            cancel: Some(tx),
+            cancelled: false,
+        });
+    }
+
+    /// Stops the download; the partial file stays and a later one resumes it.
+    pub fn cancel(&mut self) {
+        if let Some(d) = &mut self.cur {
+            d.cancelled = true;
+            if let Some(c) = d.cancel.take() {
+                let _ = c.send(());
+            }
+        }
+    }
+
+    /// Once per frame, whichever screen is showing.
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        let Some(d) = &self.cur else { return };
+        match d.rx.try_recv() {
+            Ok(r) => {
+                self.failed = r.is_err() && !d.cancelled;
+                self.cur = None;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.failed = !d.cancelled;
+                self.cur = None;
+            }
+            Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(500)),
+        }
+    }
+
+    pub fn take_failed(&mut self) -> bool {
+        std::mem::take(&mut self.failed)
+    }
+}
+
 fn load_file_engines(config_path: &Path) -> Vec<EngineConfig> {
     std::fs::read_to_string(config_path)
         .ok()
@@ -312,11 +432,6 @@ enum Size {
     Known(u64),
 }
 
-struct Download {
-    name: &'static str,
-    rx: Receiver<Result<(), String>>,
-}
-
 pub struct Settings {
     config_path: PathBuf,
     app_path: PathBuf,
@@ -334,13 +449,12 @@ pub struct Settings {
     back: bool,
     // Connections
     key: String,
-    tested_key: Option<String>,
     key_test: KeyTest,
     confirm_key: Option<(usize, usize)>,
     url: String,
     ollama: Ollama,
     // Speech
-    download: Option<Download>,
+    deleting: Option<Receiver<std::io::Result<()>>>,
     confirm_model: Option<&'static ModelInfo>,
     // Cache
     size: Size,
@@ -373,12 +487,11 @@ impl Settings {
             changed: false,
             back: false,
             key: String::new(),
-            tested_key: None,
             key_test: KeyTest::Idle,
             confirm_key: None,
             url: OLLAMA_ROOT.to_string(),
             ollama: Ollama::Idle,
-            download: None,
+            deleting: None,
             confirm_model: None,
             size: Size::Unknown,
             confirm_clear: false,
@@ -427,11 +540,12 @@ impl Settings {
             }
             Err(e) => self.broken = Some(e),
         }
+        let broken = self.broken.is_some();
         if let Ok(c) = Config::load_or_init(&self.config_path) {
             self.cfg = c;
         }
         self.file_engines = load_file_engines(&self.config_path);
-        self.source = source_of(self.app.engines.is_some(), self.file_engines.len());
+        self.source = source_of(broken, self.app.engines.is_some(), self.file_engines.len());
     }
 
     fn say(&mut self, msg: impl Into<String>, error: bool) {
@@ -465,7 +579,7 @@ impl Settings {
         &mut self,
         f: impl FnOnce(&mut Vec<EngineConfig>) -> Result<(), String>,
     ) -> bool {
-        if self.source == Source::File {
+        if matches!(self.source, Source::File | Source::Broken) {
             self.say(text::SET_LOCKED, true);
             return false;
         }
@@ -477,6 +591,11 @@ impl Settings {
         })
     }
 
+    /// Connections cannot be edited: they live in `config.toml`, or `app.toml` is broken.
+    fn is_locked(&self) -> bool {
+        matches!(self.source, Source::File | Source::Broken)
+    }
+
     fn any_modal(&self) -> bool {
         self.confirm_key.is_some() || self.confirm_model.is_some() || self.confirm_clear
     }
@@ -485,13 +604,10 @@ impl Settings {
     // Polling background work
     // -----------------------------------------------------------------------
 
-    fn poll(&mut self, ctx: &egui::Context) {
+    fn poll(&mut self, _ctx: &egui::Context) {
         if let KeyTest::Running(rx) = &self.key_test
             && let Ok(r) = rx.try_recv()
         {
-            if r.is_ok() {
-                self.tested_key = Some(self.key.trim().to_string());
-            }
             self.key_test = KeyTest::Done(r);
         }
         if let Ollama::Checking(rx) = &self.ollama {
@@ -508,21 +624,19 @@ impl Settings {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        if let Some(d) = &self.download {
-            match d.rx.try_recv() {
+        if let Some(rx) = &self.deleting {
+            match rx.try_recv() {
                 Ok(r) => {
-                    self.download = None;
+                    self.deleting = None;
                     if r.is_err() {
-                        self.say(text::SET_DOWNLOAD_FAILED, true);
+                        self.say(text::SET_ACTION_FAILED, true);
                     }
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.download = None;
-                    self.say(text::SET_DOWNLOAD_FAILED, true);
+                    self.deleting = None;
+                    self.say(text::SET_ACTION_FAILED, true);
                 }
-                Err(TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(500));
-                }
+                Err(TryRecvError::Empty) => {}
             }
         }
         if let Some(rx) = &self.clearing {
@@ -566,9 +680,12 @@ impl Settings {
     // Frame
     // -----------------------------------------------------------------------
 
-    pub fn show(&mut self, ui: &mut egui::Ui, t: &Tokens) -> Outcome {
+    pub fn show(&mut self, ui: &mut egui::Ui, t: &Tokens, dl: &mut Downloads) -> Outcome {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
+        if dl.take_failed() {
+            self.say(text::SET_DOWNLOAD_FAILED, true);
+        }
         let typing = ctx.wants_keyboard_input();
         if !self.any_modal() && !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.back = true;
@@ -605,7 +722,7 @@ impl Settings {
                         match self.section {
                             Section::Connections => self.connections(ui, &ctx, t),
                             Section::Order => self.order(ui, t),
-                            Section::Speech => self.speech(ui, &ctx, t),
+                            Section::Speech => self.speech(ui, &ctx, t, dl),
                             Section::Cache => self.cache(ui, &ctx, t),
                             Section::Playback => self.playback(ui, &ctx, t),
                             Section::Look => self.look(ui),
@@ -648,6 +765,10 @@ impl Settings {
     // -----------------------------------------------------------------------
 
     fn source_block(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+        if self.source == Source::Broken {
+            // The page already shows the one broken-file line.
+            return;
+        }
         ui.label(RichText::new(source_line(self.source)).color(t.text2));
         if self.source == Source::App && !self.file_engines.is_empty() {
             ui.label(RichText::new(text::SET_CONFIG_IGNORED).color(t.text2));
@@ -671,7 +792,7 @@ impl Settings {
         ui.label(text::title(text::SET_CONNECTIONS));
         ui.add_space(8.0);
         self.source_block(ui, t);
-        let locked = self.source == Source::File;
+        let locked = self.is_locked();
         Self::card(ui, t, |ui| self.gemini_card(ui, ctx, t, locked));
         Self::card(ui, t, |ui| self.ollama_card(ui, ctx, t, locked));
     }
@@ -705,10 +826,11 @@ impl Settings {
                 }
             });
         }
-        if locked {
-            return;
-        }
         ui.add_space(8.0);
+        ui.add_enabled_ui(!locked, |ui| self.add_key_row(ui, ctx, t));
+    }
+
+    fn add_key_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens) {
         ui.horizontal(|ui| {
             let running = matches!(self.key_test, KeyTest::Running(_));
             let w = (ui.available_width() - 168.0).max(120.0);
@@ -739,7 +861,11 @@ impl Settings {
                     connect::test_gemini(&key, GEMINI_BASE).await
                 }));
             }
-            let ok = typed && self.tested_key.as_deref() == Some(self.key.trim());
+            let result = match &self.key_test {
+                KeyTest::Done(r) => Some(r),
+                _ => None,
+            };
+            let ok = typed && key_addable(result);
             if ui
                 .add_enabled(ok, egui::Button::new(text::SET_ADD))
                 .on_disabled_hover_text(text::SET_KEY_TEST_FIRST)
@@ -749,7 +875,6 @@ impl Settings {
                 if self.edit_engines(|e| add_gemini_key(e, &key)) {
                     // The key leaves memory once it is saved.
                     self.key.clear();
-                    self.tested_key = None;
                     self.key_test = KeyTest::Idle;
                 }
             }
@@ -760,6 +885,9 @@ impl Settings {
             }
             KeyTest::Done(Err(e)) => {
                 ui.label(RichText::new(e.to_string()).color(t.danger));
+                if *e == ConnectError::Network {
+                    ui.label(RichText::new(text::SET_KEY_UNCHECKED).color(t.text2));
+                }
             }
             _ => {}
         }
@@ -867,8 +995,11 @@ impl Settings {
         ui.add_space(8.0);
         ui.label(RichText::new(text::SET_ORDER_HINT).color(t.text2));
         ui.add_space(8.0);
-        self.source_block(ui, t);
-        let locked = self.source == Source::File;
+        let locked = self.is_locked();
+        if self.source == Source::File {
+            ui.label(RichText::new(text::SET_LOCKED).color(t.text2));
+            ui.add_space(8.0);
+        }
         let engines = self.cfg.engines.clone();
         if engines.iter().all(|e| e.models.is_empty()) {
             ui.label(RichText::new(text::SET_ORDER_EMPTY).color(t.text2));
@@ -952,7 +1083,7 @@ impl Settings {
     // Speech recognition
     // -----------------------------------------------------------------------
 
-    fn speech(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens) {
+    fn speech(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens, dl: &mut Downloads) {
         ui.label(text::title(text::SET_SPEECH));
         ui.add_space(8.0);
         ui.label(RichText::new(text::SET_SPEECH_HINT).color(t.text2));
@@ -963,7 +1094,8 @@ impl Settings {
             for info in CATALOG {
                 let installed = model::is_installed_in(&dir, info);
                 let size = crate::uninstall::human_size(info.size);
-                let busy = self.download.as_ref().map(|d| d.name);
+                let busy = dl.active();
+                let elsewhere = !installed && busy.is_none() && lock_is_live(&dir, info);
                 ui.horizontal(|ui| {
                     ui.label(info.name);
                     ui.label(RichText::new(size).color(t.text2));
@@ -974,11 +1106,16 @@ impl Settings {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if busy == Some(info.name) {
+                            if ui.button(text::SET_CANCEL_DOWNLOAD).clicked() {
+                                dl.cancel();
+                            }
                             let f = partial_fraction(partial_bytes(&dir, info), info.size);
                             ui.label(
                                 RichText::new(text::set_downloading((f * 100.0) as u32))
                                     .color(t.text2),
                             );
+                        } else if elsewhere {
+                            ui.label(RichText::new(text::SET_DOWNLOADING_ELSEWHERE).color(t.text2));
                         } else if installed {
                             if ui.button(text::SET_DELETE).clicked() {
                                 self.confirm_model = Some(info);
@@ -987,21 +1124,12 @@ impl Settings {
                             .add_enabled(busy.is_none(), egui::Button::new(text::SET_DOWNLOAD))
                             .clicked()
                         {
-                            let name = info.name;
                             self.note = None;
-                            self.download = Some(Download {
-                                name,
-                                rx: spawn(ctx, async move {
-                                    model::download(name)
-                                        .await
-                                        .map(|_| ())
-                                        .map_err(|e| e.to_string())
-                                }),
-                            });
+                            dl.start(ctx, info.name);
                         }
                     });
                 });
-                if busy == Some(info.name) {
+                if busy == Some(info.name) || elsewhere {
                     let f = partial_fraction(partial_bytes(&dir, info), info.size);
                     ui.add(egui::ProgressBar::new(f).desired_height(4.0));
                 }
@@ -1112,11 +1240,22 @@ impl Settings {
             });
             if !valid_lang(&self.from) || !valid_lang(&self.to) {
                 ui.label(RichText::new(text::SET_DIRECTION_BAD).color(t.danger));
-            } else if save {
-                let (f, to) = (
-                    self.from.trim().to_ascii_lowercase(),
-                    self.to.trim().to_ascii_lowercase(),
-                );
+            } else if save
+                && let Some((f, to)) = direction_to_save(
+                    &self.from,
+                    &self.to,
+                    &self
+                        .app
+                        .default_from
+                        .clone()
+                        .unwrap_or_else(|| self.cfg.source_lang.clone()),
+                    &self
+                        .app
+                        .default_to
+                        .clone()
+                        .unwrap_or_else(|| self.cfg.target_lang.clone()),
+                )
+            {
                 self.update(|s| {
                     s.default_from = Some(f);
                     s.default_to = Some(to);
@@ -1162,15 +1301,16 @@ impl Settings {
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         if let Some((ei, ki)) = self.confirm_key {
+            let masked = self
+                .cfg
+                .engines
+                .get(ei)
+                .and_then(|e| e.api_keys.get(ki))
+                .map_or_else(|| mask_key(""), |k| mask_key(k));
+            let title = text::set_key_del_title(&masked);
             let (mut yes, mut no) = (false, false);
             let m = egui::Modal::new(egui::Id::new("confirm-key")).show(ctx, |ui| {
-                ask(
-                    ui,
-                    text::SET_KEY_DEL_TITLE,
-                    text::SET_KEY_DEL_BODY,
-                    &mut yes,
-                    &mut no,
-                );
+                ask(ui, &title, text::SET_KEY_DEL_BODY, &mut yes, &mut no);
             });
             if yes {
                 self.edit_engines(|e| {
@@ -1183,24 +1323,22 @@ impl Settings {
             }
         }
         if let Some(info) = self.confirm_model {
+            let title = text::set_model_del_title(info.name);
+            let body = model_del_body(info.name == self.cfg.whisper.model);
             let (mut yes, mut no) = (false, false);
             let m = egui::Modal::new(egui::Id::new("confirm-model")).show(ctx, |ui| {
-                ask(
-                    ui,
-                    text::SET_MODEL_DEL_TITLE,
-                    text::SET_MODEL_DEL_BODY,
-                    &mut yes,
-                    &mut no,
-                );
+                ask(ui, &title, &body, &mut yes, &mut no);
             });
             if yes {
                 let dir = self.models_dir.clone();
                 // Off the UI thread; the file listing re-reads next frame.
                 let c = ctx.clone();
+                let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = delete_speech_model(&dir, info);
+                    let _ = tx.send(delete_speech_model(&dir, info));
                     c.request_repaint();
                 });
+                self.deleting = Some(rx);
             }
             if yes || no || m.should_close() {
                 self.confirm_model = None;
@@ -1276,10 +1414,12 @@ mod tests {
 
     #[test]
     fn which_file_is_in_effect() {
-        assert_eq!(source_of(true, 3), Source::App);
-        assert_eq!(source_of(true, 0), Source::App);
-        assert_eq!(source_of(false, 2), Source::File);
-        assert_eq!(source_of(false, 0), Source::None);
+        assert_eq!(source_of(false, true, 3), Source::App);
+        assert_eq!(source_of(false, true, 0), Source::App);
+        assert_eq!(source_of(false, false, 2), Source::File);
+        assert_eq!(source_of(false, false, 0), Source::None);
+        // A broken app.toml wins over everything: nothing is in effect.
+        assert_eq!(source_of(true, false, 2), Source::Broken);
         assert!(source_line(Source::App).contains("app.toml"));
         assert!(source_line(Source::File).contains("config.toml"));
     }
@@ -1431,6 +1571,58 @@ mod tests {
         assert!(s.edit_engines(|e| add_ollama_model(e, "http://localhost:11434", "z")));
         assert_eq!(std::fs::read(&cfgp).unwrap(), before);
         assert_eq!(s.cfg.engines[0].models, vec!["a", "z"]);
+    }
+
+    #[test]
+    fn broken_app_toml_makes_the_page_broken_and_locked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfgp = tmp.path().join("chevren").join("config.toml");
+        std::fs::create_dir_all(cfgp.parent().unwrap()).unwrap();
+        std::fs::write(&cfgp, FILE_CFG).unwrap();
+        std::fs::write(cfgp.with_file_name("app.toml"), "engines = [[[").unwrap();
+        let s = page(tmp.path());
+        assert_eq!(s.source, Source::Broken);
+        assert!(s.is_locked() && s.broken.is_some());
+    }
+
+    #[test]
+    fn a_key_is_addable_unless_refused_or_untested() {
+        assert!(key_addable(Some(&Ok(()))));
+        assert!(key_addable(Some(&Err(ConnectError::Network))));
+        assert!(!key_addable(Some(&Err(ConnectError::BadKey))));
+        assert!(!key_addable(None));
+    }
+
+    #[test]
+    fn direction_saves_only_when_it_changed_and_is_valid() {
+        assert_eq!(direction_to_save("en", "tr", "en", "tr"), None);
+        assert_eq!(direction_to_save(" EN ", "tr", "en", "tr"), None);
+        assert_eq!(
+            direction_to_save("tr", "en", "en", "tr"),
+            Some(("tr".into(), "en".into()))
+        );
+        assert_eq!(direction_to_save("e", "en", "en", "tr"), None);
+    }
+
+    #[test]
+    fn a_fresh_lock_means_downloading_and_a_missing_one_does_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let info = &CATALOG[0];
+        assert!(!lock_is_live(tmp.path(), info));
+        std::fs::write(
+            format!("{}.lock", part_path(tmp.path(), info).display()),
+            b"",
+        )
+        .unwrap();
+        assert!(lock_is_live(tmp.path(), info));
+    }
+
+    #[test]
+    fn delete_dialog_texts_name_the_target_and_warn_when_in_use() {
+        assert!(text::set_key_del_title(&mask_key("AIzaSyABCDEFGHIJ1234")).contains("1234"));
+        assert!(text::set_model_del_title("tiny").contains("tiny"));
+        assert!(model_del_body(true).contains(text::SET_MODEL_DEL_IN_USE));
+        assert!(!model_del_body(false).contains(text::SET_MODEL_DEL_IN_USE));
     }
 
     #[test]

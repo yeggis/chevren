@@ -214,9 +214,13 @@ pub const SET_NO_KEYS: &str = "Henüz anahtar yok.";
 pub const SET_ADD: &str = "Ekle";
 pub const SET_DELETE: &str = "Sil";
 pub const SET_KEY_TEST_FIRST: &str = "Eklemeden önce anahtarı dene.";
-pub const SET_KEY_DEL_TITLE: &str = "Bu anahtar silinsin mi?";
+pub fn set_key_del_title(masked: &str) -> String {
+    format!("{masked} anahtarı silinsin mi?")
+}
 pub const SET_KEY_DEL_BODY: &str =
     "Anahtar bu bilgisayardan kalkar. Geri getirmek için yeniden yapıştırman gerekir.";
+pub const SET_KEY_UNCHECKED: &str =
+    "Anahtar denenemedi. Yine de eklenebilir; çalışıp çalışmadığı bilinmiyor.";
 pub const SET_OLLAMA: &str = "Ollama (bu bilgisayarda)";
 pub const SET_OLLAMA_URL: &str = "Ollama adresi";
 pub const SET_OLLAMA_BAD_URL: &str = "Adres http:// ya da https:// ile başlamalı.";
@@ -246,7 +250,13 @@ pub const SET_DOWNLOAD: &str = "İndir";
 pub fn set_downloading(pct: u32) -> String {
     format!("İndiriliyor · %{pct}")
 }
-pub const SET_MODEL_DEL_TITLE: &str = "Bu model silinsin mi?";
+pub fn set_model_del_title(name: &str) -> String {
+    format!("{name} modeli silinsin mi?")
+}
+pub const SET_MODEL_DEL_IN_USE: &str =
+    "Bu model şu an kullanılıyor. Silersen konuşma tanıma gerektiğinde yeniden indirmen istenir.";
+pub const SET_CANCEL_DOWNLOAD: &str = "İptal";
+pub const SET_DOWNLOADING_ELSEWHERE: &str = "İndiriliyor";
 pub const SET_MODEL_DEL_BODY: &str = "Dosya bu bilgisayardan silinir. Gerekirse yeniden indirilir.";
 pub const SET_DOWNLOAD_FAILED: &str = "Model indirilemedi.";
 
