@@ -442,6 +442,11 @@ impl GuiApp {
             Some(s) => (s.take_player_commands(), s.poll()),
             None => return,
         };
+        if let Some(s) = &self.session {
+            for (_, ok) in s.take_deleted() {
+                self.launcher.deleted(ctx, ok);
+            }
+        }
         for cmd in cmds {
             let stop = matches!(cmd, PlayerCommand::Stop);
             if let Playback::Embedded(m) = &self.playback {
@@ -931,6 +936,12 @@ impl GuiApp {
             });
         if open == Some(launcher::Action::Settings) {
             self.open_settings();
+            return;
+        }
+        if let Some(launcher::Action::Delete(id)) = open {
+            if let Some(s) = &self.session {
+                s.send(Command::Delete(id));
+            }
             return;
         }
         if let Some(launcher::Action::Open {

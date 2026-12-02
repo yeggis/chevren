@@ -82,6 +82,10 @@ pub const DELETE_BODY: &str = "Çeviriler ve küçük resim silinir. Geri alına
 pub const DELETE_CONFIRM: &str = "Sil";
 pub const CANCEL: &str = "Vazgeç";
 pub const ACTION_FAILED: &str = "İşlem yapılamadı.";
+/// A background job that needs the speech model, which is not installed.
+pub const JOB_ERR_WHISPER_MISSING: &str = "Konuşma tanıma modeli yok";
+/// A background job that failed without saying why.
+pub const JOB_ERR_UNKNOWN: &str = "Çeviri tamamlanamadı";
 pub const STATUS_PARTIAL: &str = "Yarım kaldı";
 pub const STATUS_NONE: &str = "Çeviri yok";
 pub const STATUS_MANY: &str = "Birden çok çeviri";

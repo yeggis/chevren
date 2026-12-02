@@ -33,6 +33,9 @@ pub enum Action {
     },
     /// The "Ayarlar" button.
     Settings,
+    /// The delete dialog's "Sil": the session stops the video's run first,
+    /// then removes it from the cache.
+    Delete(String),
 }
 
 /// Entries of a row's `⋯` menu.
@@ -395,8 +398,19 @@ impl Launcher {
         if let Some(id) = delete_ask {
             self.confirm_delete = Some(id);
         }
-        self.delete_dialog(&ctx);
+        if let Some(id) = self.delete_dialog(&ctx) {
+            action = Some(Action::Delete(id));
+        }
         action
+    }
+
+    /// The session's answer to [`Action::Delete`].
+    pub fn deleted(&mut self, ctx: &egui::Context, ok: bool) {
+        if ok {
+            self.reload(ctx);
+        } else {
+            self.error = Some(text::ACTION_FAILED.to_string());
+        }
     }
 
     fn link_field(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens) -> Option<Action> {
@@ -634,11 +648,11 @@ impl Launcher {
         }
     }
 
-    fn delete_dialog(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.confirm_delete.clone() else {
-            return;
-        };
+    /// The video whose deletion was just confirmed.
+    fn delete_dialog(&mut self, ctx: &egui::Context) -> Option<String> {
+        let id = self.confirm_delete.clone()?;
         let mut done = false;
+        let mut confirmed = false;
         let modal = egui::Modal::new(egui::Id::new("confirm-delete")).show(ctx, |ui| {
             ui.set_width(360.0);
             ui.label(text::section(text::DELETE_TITLE));
@@ -647,10 +661,7 @@ impl Launcher {
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 if ui.button(text::DELETE_CONFIRM).clicked() {
-                    match self.cache.rm(&id, None) {
-                        Ok(_) => self.reload(ctx),
-                        Err(_) => self.error = Some(text::ACTION_FAILED.to_string()),
-                    }
+                    confirmed = true;
                     done = true;
                 }
                 if ui.button(text::CANCEL).clicked() {
@@ -661,6 +672,7 @@ impl Launcher {
         if done || modal.should_close() {
             self.confirm_delete = None;
         }
+        confirmed.then_some(id)
     }
 }
 

@@ -1,7 +1,5 @@
 //! The single translation queue: a pure state machine (no IO, no threads).
 //! The session actor drives it and persists what `changed` reports.
-// used by session in Task 6
-#![allow(dead_code)]
 
 use crate::cache::{JobMeta, JobState, Listing};
 
@@ -60,10 +58,6 @@ impl Queue {
         if !self.dirty.iter().any(|d| d == id) {
             self.dirty.push(id.to_string());
         }
-    }
-
-    fn min_seq(&self) -> Option<i64> {
-        self.jobs.iter().map(|j| j.meta.seq).min()
     }
 
     fn max_seq(&self) -> Option<i64> {
@@ -223,6 +217,22 @@ impl Queue {
             .iter()
             .find(|j| matches!(j.meta.state, JobState::Running | JobState::Queued))
             .map_or(Next::Idle, |j| Next::Start(j.video_id.clone()))
+    }
+
+    /// A queued job starts running (the actor began its run).
+    pub fn start(&mut self, id: &str) -> bool {
+        if self
+            .get(id)
+            .is_some_and(|j| j.meta.state == JobState::Running)
+        {
+            return true;
+        }
+        self.set_state(id, &[JobState::Queued], JobState::Running)
+    }
+
+    /// Every job, in queue order.
+    pub fn iter(&self) -> impl Iterator<Item = &Job> {
+        self.jobs.iter()
     }
 
     pub fn get(&self, id: &str) -> Option<&Job> {

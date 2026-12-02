@@ -63,16 +63,52 @@ impl Engine for ScriptEngine {
             let _ = self.reached.lock().unwrap().send(n);
             std::future::pending::<()>().await;
         }
-        let v: serde_json::Value =
-            serde_json::from_str(prompt.rsplit("Input:\n").next().unwrap()).unwrap();
-        let out: Vec<_> = v["lines"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .enumerate()
-            .map(|(i, l)| serde_json::json!({"ids": [i + 1], "text": format!("tr:{}", l["text"].as_str().unwrap())}))
-            .collect();
-        Ok(serde_json::json!({ "groups": out, "open_tail": false }).to_string())
+        Ok(echo(prompt))
+    }
+}
+
+/// The engine's answer: every line, prefixed with `tr:`.
+fn echo(prompt: &str) -> String {
+    let v: serde_json::Value =
+        serde_json::from_str(prompt.rsplit("Input:\n").next().unwrap()).unwrap();
+    let out: Vec<_> = v["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, l)| serde_json::json!({"ids": [i + 1], "text": format!("tr:{}", l["text"].as_str().unwrap())}))
+        .collect();
+    serde_json::json!({ "groups": out, "open_tail": false }).to_string()
+}
+
+/// An engine that answers one request per permit and counts the requests
+/// being served right now, so a test sees how many runs are alive.
+struct GateEngine {
+    gate: Arc<tokio::sync::Semaphore>,
+    calls: AtomicUsize,
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
+    started: Mutex<mpsc::Sender<usize>>,
+}
+
+struct InFlight<'a>(&'a AtomicUsize);
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[async_trait::async_trait]
+impl Engine for GateEngine {
+    async fn complete(&self, _m: &str, _k: &str, prompt: &str) -> Result<String, EngineError> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+        let _guard = InFlight(&self.in_flight);
+        let _ = self.started.lock().unwrap().send(n);
+        self.gate.acquire().await.unwrap().forget();
+        Ok(echo(prompt))
     }
 }
 
@@ -149,6 +185,8 @@ impl crate::asr::audio::Spawner for SilentSpawner {
 struct Rig {
     cache: Cache,
     log: Arc<Mutex<Vec<String>>>,
+    /// The videos `info` was asked about, in order.
+    infos: Arc<Mutex<Vec<String>>>,
     max_alive: Arc<AtomicUsize>,
     reached: mpsc::Receiver<usize>,
     _dir: tempfile::TempDir,
@@ -157,27 +195,71 @@ struct Rig {
 /// Deps whose engine answers `answer` requests and then hangs; videos are
 /// named by their input ("vid1", "vid2").
 fn rig(answer: usize) -> (Rig, impl Fn(PlayerHandle) -> Deps + Send + 'static) {
-    let dir = tempfile::tempdir().unwrap();
-    let cache = Cache::new(dir.path().join("cache"));
     let (rtx, reached) = mpsc::channel();
     let engine = Arc::new(ScriptEngine {
         calls: AtomicUsize::new(0),
         answer,
         reached: Mutex::new(rtx),
     });
+    rig_engine(engine, 200, None, reached)
+}
+
+/// A rig whose engine answers one request per permit. `batch` is the
+/// number of lines per request.
+fn gate_rig(
+    cues: usize,
+    batch: usize,
+) -> (
+    Rig,
+    Arc<GateEngine>,
+    impl Fn(PlayerHandle) -> Deps + Send + 'static,
+    mpsc::Receiver<usize>,
+) {
+    let (stx, started) = mpsc::channel();
+    let engine = Arc::new(GateEngine {
+        gate: Arc::new(tokio::sync::Semaphore::new(0)),
+        calls: AtomicUsize::new(0),
+        in_flight: AtomicUsize::new(0),
+        max_in_flight: AtomicUsize::new(0),
+        started: Mutex::new(stx),
+    });
+    let (r, f) = rig_engine(engine.clone(), cues, Some(batch), mpsc::channel().1);
+    (r, engine, f, started)
+}
+
+fn rig_engine(
+    engine: Arc<dyn Engine>,
+    cues: usize,
+    batch: Option<usize>,
+    reached: mpsc::Receiver<usize>,
+) -> (Rig, impl Fn(PlayerHandle) -> Deps + Send + 'static) {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::new(dir.path().join("cache"));
     let log = Arc::new(Mutex::new(Vec::new()));
+    let infos: Arc<Mutex<Vec<String>>> = Arc::default();
     let (alive, max_alive) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let config_path = dir.path().join("config.toml");
-    let (c, l, m) = (cache.clone(), log.clone(), max_alive.clone());
+    if let Some(b) = batch {
+        std::fs::write(
+            &config_path,
+            format!("batch_lines = {b}\nfirst_batch_lines = {b}\n"),
+        )
+        .unwrap();
+    }
+    let (c, l, m, i) = (cache.clone(), log.clone(), max_alive.clone(), infos.clone());
     let factory = move |_h: PlayerHandle| {
         let mut deps = Deps::real();
         deps.config_path = config_path.clone();
         deps.cache = c.clone();
-        deps.info = Box::new(|input| {
-            let v = info_of(input, &["en"]);
+        let i = i.clone();
+        deps.info = Box::new(move |input| {
+            // A watch link names its video by `v=`; anything else is the id.
+            let id = input.rsplit('=').next().unwrap_or(input).to_string();
+            i.lock().unwrap().push(id.clone());
+            let v = info_of(&id, &["en"]);
             Box::pin(async move { Ok(v) })
         });
-        let body = vtt(200);
+        let body = vtt(cues);
         deps.fetch = Box::new(move |_| {
             let b = body.clone();
             Box::pin(async move { Ok(b) })
@@ -198,6 +280,7 @@ fn rig(answer: usize) -> (Rig, impl Fn(PlayerHandle) -> Deps + Send + 'static) {
         Rig {
             cache,
             log,
+            infos,
             max_alive,
             reached,
             _dir: dir,
@@ -447,7 +530,7 @@ async fn position_is_saved_every_ten_seconds_while_playing() {
         ctx: eframe::egui::Context::default(),
     };
     let (tx, rx) = tmpsc::unbounded_channel();
-    let actor = tokio::spawn(actor_main(rx, deps, handle, sink, false));
+    let actor = tokio::spawn(actor_main(rx, deps, handle, sink, false, Shared::default()));
     tx.send(Msg::Cmd(open("vid1"))).unwrap();
     let mut n = 0;
     while rig.reached.try_recv().is_err() {
@@ -732,4 +815,435 @@ fn opening_another_video_keeps_the_old_ones_position() {
     s.send(open("vid2"));
     s.flush();
     assert_eq!(rig.cache.read_meta("vid1").unwrap().position_secs, 57);
+}
+
+// ---- background translation (Plan 5b, task 6) ----
+
+use crate::cache::{JobMeta, JobState};
+
+const A: &str = "aaaaaaaaaaa";
+const B: &str = "bbbbbbbbbbb";
+const C: &str = "ccccccccccc";
+
+/// A video of the cache with a job, as an earlier session left it.
+fn seed(cache: &Cache, id: &str, state: JobState, seq: i64) {
+    let source = crate::link::watch_url(id);
+    cache.write_meta(id, "t", &source, "tr", None).unwrap();
+    cache
+        .set_job(
+            id,
+            Some(JobMeta {
+                state,
+                lang: "tr".into(),
+                from: None,
+                pin_model: None,
+                seq,
+                error: None,
+            }),
+        )
+        .unwrap();
+}
+
+fn started(rx: &mpsc::Receiver<usize>) -> usize {
+    rx.recv_timeout(PATIENCE).expect("engine request")
+}
+
+/// Waits for the session's repaint requests until `cond` holds.
+fn wait_for(
+    wake: &mpsc::Receiver<()>,
+    ctx: &eframe::egui::Context,
+    mut cond: impl FnMut() -> bool,
+) {
+    while !cond() {
+        wake.recv_timeout(PATIENCE)
+            .expect("the condition never held");
+        // egui coalesces repaint requests until a frame has run.
+        let _ = ctx.run(Default::default(), |_| {});
+    }
+}
+
+fn state_of(s: &Session, id: &str) -> Option<JobState> {
+    s.jobs().iter().find(|j| j.video_id == id).map(|j| j.state)
+}
+
+/// `(start_ms, end_ms, text)` of every cue of an SRT.
+fn srt_cues(srt: &str) -> Vec<(u64, u64, String)> {
+    let ms = |t: &str| {
+        let (hms, ms) = t.split_once(',').unwrap();
+        let mut p = hms.split(':').map(|x| x.parse::<u64>().unwrap());
+        let (h, m, s) = (p.next().unwrap(), p.next().unwrap(), p.next().unwrap());
+        ((h * 60 + m) * 60 + s) * 1000 + ms.parse::<u64>().unwrap()
+    };
+    srt.replace("\r\n", "\n")
+        .split("\n\n")
+        .filter(|b| !b.trim().is_empty())
+        .map(|b| {
+            let mut l = b.lines();
+            l.next();
+            let (a, z) = l.next().unwrap().split_once(" --> ").unwrap();
+            (ms(a.trim()), ms(z.trim()), l.collect::<Vec<_>>().join("\n"))
+        })
+        .collect()
+}
+
+#[test]
+fn close_hands_off_to_background_without_losing_cues() {
+    let (rig, engine, factory, started_rx) = gate_rig(6, 3);
+    let (ctx, wake) = ctx_with_wakeups();
+    let ctx2 = ctx.clone();
+    let s = Session::start(factory, ctx, false);
+    s.send(open("vid1"));
+    assert_eq!(started(&started_rx), 1);
+    engine.gate.add_permits(1);
+    // The first three lines are published; the next request is asked.
+    assert_eq!(started(&started_rx), 2);
+    let mut seen = Vec::new();
+    wait_for(&wake, &ctx2, || {
+        seen.extend(s.poll());
+        seen.iter()
+            .any(|e| matches!(e, RunEvent::Translated { done, .. } if *done > 0))
+    });
+    let before = std::fs::read_to_string(rig.cache.srt_path("vid1", "tr")).unwrap();
+    let kept = srt_cues(&before);
+    assert!(!kept.is_empty() && kept.len() < 6, "{before}");
+    s.send(Command::Close);
+    s.flush();
+    // The run goes on without the player: same video, same cache.
+    assert_eq!(started(&started_rx), 3);
+    assert_eq!(state_of(&s, "vid1"), Some(JobState::Running));
+    assert_eq!(*rig.log.lock().unwrap(), ["new1", "drop1"]);
+    assert_eq!(engine.max_in_flight.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        std::fs::read_to_string(rig.cache.srt_path("vid1", "tr")).unwrap(),
+        before
+    );
+    engine.gate.add_permits(100);
+    wait_for(&wake, &ctx2, || s.jobs().is_empty());
+    assert!(rig.cache.is_complete("vid1", "tr"));
+    // Every source cue is in exactly one output event, in order, inside
+    // its own time span; what was published before the hand-off is intact.
+    let all = srt_cues(&std::fs::read_to_string(rig.cache.srt_path("vid1", "tr")).unwrap());
+    assert_eq!(&all[..kept.len()], &kept[..]);
+    assert_eq!(all.len(), 6, "{all:?}");
+    for (i, (start, end, text)) in all.iter().enumerate() {
+        let (src_start, src_end) = (i as u64 * 2000, i as u64 * 2000 + 1500);
+        assert_eq!(text, &format!("tr:line {i}"));
+        assert!(*start >= src_start && *end <= src_end, "{all:?}");
+    }
+    assert!(rig.cache.read_meta("vid1").unwrap().job.is_none());
+}
+
+#[test]
+fn close_of_complete_video_starts_nothing() {
+    let (rig, engine, factory, started_rx) = gate_rig(6, 100);
+    let (ctx, wake) = ctx_with_wakeups();
+    let ctx2 = ctx.clone();
+    engine.gate.add_permits(100);
+    let s = Session::start(factory, ctx, false);
+    s.send(open("vid1"));
+    assert_eq!(started(&started_rx), 1);
+    wait_for(&wake, &ctx2, || {
+        s.poll();
+        rig.cache.is_complete("vid1", "tr")
+    });
+    let calls = engine.calls.load(Ordering::SeqCst);
+    s.send(Command::Close);
+    s.flush();
+    assert!(s.jobs().is_empty());
+    assert_eq!(engine.calls.load(Ordering::SeqCst), calls);
+    assert!(rig.cache.read_meta("vid1").unwrap().job.is_none());
+    assert_eq!(*rig.log.lock().unwrap(), ["new1", "drop1"]);
+    assert_eq!(*rig.infos.lock().unwrap(), ["vid1"]);
+}
+
+#[test]
+fn open_while_background_queues_it() {
+    let (rig, engine, factory, started_rx) = gate_rig(6, 100);
+    seed(&rig.cache, A, JobState::Running, 0);
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    assert_eq!(started(&started_rx), 1);
+    s.send(open(B));
+    assert_eq!(started(&started_rx), 2);
+    s.flush();
+    assert_eq!(state_of(&s, A), Some(JobState::Queued));
+    assert_eq!(state_of(&s, B), Some(JobState::Running));
+    assert_eq!(
+        rig.cache.read_meta(A).unwrap().job.unwrap().state,
+        JobState::Queued
+    );
+    // The background run was gone before the watched one asked anything.
+    assert_eq!(engine.max_in_flight.load(Ordering::SeqCst), 1);
+    assert_eq!(*rig.log.lock().unwrap(), ["new1"]);
+}
+
+#[test]
+fn open_video_running_in_background_takes_it_over() {
+    let (rig, engine, factory, started_rx) = gate_rig(6, 100);
+    seed(&rig.cache, A, JobState::Running, 0);
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    assert_eq!(started(&started_rx), 1);
+    s.send(open(&crate::link::watch_url(A)));
+    assert_eq!(started(&started_rx), 2);
+    s.flush();
+    // One job, one run, and it now has the player.
+    assert_eq!(s.jobs().len(), 1);
+    assert_eq!(state_of(&s, A), Some(JobState::Running));
+    assert_eq!(engine.max_in_flight.load(Ordering::SeqCst), 1);
+    assert_eq!(*rig.log.lock().unwrap(), ["new1"]);
+}
+
+#[test]
+fn pause_resume_cancel_drive_runs() {
+    let (rig, engine, factory, started_rx) = gate_rig(6, 100);
+    seed(&rig.cache, A, JobState::Queued, 0);
+    seed(&rig.cache, B, JobState::Queued, 1);
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    assert_eq!(started(&started_rx), 1);
+    s.send(Command::Pause(A.into()));
+    assert_eq!(started(&started_rx), 2);
+    s.flush();
+    assert_eq!(state_of(&s, A), Some(JobState::Paused));
+    assert_eq!(state_of(&s, B), Some(JobState::Running));
+    assert_eq!(engine.in_flight.load(Ordering::SeqCst), 1);
+    s.send(Command::Resume(A.into()));
+    s.flush();
+    assert_eq!(state_of(&s, A), Some(JobState::Queued));
+    assert_eq!(state_of(&s, B), Some(JobState::Running));
+    s.send(Command::Cancel(B.into()));
+    assert_eq!(started(&started_rx), 3);
+    s.flush();
+    assert_eq!(state_of(&s, B), Some(JobState::Cancelled));
+    assert_eq!(state_of(&s, A), Some(JobState::Running));
+    s.send(Command::Cancel(A.into()));
+    s.flush();
+    assert_eq!(state_of(&s, A), Some(JobState::Cancelled));
+    assert_eq!(engine.in_flight.load(Ordering::SeqCst), 0);
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        rig.cache.read_meta(A).unwrap().job.unwrap().state,
+        JobState::Cancelled
+    );
+    // A cancelled job comes back at the back of the queue.
+    s.send(Command::Resume(B.into()));
+    assert_eq!(started(&started_rx), 4);
+    s.flush();
+    assert_eq!(state_of(&s, B), Some(JobState::Running));
+}
+
+#[test]
+fn player_stop_pauses_watched_job() {
+    let (rig, engine, factory, started_rx) = gate_rig(6, 100);
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    s.send(open("vid1"));
+    assert_eq!(started(&started_rx), 1);
+    s.send(Command::Stop);
+    s.flush();
+    assert_eq!(state_of(&s, "vid1"), Some(JobState::Paused));
+    assert_eq!(rig.log.lock().unwrap().last().unwrap(), "drop1");
+    assert_eq!(engine.in_flight.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        rig.cache.read_meta("vid1").unwrap().job.unwrap().state,
+        JobState::Paused
+    );
+    // Leaving the player does not wake a paused job.
+    s.send(Command::Close);
+    s.flush();
+    assert_eq!(state_of(&s, "vid1"), Some(JobState::Paused));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn delete_stops_running_job_first() {
+    let (rig, engine, factory, started_rx) = gate_rig(6, 100);
+    seed(&rig.cache, A, JobState::Running, 0);
+    seed(&rig.cache, B, JobState::Queued, 1);
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    assert_eq!(started(&started_rx), 1);
+    s.send(Command::Delete(A.into()));
+    // The next job goes on only after the folder is gone.
+    assert_eq!(started(&started_rx), 2);
+    s.flush();
+    assert_eq!(s.take_deleted(), [(A.to_string(), true)]);
+    assert!(!rig.cache.video_dir_of(A).exists());
+    assert_eq!(engine.in_flight.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.max_in_flight.load(Ordering::SeqCst), 1);
+    assert_eq!(s.jobs().len(), 1);
+    assert_eq!(state_of(&s, B), Some(JobState::Running));
+}
+
+#[test]
+fn background_whisper_missing_fails_job() {
+    let (rig, factory) = rig(0);
+    let (answered_tx, answered) = mpsc::channel();
+    let answered_tx = Arc::new(Mutex::new(answered_tx));
+    let factory = move |h: PlayerHandle| {
+        let mut deps = factory(h);
+        deps.info = Box::new(|input| {
+            let v = info_of(input.rsplit('=').next().unwrap(), &[]);
+            Box::pin(async move { Ok(v) })
+        });
+        deps.spawner = Box::new(|| Box::new(SilentSpawner));
+        let tx = answered_tx.clone();
+        deps.transcriber = Box::new(move |_, mut answer| {
+            let tx = tx.clone();
+            Box::pin(async move {
+                let yes = answer.confirm_download("tiny", 78, "?").await;
+                let _ = tx.lock().unwrap().send(yes);
+                Err(crate::app::AppError::Model(
+                    crate::asr::model::ModelError::Missing("tiny".into()),
+                ))
+            })
+        });
+        deps
+    };
+    seed(&rig.cache, A, JobState::Running, 0);
+    let (ctx, wake) = ctx_with_wakeups();
+    let ctx2 = ctx.clone();
+    let s = Session::start(factory, ctx, false);
+    wait_for(&wake, &ctx2, || state_of(&s, A) == Some(JobState::Failed));
+    // The question was answered "no", with no model downloaded.
+    assert!(!answered.recv_timeout(PATIENCE).unwrap());
+    let job = s.jobs().into_iter().find(|j| j.video_id == A).unwrap();
+    assert_eq!(job.error.as_deref(), Some(text::JOB_ERR_WHISPER_MISSING));
+    assert_eq!(
+        rig.cache
+            .read_meta(A)
+            .unwrap()
+            .job
+            .unwrap()
+            .error
+            .as_deref(),
+        Some("Konuşma tanıma modeli yok")
+    );
+    assert!(s.poll().is_empty());
+}
+
+#[test]
+fn startup_resumes_in_order_one_at_a_time() {
+    let (rig, engine, factory, started_rx) = gate_rig(4, 100);
+    // Two jobs were running when the last session died.
+    seed(&rig.cache, C, JobState::Queued, 9);
+    seed(&rig.cache, A, JobState::Running, 5);
+    seed(&rig.cache, B, JobState::Running, 2);
+    let (ctx, wake) = ctx_with_wakeups();
+    let ctx2 = ctx.clone();
+    let s = Session::start(factory, ctx, false);
+    assert_eq!(started(&started_rx), 1);
+    s.flush();
+    assert_eq!(*rig.infos.lock().unwrap(), [B]);
+    assert_eq!(state_of(&s, B), Some(JobState::Running));
+    assert_eq!(state_of(&s, A), Some(JobState::Queued));
+    for (n, (done, next)) in [(B, A), (A, C)].into_iter().enumerate() {
+        engine.gate.add_permits(1);
+        assert_eq!(started(&started_rx), n + 2);
+        // The actor has finished moving on once it answers.
+        s.flush();
+        assert!(rig.cache.is_complete(done, "tr"));
+        assert_eq!(rig.infos.lock().unwrap().last().unwrap(), next);
+        assert_eq!(state_of(&s, done), None);
+    }
+    engine.gate.add_permits(1);
+    wait_for(&wake, &ctx2, || s.jobs().is_empty());
+    assert_eq!(*rig.infos.lock().unwrap(), [B, A, C]);
+    assert_eq!(engine.max_in_flight.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn background_events_do_not_reach_player_sink() {
+    let (rig, engine, factory, _started) = gate_rig(6, 3);
+    engine.gate.add_permits(100);
+    seed(&rig.cache, A, JobState::Running, 0);
+    let (ctx, wake) = ctx_with_wakeups();
+    let ctx2 = ctx.clone();
+    let s = Session::start(factory, ctx, false);
+    wait_for(&wake, &ctx2, || {
+        rig.cache.is_complete(A, "tr") && s.jobs().is_empty()
+    });
+    s.flush();
+    // Not a stage, not a translated range, not the finish.
+    assert!(s.poll().is_empty());
+    assert!(s.take_player_commands().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn coverage_written_throttled_and_final() {
+    let (rig, engine, factory, _started) = gate_rig(6, 2);
+    seed(&rig.cache, A, JobState::Running, 0);
+    let (ptx, _prx) = mpsc::channel();
+    let ctx = eframe::egui::Context::default();
+    let sink = Sink {
+        events: Arc::default(),
+        ctx: ctx.clone(),
+    };
+    let handle = PlayerHandle {
+        tx: ptx,
+        ctx,
+        playhead: Arc::default(),
+        sink: sink.clone(),
+    };
+    let deps = factory(handle.clone());
+    let (tx, rx) = tmpsc::unbounded_channel();
+    let actor = tokio::spawn(actor_main(rx, deps, handle, sink, false, Shared::default()));
+    let covered = || {
+        rig.cache
+            .read_meta(A)
+            .unwrap()
+            .covered_secs
+            .get("tr")
+            .copied()
+    };
+    let until = |what: &'static str, mut cond: Box<dyn FnMut() -> bool>| async move {
+        for _ in 0..10_000 {
+            if cond() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("never happened: {what}");
+    };
+    let calls_reach = |n: usize| {
+        let e = engine.clone();
+        Box::new(move || e.calls.load(Ordering::SeqCst) >= n) as Box<dyn FnMut() -> bool>
+    };
+    until("first request", calls_reach(1)).await;
+    // Two lines are published, and nothing is written yet.
+    engine.gate.add_permits(1);
+    let calls = || engine.calls.load(Ordering::SeqCst);
+    until("second request", calls_reach(2)).await;
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(covered(), None);
+    // The throttle lets one write through.
+    tokio::time::advance(COVERAGE_SAVE_EVERY).await;
+    until(
+        "first write",
+        Box::new({
+            let c = rig.cache.clone();
+            move || c.read_meta(A).unwrap().covered_secs.contains_key("tr")
+        }),
+    )
+    .await;
+    assert_eq!(covered(), Some(3));
+    // More text arrives, and no time passes: the value stays.
+    engine.gate.add_permits(1);
+    until("third request", calls_reach(3)).await;
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(covered(), Some(3));
+    assert_eq!(calls(), 3);
+    // The job ends: the last value is written at once.
+    engine.gate.add_permits(1);
+    until(
+        "job done",
+        Box::new({
+            let c = rig.cache.clone();
+            move || c.read_meta(A).unwrap().job.is_none()
+        }),
+    )
+    .await;
+    assert_eq!(covered(), Some(11));
+    tx.send(Msg::Quit).unwrap();
+    actor.await.unwrap();
 }

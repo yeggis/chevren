@@ -9,13 +9,19 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use tokio::sync::{mpsc as tmpsc, oneshot};
 
+use super::queue::{Next, Queue};
+use super::text;
 use crate::app::{Deps, Outcome, PlayerFn, RunOptions, real_playhead, run_until};
-use crate::config::SubtitleStyle;
-use crate::events::{EventAnswer, EventTx, PendingReply, RunEvent};
+use crate::cache::JobState;
+use crate::config::{Config, SubtitleStyle};
+use crate::events::{EventAnswer, EventTx, PendingReply, RunEvent, coverage_secs, percent};
 use crate::player::{Mpv, PlayerError, SubPlayer, mpv::subtitle_options};
 
 /// How often the position of a playing video is saved.
 pub const POSITION_SAVE_EVERY: Duration = Duration::from_secs(10);
+
+/// Translation progress is written to the cache at most this often.
+pub const COVERAGE_SAVE_EVERY: Duration = Duration::from_secs(2);
 
 /// How long closing the window waits for blocking work to end.
 const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(2);
@@ -50,6 +56,30 @@ pub enum Command {
     },
     AnswerWhisper(bool),
     SavePosition(u64),
+    /// Library card controls, by video id. `Stop` is the watched video's
+    /// `Pause`.
+    Pause(String),
+    Resume(String),
+    Cancel(String),
+    /// Stops the video's run, drops its job, then deletes it from the cache.
+    Delete(String),
+}
+
+/// One translation job as the library shows it (read-only for the UI).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobView {
+    pub video_id: String,
+    pub state: JobState,
+    pub percent: Option<u8>,
+    pub error: Option<String>,
+}
+
+/// What the actor shares with the UI thread.
+#[derive(Clone, Default)]
+struct Shared {
+    jobs: Arc<Mutex<Vec<JobView>>>,
+    /// `(video id, deleted)` results the UI has not taken yet.
+    deleted: Arc<Mutex<Vec<(String, bool)>>>,
 }
 
 /// What the run asks of the window's player.
@@ -327,6 +357,7 @@ pub struct Session {
     events: Arc<Mutex<Vec<RunEvent>>>,
     player_rx: Mutex<mpsc::Receiver<PlayerCommand>>,
     playhead: Arc<Playhead>,
+    shared: Shared,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -340,6 +371,8 @@ impl Session {
         let (ptx, prx) = mpsc::channel();
         let playhead = Arc::new(Playhead::default());
         let events = Arc::new(Mutex::new(Vec::new()));
+        let shared = Shared::default();
+        let actor_shared = shared.clone();
         let sink = Sink {
             events: events.clone(),
             ctx: ctx.clone(),
@@ -367,7 +400,7 @@ impl Session {
                     }
                 };
                 let deps = deps_factory(handle.clone());
-                rt.block_on(actor_main(rx, deps, handle, sink, no_play));
+                rt.block_on(actor_main(rx, deps, handle, sink, no_play, actor_shared));
                 // Whisper inference runs on blocking threads that cannot be
                 // cancelled: do not make the window wait for them.
                 rt.shutdown_timeout(RUNTIME_SHUTDOWN);
@@ -378,8 +411,30 @@ impl Session {
             events,
             player_rx: Mutex::new(prx),
             playhead,
+            shared,
             thread,
         }
+    }
+
+    /// Every translation job (running, waiting, paused, failed), in queue
+    /// order. The UI only reads it.
+    pub fn jobs(&self) -> Vec<JobView> {
+        self.shared
+            .jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Delete results since the last call: `(video id, deleted)`.
+    pub fn take_deleted(&self) -> Vec<(String, bool)> {
+        std::mem::take(
+            &mut *self
+                .shared
+                .deleted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 
     pub fn send(&self, c: Command) {
@@ -444,27 +499,80 @@ impl Sink {
     }
 }
 
+/// Whose run it is: the video in the window's player, or a library job
+/// translating without one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Watching,
+    Background,
+}
+
+/// How a run ended by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Finished,
+    Interrupted,
+    Failed,
+}
+
+/// A run that ended by itself, as the actor hears of it.
+struct Ended {
+    run_id: u64,
+    end: End,
+}
+
+/// What the run's events taught the actor (written by the forwarder).
+#[derive(Default, Clone)]
+struct Live {
+    /// Seconds translated so far.
+    covered: Option<u64>,
+    /// `covered` is newer than what the cache holds.
+    dirty: bool,
+    duration: Option<u64>,
+    error: Option<String>,
+    whisper_missing: bool,
+}
+
 /// A run in flight.
 struct Active {
+    run_id: u64,
+    /// The job (and cache video) this run serves.
+    job_id: String,
+    lang: String,
     stop: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
     forwarder: tokio::task::JoinHandle<()>,
     /// Tells the forwarder the run is over: it drains what is queued and ends.
     forwarder_done: oneshot::Sender<()>,
-    video_id: Arc<Mutex<Option<String>>>,
+    live: Arc<Mutex<Live>>,
+}
+
+/// What a stopped run leaves behind.
+struct Stopped {
+    job_id: String,
+    live: Live,
 }
 
 struct Actor {
     deps: Arc<Deps>,
     handle: PlayerHandle,
     sink: Sink,
+    shared: Shared,
     /// The run's event sender, read by the answer factory (it has no other
     /// way to learn which run it serves).
     run_tx: Arc<Mutex<Option<EventTx>>>,
     pending: PendingReply,
+    /// At most one run, ever.
     active: Option<Active>,
-    /// The video of the last stopped run (a stopped run's video keeps playing).
-    last_video: Option<String>,
+    run_seq: u64,
+    ended_tx: tmpsc::UnboundedSender<Ended>,
+    queue: Queue,
+    /// Jobs whose state could not be written yet (`meta.json` is created by
+    /// the run a moment after the job is).
+    unsaved: Vec<String>,
+    /// The video open in the player (its position is what gets saved).
+    watched: Option<String>,
+    views: Vec<JobView>,
     /// No embedded player (Windows): runs only translate.
     no_play: bool,
 }
@@ -475,6 +583,7 @@ async fn actor_main(
     handle: PlayerHandle,
     sink: Sink,
     no_play: bool,
+    shared: Shared,
 ) {
     let run_tx: Arc<Mutex<Option<EventTx>>> = Arc::default();
     let pending = PendingReply::default();
@@ -483,19 +592,35 @@ async fn actor_main(
         let tx = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
         Box::new(EventAnswer::new(tx, pend.clone()))
     });
+    let (ended_tx, mut ended_rx) = tmpsc::unbounded_channel();
     let mut actor = Actor {
         deps: Arc::new(deps),
         handle,
         sink,
+        shared,
         run_tx,
         pending,
         active: None,
-        last_video: None,
+        run_seq: 0,
+        ended_tx,
+        queue: Queue::default(),
+        unsaved: Vec::new(),
+        watched: None,
+        views: Vec::new(),
         no_play,
     };
+    // Jobs the last session left behind continue, one at a time.
+    if let Ok(listing) = actor.deps.cache.listing() {
+        actor.queue = Queue::from_cache(&listing);
+    }
+    actor.advance();
+    actor.sync();
     let mut tick = tokio::time::interval(POSITION_SAVE_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tick.tick().await;
+    let mut cov_tick = tokio::time::interval(COVERAGE_SAVE_EVERY);
+    cov_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    cov_tick.tick().await;
     loop {
         tokio::select! {
             msg = rx.recv() => match msg {
@@ -503,11 +628,14 @@ async fn actor_main(
                 Some(Msg::Flush(ack)) => { let _ = ack.send(()); }
                 Some(Msg::Quit) | None => break,
             },
+            Some(e) = ended_rx.recv() => actor.run_ended(e).await,
             _ = tick.tick() => actor.save_if_playing(),
+            _ = cov_tick.tick() => actor.coverage_tick(),
         }
     }
     // The window is closing: keep where the video was. The position is read
-    // first, the save follows the stop (which drains the run's video id).
+    // first, the save follows the stop. The active job stays `Running` in
+    // the cache, so the next start continues it.
     let pos = actor.handle.playhead.get();
     actor.stop_run().await;
     if let Some(secs) = pos {
@@ -528,7 +656,8 @@ impl Actor {
                 start_secs,
             } => {
                 // The previous run must be gone before the next one speaks; the
-                // old video keeps where it was (as `Close` does).
+                // old video keeps where it was (as `Close` does). A run of
+                // this same video in the background is that previous run.
                 let pos = self.handle.playhead.get();
                 self.stop_run().await;
                 if let Some(secs) = pos {
@@ -536,17 +665,21 @@ impl Actor {
                 }
                 self.handle.playhead.bump();
                 let opts = RunOptions {
-                    from,
-                    to,
+                    from: from.clone(),
+                    to: to.clone(),
                     refresh,
                     refresh_whisper,
                     start_secs,
-                    pin_model,
+                    pin_model: pin_model.clone(),
                     ..Default::default()
                 };
-                self.start_run(input, opts);
+                self.watch(input, from, to, pin_model, opts);
             }
-            Command::Stop => self.stop_run().await,
+            Command::Stop => {
+                if let Some(id) = self.watched.clone() {
+                    self.halt(&id, Halt::Pause).await;
+                }
+            }
             Command::Close => {
                 // Stopping drains the run's events, so its video is known by
                 // the time the position is saved.
@@ -557,6 +690,15 @@ impl Actor {
                 }
                 self.handle.playhead.bump();
                 self.handle.stop();
+                // The video is left: a complete one is done; an unfinished
+                // one goes on in the background (`advance` picks it first).
+                if let Some(id) = self.watched.take()
+                    && let Some(job) = self.queue.get(&id)
+                    && self.deps.cache.is_complete(&id, &job.meta.lang)
+                {
+                    self.queue.finished(&id);
+                }
+                self.advance();
             }
             Command::RestorePrev {
                 input,
@@ -574,13 +716,13 @@ impl Actor {
                 }
                 self.handle.playhead.bump();
                 let opts = RunOptions {
-                    from,
-                    to: Some(lang),
-                    pin_model,
+                    from: from.clone(),
+                    to: Some(lang.clone()),
+                    pin_model: pin_model.clone(),
                     start_secs,
                     ..Default::default()
                 };
-                self.start_run(input, opts);
+                self.watch(input, from, Some(lang), pin_model, opts);
             }
             Command::AnswerWhisper(yes) => {
                 let reply = self
@@ -591,24 +733,205 @@ impl Actor {
                 if let Some(reply) = reply {
                     let _ = reply.send(yes);
                 }
+                return;
             }
-            Command::SavePosition(secs) => self.save(secs),
+            Command::SavePosition(secs) => {
+                self.save(secs);
+                return;
+            }
+            Command::Pause(id) => self.halt(&id, Halt::Pause).await,
+            Command::Cancel(id) => self.halt(&id, Halt::Cancel).await,
+            Command::Resume(id) => {
+                if !self.queue.resume(&id) && self.queue.get(&id).is_none() {
+                    // A partial translation that never was a job.
+                    if let Some((input, lang)) = self.job_less(&id) {
+                        self.queue.enqueue(&id, &input, &lang, None, None);
+                    }
+                }
+                self.advance();
+            }
+            Command::Delete(id) => self.delete(&id).await,
         }
+        self.sync();
     }
 
-    fn start_run(&mut self, input: String, mut opts: RunOptions) {
+    /// The video opened in the player gets the run with the player, and the
+    /// front of the queue.
+    fn watch(
+        &mut self,
+        input: String,
+        from: Option<String>,
+        to: Option<String>,
+        pin_model: Option<String>,
+        opts: RunOptions,
+    ) {
+        let id = self
+            .deps
+            .cache
+            .resolve_id(&input)
+            .unwrap_or_else(|_| input.clone());
+        let lang = Config::load_or_init(&self.deps.config_path)
+            .unwrap_or_default()
+            .with_langs(from.clone(), to)
+            .target_lang;
+        self.queue.watch(&id, &input, &lang, from, pin_model);
+        self.watched = Some(id.clone());
+        self.start_run(Kind::Watching, id, lang, input, opts);
+    }
+
+    /// Input and language to resume a partial translation that has no job.
+    fn job_less(&self, id: &str) -> Option<(String, String)> {
+        let listing = self.deps.cache.listing().ok()?;
+        let l = listing.iter().find(|l| l.id == id)?;
+        let input = super::launcher::open_input(l)?;
+        let lang = match l.langs.iter().find(|(_, complete)| !complete) {
+            Some((lang, _)) => lang.clone(),
+            None if l.langs.is_empty() => {
+                Config::load_or_init(&self.deps.config_path)
+                    .unwrap_or_default()
+                    .target_lang
+            }
+            None => return None,
+        };
+        Some((input, lang))
+    }
+
+    /// Pauses or cancels a job; its run (if it is the one running) stops and
+    /// the next job goes on.
+    async fn halt(&mut self, id: &str, how: Halt) {
+        if self.active.as_ref().is_some_and(|a| a.job_id == id) {
+            self.stop_run().await;
+        }
+        match how {
+            Halt::Pause => self.queue.pause(id),
+            Halt::Cancel => self.queue.cancel(id),
+        };
+        self.advance();
+    }
+
+    /// The run is fully gone before a single file is removed, so nothing
+    /// writes the video's folder again.
+    async fn delete(&mut self, id: &str) {
+        if self.active.as_ref().is_some_and(|a| a.job_id == id) {
+            self.stop_run().await;
+        }
+        if self.watched.as_deref() == Some(id) {
+            self.watched = None;
+        }
+        self.queue.remove(id);
+        self.unsaved.retain(|u| u != id);
+        // The job's removal needs no write: the folder goes next.
+        self.queue.changed();
+        let ok = self.deps.cache.rm(id, None).is_ok();
+        self.shared
+            .deleted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id.to_string(), ok));
+        self.handle.ctx.request_repaint();
+        self.advance();
+    }
+
+    /// Starts the next job in the background, unless a run is going.
+    fn advance(&mut self) {
+        if self.active.is_some() {
+            return;
+        }
+        let Next::Start(id) = self.queue.next() else {
+            return;
+        };
+        let Some(job) = self.queue.get(&id).cloned() else {
+            return;
+        };
+        self.queue.start(&id);
+        let opts = RunOptions {
+            from: job.meta.from.clone(),
+            to: Some(job.meta.lang.clone()),
+            pin_model: job.meta.pin_model.clone(),
+            start_secs: 0,
+            ..Default::default()
+        };
+        self.start_run(Kind::Background, id, job.meta.lang, job.input, opts);
+    }
+
+    /// A run ended by itself.
+    async fn run_ended(&mut self, e: Ended) {
+        if self.active.as_ref().is_none_or(|a| a.run_id != e.run_id) {
+            // A run already stopped by a command.
+            return;
+        }
+        let Some(st) = self.stop_run().await else {
+            return;
+        };
+        match e.end {
+            End::Finished => self.queue.finished(&st.job_id),
+            End::Failed => {
+                let msg = if st.live.whisper_missing {
+                    text::JOB_ERR_WHISPER_MISSING.to_string()
+                } else {
+                    st.live
+                        .error
+                        .unwrap_or_else(|| text::JOB_ERR_UNKNOWN.to_string())
+                };
+                self.queue.failed(&st.job_id, msg);
+            }
+            End::Interrupted => {}
+        }
+        self.advance();
+        self.sync();
+    }
+
+    fn start_run(
+        &mut self,
+        kind: Kind,
+        job_id: String,
+        lang: String,
+        input: String,
+        mut opts: RunOptions,
+    ) {
+        self.run_seq += 1;
+        let run_id = self.run_seq;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<RunEvent>();
         *self.run_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
         opts.events = Some(tx);
-        opts.no_play = self.no_play;
-        let video_id: Arc<Mutex<Option<String>>> = Arc::default();
-        let (vid, sink) = (video_id.clone(), self.sink.clone());
+        opts.no_play = self.no_play || kind == Kind::Background;
+        if kind == Kind::Background {
+            opts.start_secs = 0;
+        }
+        let live: Arc<Mutex<Live>> = Arc::default();
+        let (lv, sink, pending) = (live.clone(), self.sink.clone(), self.pending.clone());
         let (forwarder_done, mut done_rx) = oneshot::channel::<()>();
+        let (end_tx, mut end_rx) = oneshot::channel::<End>();
+        let ended_tx = self.ended_tx.clone();
         let forward = move |e: RunEvent| {
-            if let RunEvent::VideoInfo { video_id, .. } = &e {
-                *vid.lock().unwrap_or_else(|e| e.into_inner()) = Some(video_id.clone());
+            {
+                let mut l = lv.lock().unwrap_or_else(|e| e.into_inner());
+                match &e {
+                    RunEvent::VideoInfo { duration_secs, .. } => l.duration = *duration_secs,
+                    RunEvent::Translated { ranges, .. } => {
+                        l.covered = Some(coverage_secs(ranges));
+                        l.dirty = true;
+                    }
+                    RunEvent::Error { message } => l.error = Some(message.clone()),
+                    RunEvent::WhisperMissing { .. } if kind == Kind::Background => {
+                        l.whisper_missing = true;
+                    }
+                    _ => {}
+                }
             }
-            sink.push(e);
+            match kind {
+                Kind::Watching => sink.push(e),
+                // Nobody is there to see it: the answer is "no", and nothing
+                // else reaches the player's screen.
+                Kind::Background => {
+                    if matches!(e, RunEvent::WhisperMissing { .. }) {
+                        let reply = pending.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        if let Some(reply) = reply {
+                            let _ = reply.send(false);
+                        }
+                    }
+                }
+            }
         };
         let forwarder = tokio::spawn(async move {
             loop {
@@ -625,6 +948,16 @@ impl Actor {
                         }
                         return;
                     }
+                    end = &mut end_rx => {
+                        while let Ok(e) = rx.try_recv() {
+                            forward(e);
+                        }
+                        let _ = ended_tx.send(Ended {
+                            run_id,
+                            end: end.unwrap_or(End::Failed),
+                        });
+                        return;
+                    }
                 }
             }
         });
@@ -634,22 +967,29 @@ impl Actor {
             let stop = async {
                 let _ = stop_rx.await;
             };
-            if let Ok(Outcome::Finished(_)) = run_until(&input, opts, &deps, stop).await {
-                // The report already went out as an event.
-            }
+            // The report and the error already went out as events.
+            let end = match run_until(&input, opts, &deps, stop).await {
+                Ok(Outcome::Finished(_)) => End::Finished,
+                Ok(Outcome::Interrupted) => End::Interrupted,
+                Err(_) => End::Failed,
+            };
+            let _ = end_tx.send(end);
         });
         self.active = Some(Active {
+            run_id,
+            job_id,
+            lang,
             stop,
             task,
             forwarder,
             forwarder_done,
-            video_id,
+            live,
         });
     }
 
     /// Stops the run (if any) and waits until it is completely gone.
-    async fn stop_run(&mut self) {
-        let Some(a) = self.active.take() else { return };
+    async fn stop_run(&mut self) -> Option<Stopped> {
+        let a = self.active.take()?;
         let _ = a.stop.send(());
         let _ = a.task.await;
         *self.run_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -662,7 +1002,103 @@ impl Actor {
         );
         let _ = a.forwarder_done.send(());
         let _ = a.forwarder.await;
-        self.last_video = a.video_id.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut live = a.live.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // The last value, whatever the throttle still held back.
+        if live.dirty {
+            self.write_coverage(&a.job_id, &a.lang, &mut live);
+        }
+        Some(Stopped {
+            job_id: a.job_id,
+            live,
+        })
+    }
+
+    fn write_coverage(&self, job_id: &str, lang: &str, live: &mut Live) {
+        if let Some(secs) = live.covered
+            && self.deps.cache.set_coverage(job_id, lang, secs).is_ok()
+        {
+            live.dirty = false;
+        }
+    }
+
+    /// Progress goes to the cache at most every [`COVERAGE_SAVE_EVERY`].
+    fn coverage_tick(&mut self) {
+        let mut wrote = false;
+        if let Some(a) = &self.active {
+            let mut l = a.live.lock().unwrap_or_else(|e| e.into_inner());
+            if l.dirty {
+                self.write_coverage(&a.job_id, &a.lang, &mut l);
+                wrote = !l.dirty;
+            }
+        }
+        self.sync();
+        if wrote {
+            self.refresh_views();
+        }
+    }
+
+    /// Writes what the queue changed to the cache, and updates the views.
+    fn sync(&mut self) {
+        for (id, _) in self.queue.changed() {
+            if !self.unsaved.contains(&id) {
+                self.unsaved.push(id);
+            }
+        }
+        let cache = self.deps.cache.clone();
+        let queue = &self.queue;
+        self.unsaved.retain(|id| {
+            let job = queue.get(id).map(|j| j.meta.clone());
+            match cache.set_job(id, job.clone()) {
+                // The run has not created `meta.json` yet: try again later.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => job.is_some(),
+                Err(e) => {
+                    if std::env::var_os("CHEVREN_DEBUG").is_some() {
+                        eprintln!("gui: job not saved: {e}");
+                    }
+                    false
+                }
+                Ok(()) => false,
+            }
+        });
+        self.refresh_views();
+    }
+
+    fn refresh_views(&mut self) {
+        let live = self.active.as_ref().map(|a| {
+            (
+                a.job_id.clone(),
+                a.live.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            )
+        });
+        let views: Vec<JobView> = self
+            .queue
+            .iter()
+            .map(|j| {
+                let meta = self.deps.cache.read_meta(&j.video_id);
+                let mut covered = meta
+                    .as_ref()
+                    .and_then(|m| m.covered_secs.get(&j.meta.lang).copied())
+                    .unwrap_or(0);
+                let mut duration = meta.as_ref().and_then(|m| m.duration_secs);
+                if let Some((id, l)) = &live
+                    && *id == j.video_id
+                {
+                    covered = l.covered.unwrap_or(covered);
+                    duration = duration.or(l.duration);
+                }
+                JobView {
+                    video_id: j.video_id.clone(),
+                    state: j.meta.state,
+                    percent: percent(covered, duration, false),
+                    error: j.meta.error.clone(),
+                }
+            })
+            .collect();
+        if views != self.views {
+            *self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()) = views.clone();
+            self.views = views;
+            self.handle.ctx.request_repaint();
+        }
     }
 
     fn save_if_playing(&self) {
@@ -676,17 +1112,19 @@ impl Actor {
     }
 
     fn save(&self, secs: u64) {
-        let id = match &self.active {
-            Some(a) => a.video_id.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-            None => self.last_video.clone(),
-        };
-        let Some(id) = id else { return };
-        if let Err(e) = self.deps.cache.set_position(&id, secs)
+        let Some(id) = &self.watched else { return };
+        if let Err(e) = self.deps.cache.set_position(id, secs)
             && std::env::var_os("CHEVREN_DEBUG").is_some()
         {
             eprintln!("gui: position not saved: {e}");
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Halt {
+    Pause,
+    Cancel,
 }
 
 #[cfg(test)]
