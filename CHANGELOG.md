@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Background translation in the desktop window: leaving the player no longer stops the translation; the video keeps translating from where it was (cached lines are not translated again), one video at a time. Opening another video puts the running one in the queue; jobs left running when the window closes continue on the next start. Library cards show the state (`Çevriliyor · %n`, `Sırada`, `Duraklatıldı · %n`, `İptal edildi · %n`, `Hata: …`, `Hazır`) with Pause / Resume / Cancel buttons; the percent is the translated share of the video's length. Job state and coverage are kept in the video's `meta.json` (written under a lock).
+- Library grid: cards fill the window width (1 to 5 columns, at least 260 px wide), larger thumbnails (`hq720`, falling back to `mqdefault`), only visible cards load images.
+- YouTube session: Settings → "YouTube oturumu" can pass a browser's YouTube login (on Linux the profiles of Firefox, Zen, LibreWolf, Chromium, Chrome, Brave and Vivaldi are found automatically) or a `cookies.txt` file to yt-dlp and mpv, with a "Dene" check. When YouTube asks to sign in, the window asks once whether to use the first browser profile found. chevren never reads or copies cookies; only `tarayıcı oturumu: <browser>` appears in debug output.
+
 ### Fixed
 - The glass subtitle box lagged behind the text: it was set with 12 separate mpv commands (each one resets the renderer, about 7 ms, so the box took ~85 ms and passed through half-updated shapes) and, when the text ended, it stayed on for another 250 ms. It is now set with one command (about 7 ms), and the switch-off delay is 100 ms (measured in real mpv: back-to-back cues and `sub-reload` during a cue send no empty text at all, so the delay is only a safety margin). Box removal: 250 ms to about 107 ms.
 - A run ended by `SIGTERM` / `SIGINT` / `SIGHUP` said "kesildi: oynatıcı kapatıldı" even with `--no-play` (no player at all); it now says a termination signal was received. Closing mpv itself is not a signal and ends a run normally.

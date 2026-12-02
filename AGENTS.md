@@ -10,6 +10,7 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
 - Plan 2 (Whisper): `docs/superpowers/plans/2026-11-29-plan-2-whisper.md` (tamam).
 - Plan 3 (tek tıkla açma, önbellek yönetimi, paketleme): `docs/superpowers/plans/2026-11-29-plan-3-kullanim-paketleme.md` (tamam).
 - Plan 5a (arayüz: pencere, gömülü libmpv, başlatıcı, oynatıcı, ayarlar): `docs/superpowers/plans/2026-12-01-plan-5a-arayuz.md`; tasarım `docs/superpowers/specs/2026-12-01-plan-5-arayuz-design.md`.
+- Plan 5b (YouTube oturumu, arka planda çeviri kuyruğu, kütüphane ızgarası): `docs/superpowers/plans/2026-12-02-plan-5b-arka-plan-kutuphane-oturum.md`.
 - Sürüm: `docs/release/v2.0.0-pr.md`, `docs/release/RELEASE-STEPS.md`; değişiklik günlüğü `CHANGELOG.md`.
 - İlerleme defterleri (git dışı): `.superpowers/sdd/<plan>/progress.md` — oturum devrinde önce bunları oku.
 
