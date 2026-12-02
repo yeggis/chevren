@@ -667,6 +667,9 @@ pub struct Config {
     /// Local speech recognition for videos without (good) captions.
     pub whisper: WhisperConfig,
     pub engines: Vec<EngineConfig>,
+    /// YouTube session for yt-dlp and mpv; comes only from `app.toml`.
+    #[serde(skip)]
+    pub youtube: crate::source::auth::YoutubeAuth,
 }
 
 /// `[whisper]` section.
@@ -710,6 +713,7 @@ impl Default for Config {
             layout: LayoutRules::default(),
             whisper: WhisperConfig::default(),
             engines: Vec::new(),
+            youtube: Default::default(),
         }
     }
 }
@@ -742,6 +746,10 @@ impl Config {
         if let Some(engines) = app.engines {
             cfg.engines = engines;
         }
+        app.youtube
+            .validate()
+            .map_err(|e| ConfigError::AppFile(format!("[youtube]: {e}")))?;
+        cfg.youtube = app.youtube;
         Ok(cfg)
     }
 

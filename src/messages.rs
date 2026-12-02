@@ -105,6 +105,9 @@ pub const DEFAULT_CONFIG: &str = r##"# chevren ayar dosyası
 
 pub const ERR_NO_CAPTIONS: &str = "bu videoda kullanılabilir altyazı yok; konuşmayı Whisper ile çözmek için ayar dosyasında [whisper] enabled = true yap";
 pub const ERR_NO_ENGINE: &str = "çeviri motoru ayarlı değil; ayar dosyasının yerini `chevren config path` ile öğrenip en az bir [[engines]] bloğu ekle";
+/// YouTube refused without a signed-in session ("confirm you're not a bot").
+pub const ERR_YT_SIGN_IN: &str =
+    "YouTube giriş istiyor. Ayarlar → YouTube oturumu'ndan tarayıcını seç.";
 pub const ERR_YTDLP_MISSING: &str = "yt-dlp bulunamadı; kurup tekrar dene";
 pub const ERR_MPV_MISSING: &str = "mpv bulunamadı; kurup tekrar dene (ya da --no-play kullan)";
 pub const ERR_PLAYER_UNSUPPORTED: &str = "oynatıcı bu platformda desteklenmiyor; --no-play kullan";

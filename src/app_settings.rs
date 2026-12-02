@@ -25,6 +25,10 @@ pub struct AppSettings {
     pub reduce_motion: bool,
     pub default_from: Option<String>,
     pub default_to: Option<String>,
+    /// Browser session (or cookies file) yt-dlp and mpv use for YouTube.
+    pub youtube: crate::source::auth::YoutubeAuth,
+    /// The first-run question about the session was answered.
+    pub youtube_asked: bool,
 }
 
 impl AppSettings {
@@ -105,6 +109,72 @@ mod tests {
         let cfg = Config::load_or_init(&cfgp).unwrap();
         assert_eq!(cfg.engines.len(), 1);
         assert_eq!(cfg.engines[0].models, vec!["zzz".to_string()]);
+    }
+
+    #[test]
+    fn app_toml_youtube_reaches_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        std::fs::write(&cfgp, ENGINE_CFG).unwrap();
+        let yt = crate::source::auth::YoutubeAuth::Browser {
+            browser: "firefox".into(),
+            profile: Some("/h/.config/zen/a.Default".into()),
+            label: "Zen".into(),
+        };
+        let s = AppSettings {
+            youtube: yt.clone(),
+            youtube_asked: true,
+            ..Default::default()
+        };
+        s.save(&AppSettings::path_beside(&cfgp)).unwrap();
+        assert_eq!(
+            AppSettings::load(&AppSettings::path_beside(&cfgp)).unwrap(),
+            s
+        );
+        assert_eq!(Config::load_or_init(&cfgp).unwrap().youtube, yt);
+        // A hand-written section parses too.
+        std::fs::write(
+            AppSettings::path_beside(&cfgp),
+            "[youtube]\nkind = \"browser\"\nbrowser = \"firefox\"\nprofile = \"/p\"\nlabel = \"Zen\"\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            Config::load_or_init(&cfgp).unwrap().youtube,
+            crate::source::auth::YoutubeAuth::Browser { .. }
+        ));
+    }
+
+    #[test]
+    fn missing_youtube_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        std::fs::write(&cfgp, ENGINE_CFG).unwrap();
+        assert_eq!(
+            Config::load_or_init(&cfgp).unwrap().youtube,
+            crate::source::auth::YoutubeAuth::Off
+        );
+        let none = AppSettings::default();
+        none.save(&AppSettings::path_beside(&cfgp)).unwrap();
+        assert_eq!(
+            AppSettings::load(&AppSettings::path_beside(&cfgp)).unwrap(),
+            none
+        );
+    }
+
+    #[test]
+    fn bad_youtube_in_app_toml_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        std::fs::write(&cfgp, ENGINE_CFG).unwrap();
+        std::fs::write(
+            AppSettings::path_beside(&cfgp),
+            "[youtube]\nkind = \"cookies_file\"\npath = \"rel.txt\"\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            Config::load_or_init(&cfgp),
+            Err(ConfigError::AppFile(_))
+        ));
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::SourceError;
+use super::auth::YoutubeAuth;
 use crate::cue::Origin;
 
 /// The 11-character video id of a `watch?v=`, `youtu.be/`, `shorts/`,
@@ -133,11 +134,16 @@ pub fn select_track(info: &VideoInfo, source_lang: &str, target_lang: &str) -> O
 
 /// `yt-dlp` arguments for the metadata lookup. The `--` keeps a URL that
 /// starts with `-` from being read as an option (`--exec` ...).
-pub(crate) fn info_args(url: &str) -> Vec<String> {
-    ["-J", "--skip-download", "--no-warnings", "--", url]
+/// The session's cookie arguments come before the `--`.
+pub(crate) fn info_args(url: &str, auth: &YoutubeAuth) -> Vec<String> {
+    let mut a: Vec<String> = ["-J", "--skip-download", "--no-warnings"]
         .iter()
         .map(|s| s.to_string())
-        .collect()
+        .collect();
+    a.extend(auth.ytdlp_args());
+    a.push("--".into());
+    a.push(url.into());
+    a
 }
 
 /// Caption tracks as `(url, lang, auto_generated)`, the shape rustypipe reports.
@@ -221,8 +227,9 @@ pub async fn fetch_info(url: &str) -> Result<VideoInfo, SourceError> {
 }
 
 pub async fn fetch_info_ytdlp(url: &str) -> Result<VideoInfo, SourceError> {
+    let auth = super::auth::current();
     let out = tokio::process::Command::new("yt-dlp")
-        .args(info_args(url))
+        .args(info_args(url, &auth))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .output()
@@ -235,9 +242,11 @@ pub async fn fetch_info_ytdlp(url: &str) -> Result<VideoInfo, SourceError> {
             }
         })?;
     if !out.status.success() {
-        return Err(SourceError::YtDlpFailed(
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        ));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if super::auth::is_sign_in_block(&stderr) {
+            return Err(SourceError::SignInRequired);
+        }
+        return Err(SourceError::YtDlpFailed(super::auth::scrub(&stderr, &auth)));
     }
     parse_info(&String::from_utf8_lossy(&out.stdout))
 }
@@ -306,9 +315,34 @@ mod tests {
 
     #[test]
     fn info_args_put_the_url_after_double_dash() {
-        let a = info_args("--exec=touch /tmp/x");
+        let a = info_args("--exec=touch /tmp/x", &YoutubeAuth::Off);
         assert_eq!(a[a.len() - 2], "--");
         assert_eq!(a.last().unwrap(), "--exec=touch /tmp/x");
+    }
+
+    #[test]
+    fn browser_args_go_before_double_dash() {
+        let auth = YoutubeAuth::Browser {
+            browser: "firefox".into(),
+            profile: Some("/h/.config/zen/a.Default".into()),
+            label: "Zen".into(),
+        };
+        assert_eq!(
+            info_args("--exec=x", &auth),
+            [
+                "-J",
+                "--skip-download",
+                "--no-warnings",
+                "--cookies-from-browser",
+                "firefox:/h/.config/zen/a.Default",
+                "--",
+                "--exec=x"
+            ]
+        );
+        assert_eq!(
+            info_args("u", &YoutubeAuth::Off),
+            ["-J", "--skip-download", "--no-warnings", "--", "u"]
+        );
     }
 
     #[test]

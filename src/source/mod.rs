@@ -1,5 +1,6 @@
 //! Subtitle sources.
 
+pub mod auth;
 pub mod local;
 pub mod youtube;
 
@@ -10,6 +11,9 @@ pub enum SourceError {
     YtDlpMissing,
     #[error("yt-dlp failed: {0}")]
     YtDlpFailed(String),
+    /// YouTube asks for a signed-in session ("confirm you're not a bot").
+    #[error("YouTube asks for sign-in")]
+    SignInRequired,
     #[error("bad video info: {0}")]
     BadInfo(String),
     #[error("fetch failed: {0}")]

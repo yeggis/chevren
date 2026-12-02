@@ -17,6 +17,7 @@ use platform::{run_end_watcher, spawn_observers};
 use super::measure::Measure;
 use super::{PlayerError, SubPlayer};
 use crate::config::{BoxKind, Edge, Position, SubtitleStyle, mpv_color, parse_rgb};
+use crate::source::auth::YoutubeAuth;
 
 /// One IPC command line: `{"command":[...],"request_id":n}\n`.
 pub fn command_json(args: &[&str], request_id: u64) -> String {
@@ -97,7 +98,7 @@ pub fn mpv_args_at(
     shader: Option<&Path>,
     start_secs: u64,
 ) -> Vec<String> {
-    external_args(media, socket, style, shader, start_secs)
+    external_args(media, socket, style, shader, start_secs, &YoutubeAuth::Off)
 }
 
 /// Command-line arguments for an mpv chevren spawns itself.
@@ -107,6 +108,7 @@ pub fn external_args(
     style: &SubtitleStyle,
     shader: Option<&Path>,
     start_secs: u64,
+    auth: &YoutubeAuth,
 ) -> Vec<String> {
     let mut args = vec![
         format!("--input-ipc-server={}", socket.display()),
@@ -120,6 +122,10 @@ pub fn external_args(
     }
     if start_secs > 0 {
         args.push(format!("--start={start_secs}"));
+    }
+    // `append` keeps a comma in the path in one piece.
+    if let Some(v) = auth.mpv_raw_option() {
+        args.push(format!("--ytdl-raw-options-append={v}"));
     }
     args.push(media.to_string());
     args
@@ -1106,7 +1112,14 @@ impl Mpv {
         } else {
             None
         };
-        let args = mpv_args_at(media, socket, style, shader_file.as_deref(), start_secs);
+        let args = external_args(
+            media,
+            socket,
+            style,
+            shader_file.as_deref(),
+            start_secs,
+            &crate::source::auth::current(),
+        );
         let mut cmd = tokio::process::Command::new("mpv");
         cmd.args(args)
             .stdin(std::process::Stdio::null())
@@ -1304,7 +1317,14 @@ mod tests {
         let sh = Path::new("/sh.glsl");
         let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            external_args("URL", p, &Preset::Glass.base(), Some(sh), 42),
+            external_args(
+                "URL",
+                p,
+                &Preset::Glass.base(),
+                Some(sh),
+                42,
+                &YoutubeAuth::Off
+            ),
             strs(&[
                 "--input-ipc-server=/s.sock",
                 "--force-window=yes",
@@ -1326,7 +1346,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            external_args("URL", p, &Preset::Glass.base(), None, 42),
+            external_args("URL", p, &Preset::Glass.base(), None, 42, &YoutubeAuth::Off),
             strs(&[
                 "--input-ipc-server=/s.sock",
                 "--force-window=yes",
@@ -1344,7 +1364,14 @@ mod tests {
             ])
         );
         assert_eq!(
-            external_args("URL", p, &Preset::Netflix.base(), Some(sh), 42),
+            external_args(
+                "URL",
+                p,
+                &Preset::Netflix.base(),
+                Some(sh),
+                42,
+                &YoutubeAuth::Off
+            ),
             strs(&[
                 "--input-ipc-server=/s.sock",
                 "--force-window=yes",
@@ -1365,7 +1392,7 @@ mod tests {
         );
         assert_eq!(
             mpv_args_at("URL", p, &classic(), None, 7),
-            external_args("URL", p, &classic(), None, 7)
+            external_args("URL", p, &classic(), None, 7, &YoutubeAuth::Off)
         );
     }
 
@@ -1403,18 +1430,45 @@ mod tests {
     }
 
     #[test]
+    fn external_args_carry_cookie_option() {
+        let p = Path::new("/s");
+        let auth = YoutubeAuth::Browser {
+            browser: "firefox".into(),
+            profile: Some("/p,q".into()),
+            label: "Zen".into(),
+        };
+        let with = external_args("URL", p, &classic(), None, 0, &auth);
+        assert!(
+            with.contains(
+                &"--ytdl-raw-options-append=cookies-from-browser=firefox:/p,q".to_string()
+            ),
+            "{with:?}"
+        );
+        assert_eq!(with.last().unwrap(), "URL");
+        let off = external_args("URL", p, &classic(), None, 0, &YoutubeAuth::Off);
+        assert!(!off.iter().any(|a| a.contains("ytdl-raw-options")));
+    }
+
+    #[test]
     fn embedded_glass_falls_back_to_native_box() {
         let o = subtitle_options(&Preset::Glass.base(), 0);
         assert!(o.contains(&("sub-border-style".into(), "background-box".into())));
         assert_eq!(
             o,
-            external_args("U", Path::new("/s"), &Preset::Glass.base(), None, 0)
-                .iter()
-                .skip(2)
-                .take(o.len())
-                .filter_map(|a| a.strip_prefix("--")?.split_once('='))
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect::<Vec<_>>()
+            external_args(
+                "U",
+                Path::new("/s"),
+                &Preset::Glass.base(),
+                None,
+                0,
+                &YoutubeAuth::Off
+            )
+            .iter()
+            .skip(2)
+            .take(o.len())
+            .filter_map(|a| a.strip_prefix("--")?.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<Vec<_>>()
         );
     }
 

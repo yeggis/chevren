@@ -1,0 +1,261 @@
+//! The user's YouTube session for yt-dlp and mpv, so YouTube's "Sign in to
+//! confirm you're not a bot" block can be passed.
+//!
+//! chevren never opens, reads or copies cookie files or browser databases; it
+//! only hands yt-dlp / mpv an argument that names them. The cookie file path
+//! and the browser profile path never reach a log or an error text: use
+//! [`YoutubeAuth::log_label`] and [`scrub`].
+
+use std::path::{Component, PathBuf};
+use std::sync::RwLock;
+
+use serde::{Deserialize, Serialize};
+
+/// Browsers yt-dlp can read cookies from.
+pub const BROWSERS: &[&str] = &["firefox", "chrome", "chromium", "brave", "vivaldi", "edge"];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum YoutubeAuth {
+    #[default]
+    Off,
+    /// yt-dlp browser name and an optional profile (an absolute profile
+    /// folder for the Firefox family, a folder name for Chromium). `label` is
+    /// only for display and logs ("Zen", "Brave").
+    Browser {
+        browser: String,
+        #[serde(default)]
+        profile: Option<String>,
+        #[serde(default)]
+        label: String,
+    },
+    /// Absolute path; the content is never read.
+    CookiesFile { path: PathBuf },
+}
+
+impl YoutubeAuth {
+    /// The browser is a known one; a profile has no `..`, `::` or control
+    /// characters; a cookies file path is absolute and has no `..`.
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            YoutubeAuth::Off => Ok(()),
+            YoutubeAuth::Browser {
+                browser, profile, ..
+            } => {
+                if !BROWSERS.contains(&browser.as_str()) {
+                    return Err("bilinmeyen tarayıcı".into());
+                }
+                if let Some(p) = profile {
+                    let bad = p.is_empty()
+                        || p.contains("::")
+                        || p.chars().any(char::is_control)
+                        || std::path::Path::new(p)
+                            .components()
+                            .any(|c| c == Component::ParentDir);
+                    if bad {
+                        return Err("geçersiz tarayıcı profili".into());
+                    }
+                }
+                Ok(())
+            }
+            YoutubeAuth::CookiesFile { path } => {
+                let s = path.to_string_lossy();
+                if !path.is_absolute()
+                    || s.chars().any(char::is_control)
+                    || path.components().any(|c| c == Component::ParentDir)
+                {
+                    return Err("çerez dosyası yolu mutlak olmalı ve `..` içermemeli".into());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The `--cookies-from-browser` / `--cookies` value text (no flag).
+    fn spec(&self) -> Option<(&'static str, String)> {
+        match self {
+            YoutubeAuth::Off => None,
+            YoutubeAuth::Browser {
+                browser, profile, ..
+            } => Some((
+                "cookies-from-browser",
+                match profile {
+                    Some(p) => format!("{browser}:{p}"),
+                    None => browser.clone(),
+                },
+            )),
+            YoutubeAuth::CookiesFile { path } => Some(("cookies", path.display().to_string())),
+        }
+    }
+
+    /// yt-dlp arguments; they go before the `--` that precedes the URL.
+    pub fn ytdlp_args(&self) -> Vec<String> {
+        match self.spec() {
+            Some((name, v)) => vec![format!("--{name}"), v],
+            None => Vec::new(),
+        }
+    }
+
+    /// The value for mpv's `ytdl-raw-options-append` (`name=value`).
+    pub fn mpv_raw_option(&self) -> Option<String> {
+        self.spec().map(|(name, v)| format!("{name}={v}"))
+    }
+
+    /// Safe text for logs and debug output (no paths).
+    pub fn log_label(&self) -> String {
+        match self {
+            YoutubeAuth::Off => "kapalı".into(),
+            YoutubeAuth::Browser { browser, label, .. } => {
+                let name = if label.is_empty() { browser } else { label };
+                format!("tarayıcı oturumu: {name}")
+            }
+            YoutubeAuth::CookiesFile { .. } => "cookies.txt".into(),
+        }
+    }
+
+    /// Strings that must never appear in output.
+    fn secrets(&self) -> Vec<String> {
+        match self {
+            YoutubeAuth::Off => Vec::new(),
+            YoutubeAuth::Browser { profile, .. } => {
+                profile.iter().filter(|p| !p.is_empty()).cloned().collect()
+            }
+            YoutubeAuth::CookiesFile { path } => vec![path.display().to_string()],
+        }
+    }
+}
+
+static CURRENT: RwLock<YoutubeAuth> = RwLock::new(YoutubeAuth::Off);
+
+/// Sets the process-wide session (at the start of a run and when the GUI saves).
+pub fn set_current(a: YoutubeAuth) {
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = a;
+}
+
+/// The process-wide session read at the yt-dlp / mpv call sites.
+pub fn current() -> YoutubeAuth {
+    CURRENT.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// yt-dlp's "Sign in to confirm you're not a bot" refusal.
+pub fn is_sign_in_block(stderr: &str) -> bool {
+    let s = stderr.replace(['\u{2019}', '\u{2018}'], "'").to_lowercase();
+    s.contains("sign in to confirm you're not a bot")
+}
+
+/// `stderr` without cookie-related lines and without the profile or cookies
+/// file path in any remaining line.
+pub fn scrub(stderr: &str, a: &YoutubeAuth) -> String {
+    let secrets = a.secrets();
+    stderr
+        .lines()
+        .filter(|l| {
+            let low = l.to_lowercase();
+            !(low.contains("[cookies]")
+                || low.contains("cookies.sqlite")
+                || low.contains("cookies-from-browser")
+                || secrets.iter().any(|s| l.contains(s.as_str())))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zen() -> YoutubeAuth {
+        YoutubeAuth::Browser {
+            browser: "firefox".into(),
+            profile: Some("/h/.config/zen/a.Default".into()),
+            label: "Zen".into(),
+        }
+    }
+
+    #[test]
+    fn off_adds_nothing() {
+        assert!(YoutubeAuth::Off.ytdlp_args().is_empty());
+        assert_eq!(YoutubeAuth::Off.mpv_raw_option(), None);
+        assert_eq!(YoutubeAuth::Off.log_label(), "kapalı");
+    }
+
+    #[test]
+    fn browser_args_and_label() {
+        assert_eq!(
+            zen().ytdlp_args(),
+            ["--cookies-from-browser", "firefox:/h/.config/zen/a.Default"]
+        );
+        assert_eq!(
+            zen().mpv_raw_option().as_deref(),
+            Some("cookies-from-browser=firefox:/h/.config/zen/a.Default")
+        );
+        assert_eq!(zen().log_label(), "tarayıcı oturumu: Zen");
+        let plain = YoutubeAuth::Browser {
+            browser: "brave".into(),
+            profile: None,
+            label: "Brave".into(),
+        };
+        assert_eq!(plain.ytdlp_args(), ["--cookies-from-browser", "brave"]);
+    }
+
+    #[test]
+    fn cookies_file_args() {
+        let a = YoutubeAuth::CookiesFile {
+            path: "/h/c.txt".into(),
+        };
+        assert_eq!(a.ytdlp_args(), ["--cookies", "/h/c.txt"]);
+        assert_eq!(a.mpv_raw_option().as_deref(), Some("cookies=/h/c.txt"));
+        assert_eq!(a.log_label(), "cookies.txt");
+    }
+
+    #[test]
+    fn validate_rejects_unknown_browser_and_relative_file() {
+        let bad_browser = YoutubeAuth::Browser {
+            browser: "netscape".into(),
+            profile: None,
+            label: String::new(),
+        };
+        assert!(bad_browser.validate().is_err());
+        for p in ["c.txt", "/a/../b"] {
+            let a = YoutubeAuth::CookiesFile { path: p.into() };
+            assert!(a.validate().is_err(), "{p}");
+        }
+        assert!(zen().validate().is_ok());
+        assert!(YoutubeAuth::Off.validate().is_ok());
+        let dotdot = YoutubeAuth::Browser {
+            browser: "firefox".into(),
+            profile: Some("/a/../b".into()),
+            label: String::new(),
+        };
+        assert!(dotdot.validate().is_err());
+    }
+
+    #[test]
+    fn detects_sign_in_block() {
+        for q in ["'", "\u{2019}"] {
+            let s = format!(
+                "ERROR: [youtube] abc: Sign in to confirm you{q}re not a bot. Use --cookies-from-browser or --cookies for the authentication."
+            );
+            assert!(is_sign_in_block(&s), "{s}");
+        }
+        assert!(!is_sign_in_block("Video unavailable"));
+        assert!(!is_sign_in_block("HTTP Error 429"));
+    }
+
+    #[test]
+    fn scrub_removes_profile_path_and_cookie_lines() {
+        let err = "[Cookies] Extracting cookies from firefox\n\
+                   Extracted from /h/.config/zen/a.Default/cookies.sqlite\n\
+                   opened /h/.config/zen/a.Default/other\n\
+                   ERROR: x";
+        let out = scrub(err, &zen());
+        assert_eq!(out, "ERROR: x");
+        assert!(!out.contains("zen"));
+        let file = YoutubeAuth::CookiesFile {
+            path: "/h/c.txt".into(),
+        };
+        assert_eq!(scrub("bad /h/c.txt\nERROR: y", &file), "ERROR: y");
+    }
+}

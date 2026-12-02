@@ -58,12 +58,23 @@ pub enum AppError {
 }
 
 impl AppError {
+    /// YouTube asked for a signed-in session.
+    pub fn is_sign_in_block(&self) -> bool {
+        matches!(
+            self,
+            AppError::Source(SourceError::SignInRequired)
+                | AppError::Audio(AudioError::SignInRequired)
+        )
+    }
+
     /// Turkish text shown to the user.
     pub fn user_message(&self) -> String {
         match self {
             AppError::Config(ConfigError::NoEngine) => messages::ERR_NO_ENGINE.into(),
             AppError::Config(e) => format!("ayar hatası: {e}"),
             AppError::Source(SourceError::YtDlpMissing) => messages::ERR_YTDLP_MISSING.into(),
+            AppError::Source(SourceError::SignInRequired)
+            | AppError::Audio(AudioError::SignInRequired) => messages::ERR_YT_SIGN_IN.into(),
             AppError::Source(e) => format!("video bilgisi alınamadı: {e}"),
             AppError::NoCaptions => messages::ERR_NO_CAPTIONS.into(),
             AppError::Player(PlayerError::MpvMissing) => messages::ERR_MPV_MISSING.into(),
@@ -405,12 +416,17 @@ pub async fn run(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunReport
     let res = run_inner(input, opts, deps).await;
     match &res {
         Ok(r) => send(&events, RunEvent::Finished(r.clone())),
-        Err(e) => send(
-            &events,
-            RunEvent::Error {
-                message: e.user_message(),
-            },
-        ),
+        Err(e) => {
+            if e.is_sign_in_block() {
+                send(&events, RunEvent::SignInRequired);
+            }
+            send(
+                &events,
+                RunEvent::Error {
+                    message: e.user_message(),
+                },
+            );
+        }
     }
     res
 }
@@ -431,6 +447,13 @@ async fn run_inner(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunRepo
         Config::load_or_init(&deps.config_path)?.with_langs(opts.from.clone(), opts.to.clone());
     // Height/size the user adjusted while watching (separate file).
     cfg.subtitle = crate::subtitle_overrides::merged_style(&deps.config_path, cfg.subtitle);
+    crate::source::auth::set_current(cfg.youtube.clone());
+    if std::env::var_os("CHEVREN_DEBUG").is_some() {
+        eprintln!(
+            "[chevren debug] YouTube oturumu: {}",
+            cfg.youtube.log_label()
+        );
+    }
     // mpv takes seconds to start and load the stream, so it starts now and
     // overlaps with the yt-dlp lookup and the first translation request.
     let socket = socket_path();
@@ -2334,6 +2357,37 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert!(dropped.load(Ordering::SeqCst), "launch task leaked");
+    }
+
+    #[tokio::test]
+    async fn sign_in_error_sends_event_then_error() {
+        let mut f = fx(info(&["en"]), 3, true, false);
+        f.deps.info = Box::new(|_| Box::pin(async { Err(SourceError::SignInRequired) }));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let opts = RunOptions {
+            no_play: true,
+            events: Some(tx),
+            ..Default::default()
+        };
+        let err = run("u", opts, &f.deps).await.unwrap_err();
+        assert!(err.is_sign_in_block(), "{err:?}");
+        let mut got = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            got.push(e);
+        }
+        let tail: Vec<_> = got
+            .iter()
+            .filter(|e| matches!(e, RunEvent::SignInRequired | RunEvent::Error { .. }))
+            .collect();
+        assert_eq!(
+            tail,
+            [
+                &RunEvent::SignInRequired,
+                &RunEvent::Error {
+                    message: messages::ERR_YT_SIGN_IN.into()
+                }
+            ]
+        );
     }
 
     #[tokio::test]

@@ -258,6 +258,34 @@ Open with the **Settings** button at the top right of the launcher, or Ctrl+, ; 
 
 Everything lands in `app.toml` (owner-only permissions, written atomically, next to `config.toml`; `chevren config path` shows the folder). Its keys: `[[engines]]` (connections with keys; when present they replace the `engines` of `config.toml` for both the window and the CLI), `external_player`, `clipboard_watch`, `theme` (`System`, `Dark`, `Light`), `reduce_motion`, `default_from`, `default_to`. A file that cannot be read is reported, never silently ignored. Network tests, downloads, deletes and the service setup run in the background; the window never waits for them.
 
+## YouTube session
+
+YouTube sometimes answers "Sign in to confirm you're not a bot". chevren can hand yt-dlp and mpv your browser session so the video opens. It never reads, copies or logs cookies or the browser profile; it only passes the browser name (or a `cookies.txt` path) to yt-dlp and mpv. Add this to `app.toml` (next to `config.toml`; `chevren config path` shows the folder):
+
+```toml
+[youtube]
+kind = "browser"             # or "cookies_file" with path = "/abs/cookies.txt"; default "off"
+browser = "firefox"          # firefox, chrome, chromium, brave, vivaldi, edge
+profile = "/home/you/.config/zen/xxxx.Default"  # optional; Firefox family: absolute profile folder
+label = "Zen"                # only shown in messages
+```
+
+With `CHEVREN_DEBUG=1` only the label is printed ("tarayıcı oturumu: Zen"), never a path. When YouTube still asks for sign-in, the run stops with a Turkish message pointing here.
+
+## YouTube session
+
+YouTube sometimes answers "Sign in to confirm you're not a bot". chevren can hand yt-dlp and mpv your browser's session so the request passes. chevren never reads or copies cookies itself; it only passes the browser name (or a cookies file path) as an argument, and the path never appears in logs. In `app.toml`:
+
+```toml
+[youtube]
+kind = "browser"          # or "cookies_file" with path = "/abs/cookies.txt"; "off" is the default
+browser = "firefox"       # firefox, chrome, chromium, brave, vivaldi, edge
+profile = "/home/me/.config/zen/xxxx.Default"   # optional; Firefox family: absolute profile folder
+label = "Zen"             # shown in logs
+```
+
+When YouTube still asks for sign-in, the run stops with "YouTube giriş istiyor". `CHEVREN_DEBUG=1` prints only the label (`tarayıcı oturumu: Zen`). The window's embedded player reads the setting when it starts.
+
 ## Clipboard watcher
 
 `chevren watch` (Linux, Wayland; needs `wl-clipboard` and `notify-send`) waits in the foreground. When you copy a YouTube link, a notification asks whether to translate it, with an "Aç" (open) button; pressing it starts `chevren <link>`. The notification stays for 60 seconds. While it is showing, copying the same link again does nothing; once it expired or was dismissed, copying the link again asks again; after you press "Aç" the same link is not asked about for 10 minutes. A link that was already on the clipboard when the watcher started is not offered. To run it in the background at every login: `chevren setup --watch` installs and starts a systemd user service (`~/.config/systemd/user/chevren-watch.service`); `chevren setup --watch --remove` stops and deletes it. It is never enabled unless you run that command.

@@ -62,6 +62,8 @@ pub enum RunEvent {
         model: String,
         size_bytes: u64,
     },
+    /// YouTube asked for a signed-in session; the `Error` event follows.
+    SignInRequired,
     Error {
         message: String,
     },

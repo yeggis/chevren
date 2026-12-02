@@ -16,6 +16,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, ChildStdout, Command};
 
 use super::Segment;
+use crate::source::auth::YoutubeAuth;
 
 pub const SAMPLE_RATE: u64 = 16_000;
 pub const SAMPLES_PER_MS: u64 = SAMPLE_RATE / 1000;
@@ -53,6 +54,9 @@ pub enum AudioError {
     Spawn(&'static str, String),
     #[error("could not resolve audio URL: {0}")]
     Resolve(String),
+    /// YouTube asks for a signed-in session.
+    #[error("YouTube asks for sign-in")]
+    SignInRequired,
     #[error("audio stream failed: {0}")]
     Stream(String),
     #[error("audio stream kept failing after {0} retries")]
@@ -91,11 +95,15 @@ fn debug_on() -> bool {
 
 /// `yt-dlp` arguments that resolve `url` to a direct audio URL. The `--`
 /// keeps a URL that starts with `-` from being read as an option.
-pub(crate) fn yt_dlp_resolve_args(url: &str) -> Vec<String> {
-    ["-f", "bestaudio", "-g", "--", url]
+pub(crate) fn yt_dlp_resolve_args(url: &str, auth: &YoutubeAuth) -> Vec<String> {
+    let mut a: Vec<String> = ["-f", "bestaudio", "-g"]
         .iter()
         .map(|s| s.to_string())
-        .collect()
+        .collect();
+    a.extend(auth.ytdlp_args());
+    a.push("--".into());
+    a.push(url.into());
+    a
 }
 
 /// `CHEVREN_DEBUG` line for a stream that was re-resolved and resumed at `start_ms`.
@@ -154,8 +162,9 @@ impl Spawner for RealSpawner {
         match input {
             AudioInput::File(p) => Ok(crate::source::local::media_arg(p)),
             AudioInput::Url(url) => {
+                let auth = crate::source::auth::current();
                 let out = Command::new("yt-dlp")
-                    .args(yt_dlp_resolve_args(url))
+                    .args(yt_dlp_resolve_args(url, &auth))
                     .stdin(Stdio::null())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true)
@@ -164,7 +173,10 @@ impl Spawner for RealSpawner {
                     .map_err(|e| AudioError::Spawn("yt-dlp", e.to_string()))?;
                 if !out.status.success() {
                     let err = String::from_utf8_lossy(&out.stderr);
-                    return Err(AudioError::Resolve(err.trim().to_string()));
+                    if crate::source::auth::is_sign_in_block(&err) {
+                        return Err(AudioError::SignInRequired);
+                    }
+                    return Err(AudioError::Resolve(crate::source::auth::scrub(&err, &auth)));
                 }
                 String::from_utf8_lossy(&out.stdout)
                     .lines()
@@ -943,9 +955,30 @@ mod tests {
 
     #[test]
     fn yt_dlp_gets_double_dash_before_the_url() {
-        let a = yt_dlp_resolve_args("--exec=evil");
+        let a = yt_dlp_resolve_args("--exec=evil", &YoutubeAuth::Off);
         assert_eq!(a[a.len() - 2], "--");
         assert_eq!(a.last().unwrap(), "--exec=evil");
+    }
+
+    #[test]
+    fn resolve_cookie_args_go_before_double_dash() {
+        let auth = YoutubeAuth::Browser {
+            browser: "firefox".into(),
+            profile: Some("/h/.config/zen/a.Default".into()),
+            label: "Zen".into(),
+        };
+        assert_eq!(
+            yt_dlp_resolve_args("--exec=x", &auth),
+            [
+                "-f",
+                "bestaudio",
+                "-g",
+                "--cookies-from-browser",
+                "firefox:/h/.config/zen/a.Default",
+                "--",
+                "--exec=x"
+            ]
+        );
     }
 
     #[test]

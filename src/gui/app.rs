@@ -270,6 +270,10 @@ impl GuiApp {
         let dark = is_dark(settings.theme, cc.egui_ctx.system_theme());
         theme::install(&cc.egui_ctx, dark);
 
+        // Before libmpv starts: it reads the session once, at creation.
+        if settings.youtube.validate().is_ok() {
+            crate::source::auth::set_current(settings.youtube.clone());
+        }
         let (playback, socket_path) = start_playback(cc, settings.external_player);
         if let (Some(file), Playback::Embedded(m)) = (dev_play, &playback) {
             m.command(&["loadfile", file])?;

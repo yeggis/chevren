@@ -258,6 +258,34 @@ Başlatıcının sağ üstündeki **Ayarlar** düğmesiyle ya da Ctrl+, ile aç�
 
 Hepsi `app.toml`'a yazılır (yalnız sahibi okur, atomik yazılır, `config.toml`'un yanındadır; klasörü `chevren config path` gösterir). Anahtarlar: `[[engines]]` (anahtarlı bağlantılar; varsa hem pencere hem CLI için `config.toml`'un `engines`'inin yerine geçer), `external_player`, `clipboard_watch`, `theme` (`System`, `Dark`, `Light`), `reduce_motion`, `default_from`, `default_to`. Okunamayan dosya bildirilir, sessizce yok sayılmaz. Ağ denemeleri, indirmeler, silmeler ve hizmet kurulumu arka planda çalışır; pencere beklemez.
 
+## YouTube oturumu
+
+YouTube bazen "Sign in to confirm you're not a bot" diye giriş ister. chevren, yt-dlp ve mpv'ye tarayıcı oturumunu verebilir; böylece video açılır. Çerezleri ve tarayıcı profilini asla okumaz, kopyalamaz, loglamaz; yalnız tarayıcı adını (ya da bir `cookies.txt` yolunu) yt-dlp ve mpv'ye argüman olarak geçirir. `app.toml` dosyasına ekle (`config.toml`'un yanında; klasörü `chevren config path` gösterir):
+
+```toml
+[youtube]
+kind = "browser"             # ya da "cookies_file" ve path = "/mutlak/cookies.txt"; varsayılan "off"
+browser = "firefox"          # firefox, chrome, chromium, brave, vivaldi, edge
+profile = "/home/sen/.config/zen/xxxx.Default"  # isteğe bağlı; Firefox ailesinde mutlak profil klasörü
+label = "Zen"                # yalnız mesajlarda görünür
+```
+
+`CHEVREN_DEBUG=1` yalnız etiketi yazar ("tarayıcı oturumu: Zen"), hiçbir yol yazmaz. YouTube yine giriş isterse koşu durur ve buraya yönlendiren Türkçe bir mesaj gösterir.
+
+## YouTube oturumu
+
+YouTube bazen "Sign in to confirm you're not a bot" der. chevren, isteğin geçmesi için yt-dlp ve mpv'ye tarayıcı oturumunu verebilir. Çerezleri kendisi okumaz ya da kopyalamaz; yalnız tarayıcı adını (ya da çerez dosyası yolunu) argüman olarak iletir, yol hiçbir günlüğe girmez. `app.toml` içinde:
+
+```toml
+[youtube]
+kind = "browser"          # ya da "cookies_file" ve path = "/mutlak/cookies.txt"; varsayılan "off"
+browser = "firefox"       # firefox, chrome, chromium, brave, vivaldi, edge
+profile = "/home/ben/.config/zen/xxxx.Default"   # isteğe bağlı; Firefox ailesinde mutlak profil klasörü
+label = "Zen"             # günlükte görünen ad
+```
+
+YouTube yine de giriş isterse çalıştırma "YouTube giriş istiyor" diyerek durur. `CHEVREN_DEBUG=1` yalnız etiketi basar (`tarayıcı oturumu: Zen`). Penceredeki gömülü oynatıcı ayarı açılışta okur.
+
 ## Pano izleyici
 
 `chevren watch` (Linux, Wayland; `wl-clipboard` ve `notify-send` gerekir) ön planda bekler. Bir YouTube linki kopyalayınca bildirim "çevrilsin mi?" diye sorar ve "Aç" düğmesi gösterir; düğme `chevren <link>` komutunu başlatır. Bildirim 60 saniye ekranda kalır. Görünürken aynı linki yeniden kopyalamak bir şey yapmaz; süresi dolunca ya da kapatılınca linki yeniden kopyalarsan yine sorar; "Aç"a basınca aynı link 10 dakika sorulmaz. İzleyici başlarken panoda zaten duran link sorulmaz. Her oturumda arka planda çalışması için: `chevren setup --watch` bir systemd kullanıcı servisi (`~/.config/systemd/user/chevren-watch.service`) kurar ve başlatır; `chevren setup --watch --remove` durdurup siler. Bu komutu çalıştırmadıkça servis açılmaz.
