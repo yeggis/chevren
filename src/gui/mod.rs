@@ -14,6 +14,8 @@ pub mod queue;
 pub mod session;
 pub mod settings;
 pub mod single;
+#[cfg(all(test, feature = "ui-snapshots"))]
+mod snapshots;
 mod socket;
 pub mod strips;
 pub mod text;

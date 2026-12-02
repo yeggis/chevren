@@ -35,6 +35,7 @@ egui-phosphor = { version = "0.10", optional = true }
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg"] }
 arboard = { version = "3", optional = true, default-features = false, features = ["wayland-data-control"] }
 libloading = { version = "0.8", optional = true }
+egui_kittest = { version = "0.32.3", optional = true, default-features = false, features = ["wgpu"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
@@ -49,6 +50,7 @@ tokio = { version = "1", features = ["test-util"] }
 [features]
 default = ["gui"]
 gui = ["dep:eframe", "dep:egui-phosphor", "dep:libloading", "dep:image", "dep:arboard"]
+ui-snapshots = ["gui", "dep:egui_kittest"]
 cuda = ["whisper-rs/cuda"]
 vulkan = ["whisper-rs/vulkan"]
 

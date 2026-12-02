@@ -358,6 +358,35 @@ impl Launcher {
         l
     }
 
+    /// A launcher with fixed rows and ready textures, no worker threads: only
+    /// for the headless UI snapshots (`ui-snapshots`).
+    #[cfg(all(test, feature = "ui-snapshots"))]
+    pub(super) fn for_snapshot(
+        rows: Vec<Listing>,
+        thumbs: HashMap<String, Option<egui::TextureHandle>>,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
+        // The receiver is dropped at once: thumbnail requests go nowhere.
+        let (thumb_req, _) = mpsc::channel();
+        Launcher {
+            input: String::new(),
+            requested: rows.iter().map(|l| l.id.clone()).collect(),
+            rows,
+            state: ListState::Ready,
+            tx,
+            rx,
+            generation: 0,
+            thumbs,
+            thumb_req,
+            job_ids: Vec::new(),
+            clip: Arc::new(Clip::default()),
+            error: None,
+            confirm_delete: None,
+            cache: Cache::new(std::env::temp_dir().join("chevren-ui-snapshots-unused")),
+            want_focus: false,
+        }
+    }
+
     /// Shows a one-line problem under the link field.
     pub fn set_error(&mut self, message: impl Into<String>) {
         self.error = Some(message.into());

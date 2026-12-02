@@ -44,6 +44,7 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
   `mkdir -p .cargo && printf '[env]\nWHISPER_DONT_GENERATE_BINDINGS = "1"\n' > .cargo/config.toml`
   (whisper-rs-sys build.rs değişkeni *herhangi bir değerle* tanımlıysa hazır bağlamaları kullanır; CI'da tanımlı olmamalı.) libclang kuruluysa dosyayı oluşturma.
 - Hata ayıklama: `CHEVREN_DEBUG=1` (motor çağrıları, istek özeti, ses yeniden bağlanma; anahtar asla).
+- UI görüntüsü (pencere yok, wgpu/Vulkan gerekir): `CHEVREN_SNAP_DIR=/mutlak/dizin cargo test --features gui,ui-snapshots ui_snapshots -- --ignored` kütüphane ekranını 1900/1100/700 genişlikte `library-*.png` yazar; sahte satırlar `src/gui/snapshots.rs`.
 
 ## Kurallar (tekrarlanan hatalardan)
 - Aynı hata ikinci kez olursa buraya tek satırlık kural ekle.
@@ -55,3 +56,4 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
 - **Gerçek kota harcayan denemeler** (Gemini) yalnız gerektiğinde ve sayıyla sınırlı; dayanıklılık testleri yalnız-yazıya-dökme (`--from en --to en`) veya sahte motorla.
 - **Boru hattı/dayanıklılık denemelerinde çeviri motoru yerel Ollama** (`openai_compat`, `http://localhost:11434/v1`, şu an `gemma4:e4b` (biçimi tutturuyor; `translategemma` tutturmuyor, `qwen3:8b` anlam bozuyor)); Gemini yalnız kalite ölçümü için. Whisper + gemma4 (6,6 GB) 8 GB VRAM'e birlikte sığmaz — Whisper'lı denemede yerel çeviri sırayla.
 - **Ölçüm olmadan kalite iddiası yok:** çeviri kalitesi, gecikme, istek sayısı gerçek çıktıyla raporlanır.
+- **Arayüz işi önce görsel hedefle:** 3 genişlikte (≈1900/1100/700) ölçülü hedef ve sonuç görüntüleri bir Opus değerlendiricisinden geçer (agy ek göz); uygulayıcı ekransız görüntü testiyle kendi çıktısına bakar; hizasızlık ve kesik metin zorunlu düzeltmedir (Plan 5b ızgarası hizasız çıktı).
