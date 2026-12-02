@@ -93,6 +93,9 @@ pub const ACTION_FAILED: &str = "İşlem yapılamadı.";
 pub const JOB_ERR_WHISPER_MISSING: &str = "Konuşma tanıma modeli yok";
 /// A background job that failed without saying why.
 pub const JOB_ERR_UNKNOWN: &str = "Çeviri tamamlanamadı";
+/// Translate-only was asked for something that names no video.
+pub const ENQUEUE_NO_ID: &str =
+    "Bu bağlantıdan video bulunamadı; YouTube bağlantısı ya da yerel video dosyası yapıştırın.";
 /// A background job whose video could not be deleted.
 pub const JOB_ERR_DELETE: &str = "Silinemedi";
 /// A finished background run that left lines in the source language.

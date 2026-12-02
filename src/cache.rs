@@ -652,13 +652,16 @@ impl Cache {
     /// Turns a video id, YouTube URL or local file into a cache id. Pure
     /// except for reading a local file's bytes; never touches the network.
     pub fn resolve_id(&self, arg: &str) -> io::Result<String> {
+        Ok(self.try_resolve_id(arg)?.unwrap_or_else(|| arg.to_string()))
+    }
+
+    /// As [`Cache::resolve_id`], but `None` when the argument is neither a
+    /// local file nor a YouTube link (no id can be known).
+    pub fn try_resolve_id(&self, arg: &str) -> io::Result<Option<String>> {
         if let Some(p) = crate::source::local::as_local_file(arg) {
-            return crate::source::local::content_id(&p);
+            return crate::source::local::content_id(&p).map(Some);
         }
-        if let Some(id) = crate::source::youtube::video_id_from_url(arg) {
-            return Ok(id);
-        }
-        Ok(arg.to_string())
+        Ok(crate::source::youtube::video_id_from_url(arg))
     }
 
     /// Detailed listing, newest first.

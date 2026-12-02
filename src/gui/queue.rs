@@ -164,6 +164,20 @@ impl Queue {
         self.set_state(id, &[JobState::Running, JobState::Queued], JobState::Paused)
     }
 
+    /// Every running or queued job waits; the paused ids, in queue order.
+    pub fn pause_all(&mut self) -> Vec<String> {
+        let ids: Vec<String> = self
+            .jobs
+            .iter()
+            .filter(|j| matches!(j.meta.state, JobState::Running | JobState::Queued))
+            .map(|j| j.video_id.clone())
+            .collect();
+        for id in &ids {
+            self.pause(id);
+        }
+        ids
+    }
+
     pub fn resume(&mut self, id: &str) -> bool {
         let Some(i) = self.idx(id) else { return false };
         match self.jobs[i].meta.state {
@@ -296,6 +310,21 @@ mod tests {
             seq,
             error: None,
         }
+    }
+
+    #[test]
+    fn pause_all_pauses_running_and_queued_only() {
+        let mut q = Queue::default();
+        q.enqueue("a", "A", "tr", None, None);
+        q.enqueue("b", "B", "tr", None, None);
+        q.enqueue("c", "C", "tr", None, None);
+        q.start("a");
+        q.cancel("c");
+        assert_eq!(q.pause_all(), vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(state(&q, "a"), JobState::Paused);
+        assert_eq!(state(&q, "b"), JobState::Paused);
+        assert_eq!(state(&q, "c"), JobState::Cancelled);
+        assert_eq!(q.next(), Next::Idle);
     }
 
     #[test]

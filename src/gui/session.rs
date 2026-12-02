@@ -66,6 +66,15 @@ pub enum Command {
     /// Stops the run, forgets every job, then empties the cache. The result
     /// comes back through [`Session::take_cleared`].
     ClearCache,
+    /// Translate only (`--no-play`): the video becomes a queued job and is
+    /// not played. `from`/`to` of `None` are the configured languages.
+    Enqueue {
+        input: String,
+        from: Option<String>,
+        to: Option<String>,
+    },
+    /// Every running and queued job waits; the playing video goes on.
+    PauseAll,
 }
 
 /// One translation job as the library shows it (read-only for the UI).
@@ -85,6 +94,8 @@ struct Shared {
     deleted: Arc<Mutex<Vec<(String, bool)>>>,
     /// Results of `ClearCache` (videos removed, or the error) not taken yet.
     cleared: Arc<Mutex<Vec<Result<usize, String>>>>,
+    /// Plain messages for the user, not taken yet.
+    notices: Arc<Mutex<Vec<String>>>,
 }
 
 /// What the run asks of the window's player.
@@ -363,6 +374,7 @@ pub struct Session {
     player_rx: Mutex<mpsc::Receiver<PlayerCommand>>,
     playhead: Arc<Playhead>,
     shared: Shared,
+    no_play: bool,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -417,8 +429,26 @@ impl Session {
             player_rx: Mutex::new(prx),
             playhead,
             shared,
+            no_play,
             thread,
         }
+    }
+
+    /// Whether videos can be played here (false: translate-only, as on
+    /// Windows where the player is unsupported).
+    pub fn can_play(&self) -> bool {
+        !self.no_play
+    }
+
+    /// Messages for the user since the last call.
+    pub fn take_notices(&self) -> Vec<String> {
+        std::mem::take(
+            &mut *self
+                .shared
+                .notices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 
     /// Every translation job (running, waiting, paused, failed), in queue
@@ -790,6 +820,19 @@ impl Actor {
                 }
                 self.advance();
             }
+            Command::Enqueue { input, from, to } => self.enqueue_only(&input, from, to),
+            Command::PauseAll => {
+                // The watched video's run stops too; the player is not touched.
+                let running = self.active.as_ref().map(|a| a.job_id.clone());
+                if running
+                    .as_deref()
+                    .is_some_and(|id| self.queue.get(id).is_some())
+                {
+                    self.stop_run().await;
+                }
+                self.queue.pause_all();
+                self.advance();
+            }
             Command::Delete(id) => self.delete(&id).await,
             Command::ClearCache => self.clear_cache().await,
         }
@@ -818,6 +861,28 @@ impl Actor {
         self.queue.watch(&id, &input, &lang, from, pin_model);
         self.watched = Some(id.clone());
         self.start_run(Kind::Watching, id, lang, input, opts);
+    }
+
+    /// Translate-only: the video becomes a queued job at the back.
+    fn enqueue_only(&mut self, input: &str, from: Option<String>, to: Option<String>) {
+        let id = match self.deps.cache.try_resolve_id(input) {
+            Ok(Some(id)) => id,
+            _ => {
+                self.shared
+                    .notices
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(text::ENQUEUE_NO_ID.to_string());
+                self.handle.ctx.request_repaint();
+                return;
+            }
+        };
+        let lang = Config::load_or_init(&self.deps.config_path)
+            .unwrap_or_default()
+            .with_langs(from.clone(), to)
+            .target_lang;
+        self.queue.enqueue(&id, input, &lang, from, None);
+        self.advance();
     }
 
     /// Input and language to resume a partial translation that has no job.

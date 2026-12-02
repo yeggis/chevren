@@ -1624,3 +1624,107 @@ async fn clear_cache_refuses_a_root_that_is_not_ours() {
     assert!(actor.shared.cleared.lock().unwrap()[0].is_err());
     assert!(other.path().join("v").exists());
 }
+
+// ---- translate-only jobs and pause-all (Plan 6a, task 6) ----
+
+#[tokio::test]
+async fn enqueue_keeps_per_job_direction() {
+    let (_rig, factory) = rig(0);
+    let (mut actor, _ended, _prx) = actor_with(factory);
+    actor
+        .command(Command::Enqueue {
+            input: crate::link::watch_url(A),
+            from: Some("tr".into()),
+            to: Some("en".into()),
+        })
+        .await;
+    let j = actor.queue.get(A).expect("queued job");
+    assert_eq!(j.meta.lang, "en");
+    assert_eq!(j.meta.from.as_deref(), Some("tr"));
+    // Translate only: nothing is played.
+    assert!(actor.watched.is_none());
+    assert_eq!(
+        actor.active.as_ref().map(|a| a.kind),
+        Some(Kind::Background)
+    );
+    // Without a direction the configured languages apply.
+    actor
+        .command(Command::Enqueue {
+            input: crate::link::watch_url(B),
+            from: None,
+            to: None,
+        })
+        .await;
+    let cfg = Config::load_or_init(&actor.deps.config_path).unwrap_or_default();
+    let j = actor.queue.get(B).unwrap();
+    assert_eq!(j.meta.lang, cfg.target_lang);
+    assert_eq!(j.meta.from, None);
+    assert_eq!(j.meta.state, JobState::Queued);
+    actor.stop_run().await;
+}
+
+#[test]
+fn enqueue_without_video_id_reports_error() {
+    let (_rig, factory) = rig(0);
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    s.send(Command::Enqueue {
+        input: "https://example.com/x".into(),
+        from: None,
+        to: None,
+    });
+    s.flush();
+    assert!(s.jobs().is_empty());
+    assert_eq!(s.take_notices(), [text::ENQUEUE_NO_ID.to_string()]);
+    assert!(s.take_notices().is_empty());
+}
+
+#[test]
+fn enqueue_through_session_queues_job() {
+    let (rig, engine, factory, started_rx) = gate_rig(6, 100);
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    s.send(Command::Enqueue {
+        input: crate::link::watch_url(A),
+        from: None,
+        to: None,
+    });
+    assert_eq!(started(&started_rx), 1);
+    s.flush();
+    assert_eq!(state_of(&s, A), Some(JobState::Running));
+    assert!(s.take_notices().is_empty());
+    // No player was opened for it.
+    assert!(rig.log.lock().unwrap().is_empty());
+    assert_eq!(engine.max_in_flight.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn can_play_is_not_no_play() {
+    let (_r, f) = rig(0);
+    assert!(Session::start(f, eframe::egui::Context::default(), false).can_play());
+    let (_r, f) = rig(0);
+    assert!(!Session::start(f, eframe::egui::Context::default(), true).can_play());
+}
+
+#[test]
+fn pause_all_through_session_pauses_watched_and_queued() {
+    let (rig, engine, factory, started_rx) = gate_rig(6, 100);
+    seed(&rig.cache, B, JobState::Queued, 5);
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    assert_eq!(started(&started_rx), 1);
+    s.send(open("vid1"));
+    assert_eq!(started(&started_rx), 2);
+    s.flush();
+    assert_eq!(state_of(&s, "vid1"), Some(JobState::Running));
+    assert_eq!(state_of(&s, B), Some(JobState::Queued));
+    s.send(Command::PauseAll);
+    s.flush();
+    assert_eq!(state_of(&s, "vid1"), Some(JobState::Paused));
+    assert_eq!(state_of(&s, B), Some(JobState::Paused));
+    assert_eq!(engine.in_flight.load(Ordering::SeqCst), 0);
+    // The window's player was not told to stop, and nothing else woke up.
+    assert!(
+        !s.take_player_commands()
+            .iter()
+            .any(|c| matches!(c, PlayerCommand::Stop))
+    );
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
+}
