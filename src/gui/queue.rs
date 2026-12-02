@@ -26,18 +26,6 @@ pub struct Queue {
     dirty: Vec<String>,
 }
 
-/// The input to re-run a cached video with: the YouTube watch URL for an
-/// 11-char id, otherwise the meta's source (file name / URL), else the id.
-fn input_for(l: &Listing) -> String {
-    if crate::link::is_video_id(&l.id) {
-        return format!("https://www.youtube.com/watch?v={}", l.id);
-    }
-    match &l.meta {
-        Some(m) if !m.source.is_empty() => m.source.clone(),
-        _ => l.id.clone(),
-    }
-}
-
 impl Queue {
     /// Jobs found in the cache; a `Running` job (the app died) becomes
     /// `Queued`, keeping its place.
@@ -45,6 +33,10 @@ impl Queue {
         let mut q = Queue::default();
         for l in listing {
             let Some(meta) = &l.job else { continue };
+            // No way to re-run it (local file without a stored source): skip.
+            let Some(input) = crate::gui::launcher::open_input(l) else {
+                continue;
+            };
             let mut meta = meta.clone();
             if meta.state == JobState::Running {
                 meta.state = JobState::Queued;
@@ -52,7 +44,7 @@ impl Queue {
             }
             q.jobs.push(Job {
                 video_id: l.id.clone(),
-                input: input_for(l),
+                input,
                 meta,
             });
         }
@@ -361,23 +353,26 @@ mod tests {
 
     #[test]
     fn startup_running_becomes_queued_in_seq_order() {
+        let (x, y) = ("xxxxxxxxxx1", "yyyyyyyyyy1");
         let rows = vec![
-            listing("x", Some(jm(JobState::Running, 5))),
+            listing(x, Some(jm(JobState::Running, 5))),
             listing("none", None),
-            listing("y", Some(jm(JobState::Running, 2))),
+            listing(y, Some(jm(JobState::Running, 2))),
             listing("dddddddddd1", Some(jm(JobState::Paused, 3))),
+            // A local file without a stored source cannot be re-run.
+            listing("local", Some(jm(JobState::Queued, 1))),
         ];
         let mut q = Queue::from_cache(&rows);
-        assert_eq!(state(&q, "x"), JobState::Queued);
-        assert_eq!(state(&q, "y"), JobState::Queued);
-        assert_eq!(q.next(), Next::Start("y".into()));
+        assert_eq!(state(&q, x), JobState::Queued);
+        assert_eq!(state(&q, y), JobState::Queued);
+        assert!(q.get("local").is_none());
+        assert_eq!(q.next(), Next::Start(y.into()));
         assert_eq!(
             q.get("dddddddddd1").unwrap().input,
             "https://www.youtube.com/watch?v=dddddddddd1"
         );
-        assert_eq!(q.get("x").unwrap().input, "x");
         let ch: Vec<_> = q.changed().into_iter().map(|(i, _)| i).collect();
-        assert_eq!(ch, ["x", "y"]);
+        assert_eq!(ch, [x, y]);
     }
 
     #[test]
