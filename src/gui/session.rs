@@ -255,7 +255,11 @@ pub fn embedded_player(handle: PlayerHandle, socket: PathBuf, attach: AttachFn) 
                 // window's player gives no reason, so ask yt-dlp.
                 let load_failed = failed.load(Ordering::Acquire);
                 if super::youtube_ui::should_probe(&media, load_failed) {
-                    let r = crate::source::auth::probe(&crate::source::auth::current()).await;
+                    let r = crate::source::auth::probe_within(
+                        &crate::source::auth::current(),
+                        super::youtube_ui::LOAD_PROBE_LIMIT,
+                    )
+                    .await;
                     if let Some(e) = super::youtube_ui::event_for_probe(&r) {
                         handle.sink.push(e);
                     }

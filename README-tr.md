@@ -271,21 +271,7 @@ profile = "/home/sen/.config/zen/xxxx.Default"  # isteğe bağlı; Firefox ailes
 label = "Zen"                # yalnız mesajlarda görünür
 ```
 
-`CHEVREN_DEBUG=1` yalnız etiketi yazar ("tarayıcı oturumu: Zen"), hiçbir yol yazmaz. Pencereden de ayarlanır (Ayarlar, YouTube oturumu). YouTube giriş ister ve oturum kapalıysa pencere bir kez sorar ("YouTube giriş istiyor": bulunan ilk profili kullan, başkasını seç ya da "Hayır"); evet denirse aynı video yeniden açılır. Hayır dediysen ya da oturum açıkken engel sürerse yalnız Ayarlar düğmeli bir hata satırı çıkar.
-
-## YouTube oturumu
-
-YouTube bazen "Sign in to confirm you're not a bot" der. chevren, isteğin geçmesi için yt-dlp ve mpv'ye tarayıcı oturumunu verebilir. Çerezleri kendisi okumaz ya da kopyalamaz; yalnız tarayıcı adını (ya da çerez dosyası yolunu) argüman olarak iletir, yol hiçbir günlüğe girmez. `app.toml` içinde:
-
-```toml
-[youtube]
-kind = "browser"          # ya da "cookies_file" ve path = "/mutlak/cookies.txt"; varsayılan "off"
-browser = "firefox"       # firefox, chrome, chromium, brave, vivaldi, edge
-profile = "/home/ben/.config/zen/xxxx.Default"   # isteğe bağlı; Firefox ailesinde mutlak profil klasörü
-label = "Zen"             # günlükte görünen ad
-```
-
-YouTube yine de giriş isterse çalıştırma "YouTube giriş istiyor" diyerek durur. `CHEVREN_DEBUG=1` yalnız etiketi basar (`tarayıcı oturumu: Zen`). Penceredeki gömülü oynatıcı ayarı açılışta okur.
+`CHEVREN_DEBUG=1` yalnız etiketi yazar ("tarayıcı oturumu: Zen"), hiçbir yol yazmaz. Pencereden de ayarlanır (Ayarlar, YouTube oturumu). YouTube giriş ister ve oturum kapalıysa pencere bir kez sorar ("YouTube giriş istiyor": bulunan ilk profili kullan, başkasını seç ya da "Hayır"); evet denirse aynı video yeniden açılır. Hayır dediysen ya da oturum açıkken engel sürerse yalnız Ayarlar düğmeli bir hata satırı çıkar. Penceredeki gömülü oynatıcı ayarı her yüklemede okur. Başarısız bir YouTube yüklemesi engel için 8 saniye içinde denetlenir.
 
 ## Pano izleyici
 

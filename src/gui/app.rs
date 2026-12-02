@@ -143,6 +143,8 @@ struct GuiApp {
     last_open: Option<Command>,
     /// The YouTube block's follow-up (error text, the one-time question).
     sign_in: SignInFlow,
+    /// "Kullan" waiting for its save: the session and the command to reopen.
+    pending_use: Option<(crate::source::auth::YoutubeAuth, Option<Command>)>,
 }
 
 /// `Aa` changes are written this long after the last one (a drag is one write).
@@ -336,6 +338,7 @@ impl GuiApp {
             rows_at: Instant::now(),
             last_open: None,
             sign_in: SignInFlow::default(),
+            pending_use: None,
         };
         app.status = default_status(&app.playback);
         if let Some(input) = start {
@@ -970,27 +973,33 @@ impl GuiApp {
     /// The one-time "use your browser's YouTube session?" question, and what
     /// its answer does: save (off the UI thread), and open the same video again.
     fn sign_in_question(&mut self, ctx: &egui::Context) {
-        if self.sign_in.poll_save() == Some(false) {
-            self.launcher.set_error(text::SET_SAVE_FAILED);
+        if let Some(ok) = self.sign_in.poll_save() {
+            match self.pending_use.take() {
+                // The session counts only once it is on disk.
+                Some((a, again)) if ok => {
+                    if a.validate().is_ok() {
+                        crate::source::auth::set_current(a);
+                    }
+                    if let Some(cmd) = again {
+                        self.send_open(cmd);
+                    }
+                }
+                _ if !ok => self.launcher.set_error(text::SET_SAVE_FAILED),
+                _ => {}
+            }
         }
         let path = AppSettings::path_beside(&self.config_path);
         match self.sign_in.show(ctx) {
             Some(Answer::Use(a)) => {
-                if a.validate().is_ok() {
-                    crate::source::auth::set_current(a.clone());
-                }
-                let again = self.last_open.clone();
+                self.pending_use = Some((a.clone(), self.last_open.clone()));
                 let rx = save_in_background(ctx, path, move |cur| accept_sign_in(cur, a, None).0);
                 self.sign_in.saving(rx);
-                if let Some(cmd) = again {
-                    self.send_open(cmd);
-                }
             }
             Some(Answer::No) => {
                 let rx = save_in_background(ctx, path, decline_sign_in);
                 self.sign_in.saving(rx);
             }
-            None => {}
+            Some(Answer::Dismiss) | None => {}
         }
     }
 

@@ -189,7 +189,16 @@ fn probe_args(a: &YoutubeAuth) -> Vec<String> {
 
 /// Makes one yt-dlp request with the session and reports how it went.
 pub async fn probe(a: &YoutubeAuth) -> ProbeResult {
-    probe_with("yt-dlp", &[], a, std::time::Duration::from_secs(30)).await
+    probe_within(a, PROBE_LIMIT).await
+}
+
+/// The Settings test waits this long.
+pub const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// As [`probe`], with the caller's time limit (a failed video load must
+/// reach the user quickly).
+pub async fn probe_within(a: &YoutubeAuth, limit: std::time::Duration) -> ProbeResult {
+    probe_with("yt-dlp", &[], a, limit).await
 }
 
 /// `pre_args` go before the yt-dlp arguments (tests run a script as

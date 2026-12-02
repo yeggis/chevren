@@ -57,6 +57,10 @@ pub fn is_sign_in_text(message: &str) -> bool {
     message == crate::messages::ERR_YT_SIGN_IN || message == text::YT_SESSION_FAILED
 }
 
+/// How long a failed embedded load waits for the block check before the
+/// user sees the load error.
+pub const LOAD_PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// After a failed embedded load, ask yt-dlp why: only for YouTube links.
 pub fn should_probe(input: &str, load_failed: bool) -> bool {
     load_failed && crate::source::youtube::video_id_from_url(input).is_some()
@@ -402,6 +406,8 @@ impl YoutubeForm {
 pub enum Answer {
     Use(YoutubeAuth),
     No,
+    /// Esc or a click outside: closes without remembering anything.
+    Dismiss,
 }
 
 enum Flow {
@@ -543,8 +549,10 @@ impl SignInFlow {
         });
         let answer = if yes {
             profiles.get(*selected).map(|p| Answer::Use(p.auth.clone()))
-        } else if no || m.should_close() {
+        } else if no {
             Some(Answer::No)
+        } else if m.should_close() {
+            Some(Answer::Dismiss)
         } else {
             None
         };
@@ -631,6 +639,12 @@ mod tests {
         assert!(!should_probe(yt, false));
         assert!(!should_probe("/home/u/video.mp4", true));
         assert!(!should_probe("https://example.com/v.mp4", true));
+    }
+
+    #[test]
+    fn the_load_check_is_shorter_than_the_settings_test() {
+        assert_eq!(LOAD_PROBE_LIMIT, std::time::Duration::from_secs(8));
+        assert!(LOAD_PROBE_LIMIT < auth::PROBE_LIMIT);
     }
 
     #[test]

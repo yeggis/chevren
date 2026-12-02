@@ -271,21 +271,7 @@ profile = "/home/you/.config/zen/xxxx.Default"  # optional; Firefox family: abso
 label = "Zen"                # only shown in messages
 ```
 
-With `CHEVREN_DEBUG=1` only the label is printed ("tarayıcı oturumu: Zen"), never a path. You can also set it in the window (Settings, YouTube session). When YouTube asks for sign-in and no session is on, the window asks once ("YouTube giriş istiyor": use the first profile found, pick another, or "Hayır") and, on yes, opens the same video again. If you said no, or a session is on and YouTube still blocks, only an error line with a Settings button shows.
-
-## YouTube session
-
-YouTube sometimes answers "Sign in to confirm you're not a bot". chevren can hand yt-dlp and mpv your browser's session so the request passes. chevren never reads or copies cookies itself; it only passes the browser name (or a cookies file path) as an argument, and the path never appears in logs. In `app.toml`:
-
-```toml
-[youtube]
-kind = "browser"          # or "cookies_file" with path = "/abs/cookies.txt"; "off" is the default
-browser = "firefox"       # firefox, chrome, chromium, brave, vivaldi, edge
-profile = "/home/me/.config/zen/xxxx.Default"   # optional; Firefox family: absolute profile folder
-label = "Zen"             # shown in logs
-```
-
-When YouTube still asks for sign-in, the run stops with "YouTube giriş istiyor". `CHEVREN_DEBUG=1` prints only the label (`tarayıcı oturumu: Zen`). The window's embedded player reads the setting when it starts.
+With `CHEVREN_DEBUG=1` only the label is printed ("tarayıcı oturumu: Zen"), never a path. You can also set it in the window (Settings, YouTube session). When YouTube asks for sign-in and no session is on, the window asks once ("YouTube giriş istiyor": use the first profile found, pick another, or "Hayır") and, on yes, opens the same video again. If you said no, or a session is on and YouTube still blocks, only an error line with a Settings button shows. The window's embedded player reads the setting at every load. A failed YouTube load is checked for the block within 8 seconds.
 
 ## Clipboard watcher
 
