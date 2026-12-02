@@ -1,4 +1,4 @@
-//! Headless PNG snapshots of the library screen (feature `ui-snapshots`).
+//! Headless PNG snapshots of every 6a screen and state (feature `ui-snapshots`).
 //! Run with `CHEVREN_SNAP_DIR=/abs/dir cargo test --features ui-snapshots
 //! ui_snapshots -- --ignored`. Real launcher drawing, real theme and fonts,
 //! fixed fake rows; no session, network or mpv.
@@ -12,45 +12,75 @@ use super::launcher::{DeleteAsk, Launcher, ListState};
 use super::screens::library::{self, Env};
 use super::screens::{jobs, quota};
 use super::session::JobView;
+use super::settings::{Downloads, Settings};
 use super::shell::{self, QuotaSummary, ShellState};
 use super::theme;
 use crate::cache::{JobState, Listing, Meta};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
-    Full,
+    Default,
     Empty,
     Loading,
-    /// A card's `⋯` menu open (Task 8).
-    CardMenu,
+    /// A card's `⋯` menu open.
+    Menu,
     /// The İzle ⌄ menu open, with a clipboard offer.
-    WatchMenu,
+    WatchOptions,
     /// The per-language delete dialog.
-    DeleteDialog,
+    Delete,
     /// The İşler page with fake jobs.
     Jobs,
     /// The Kota page with fake usage.
     Quota,
+    /// The old settings page inside the new shell.
+    ShellSettings,
+    /// Library over a bright test pattern with the window background at 60 %.
+    Alpha60,
 }
 
-const SIZES: [(u32, u32, &str, Mode); 16] = [
-    (1900, 1080, "jobs-1900.png", Mode::Jobs),
-    (1100, 900, "jobs-1100.png", Mode::Jobs),
-    (700, 900, "jobs-700.png", Mode::Jobs),
-    (1900, 1080, "quota-1900.png", Mode::Quota),
-    (1100, 760, "quota-1100.png", Mode::Quota),
-    (700, 1100, "quota-700.png", Mode::Quota),
-    (1100, 760, "menu-card-1100.png", Mode::CardMenu),
-    (1100, 760, "watch-menu-1100.png", Mode::WatchMenu),
-    (700, 760, "watch-menu-700.png", Mode::WatchMenu),
-    (1100, 760, "delete-dialog-1100.png", Mode::DeleteDialog),
-    (700, 760, "delete-dialog-700.png", Mode::DeleteDialog),
-    (1900, 1100, "library-1900.png", Mode::Full),
-    (1100, 900, "library-1100.png", Mode::Full),
-    (700, 900, "library-700.png", Mode::Full),
-    (1100, 760, "library-1100-empty.png", Mode::Empty),
-    (1100, 760, "library-1100-loading.png", Mode::Loading),
+/// File-name stem of each snapshot state: `<screen>-<state>`.
+const STATES: [(&str, Mode); 10] = [
+    ("library-default", Mode::Default),
+    ("library-empty", Mode::Empty),
+    ("library-loading", Mode::Loading),
+    ("library-menu", Mode::Menu),
+    ("library-watch-options", Mode::WatchOptions),
+    ("library-delete", Mode::Delete),
+    ("jobs-default", Mode::Jobs),
+    ("quota-default", Mode::Quota),
+    ("shell-settings", Mode::ShellSettings),
+    ("library-default-alpha60", Mode::Alpha60),
 ];
+
+/// Window sizes (spec §8): wide, medium, narrow.
+const WIDTHS: [(u32, u32); 3] = [(1900, 1080), (1100, 760), (700, 640)];
+
+/// A bright checkerboard painted under everything, so a translucent window
+/// background shows what it lets through.
+fn checkerboard(ctx: &egui::Context) {
+    let p = ctx.layer_painter(egui::LayerId::background());
+    let r = ctx.screen_rect();
+    let cell = 48.0;
+    let (c1, c2) = (
+        Color32::from_rgb(0xFF, 0xB0, 0x20),
+        Color32::from_rgb(0xF2, 0xF2, 0xF2),
+    );
+    let (nx, ny) = (
+        (r.width() / cell).ceil() as i32,
+        (r.height() / cell).ceil() as i32,
+    );
+    for y in 0..ny {
+        for x in 0..nx {
+            let col = if (x + y) % 2 == 0 { c1 } else { c2 };
+            let min = r.min + egui::vec2(x as f32 * cell, y as f32 * cell);
+            p.rect_filled(
+                egui::Rect::from_min_size(min, egui::vec2(cell, cell)),
+                0.0,
+                col,
+            );
+        }
+    }
+}
 
 fn row(id: &str, title: &str, dur: u64, covered: u64, complete: bool) -> Listing {
     Listing {
@@ -321,118 +351,145 @@ fn ui_snapshots() {
         std::env::var("CHEVREN_SNAP_DIR").expect("set CHEVREN_SNAP_DIR to an absolute directory"),
     );
     std::fs::create_dir_all(&dir).expect("create snapshot dir");
-    let tokens = theme::Tokens::for_mode(true);
-    for (w, h, name, mode) in SIZES {
-        let (mut rows, mut jobs) = if mode == Mode::Jobs {
-            job_rows()
-        } else {
-            rows()
-        };
-        if mode == Mode::Empty || mode == Mode::Loading {
-            rows.clear();
-            jobs.clear();
-        }
-        let mut launcher: Option<Launcher> = None;
-        let mut installed = false;
-        let mut shell_state = ShellState::default();
-        let mut harness = Harness::builder()
-            .with_size(egui::vec2(w as f32, h as f32))
-            .with_pixels_per_point(1.0)
-            .wgpu()
-            .build_ui(move |ui| {
-                // The app installs theme and fonts before its first frame;
-                // here frame 0 does it and the next ones draw.
-                if !installed {
-                    installed = true;
-                    theme::install(ui.ctx(), &tokens, true);
-                    ui.ctx().request_repaint();
-                    return;
-                }
-                let l = launcher.get_or_insert_with(|| {
-                    let thumbs: HashMap<_, _> = rows
-                        .iter()
-                        .enumerate()
-                        .map(|(i, r)| {
-                            let tex = ui.ctx().load_texture(
-                                format!("snap-{}", r.id),
-                                placeholder(i as u8 + 1),
-                                Default::default(),
-                            );
-                            (r.id.clone(), Some(tex))
-                        })
-                        .collect();
-                    let state = if mode == Mode::Loading {
-                        ListState::Loading
-                    } else {
-                        ListState::Ready
-                    };
-                    let mut l = Launcher::for_snapshot(rows.clone(), thumbs, HashMap::new(), state);
-                    match mode {
-                        Mode::CardMenu => l.menu_for = Some("bbbbbbbbbbb".to_string()),
-                        Mode::WatchMenu => {
-                            l.watch_open = true;
-                            l.set_clipboard_for_snapshot("rWqTvYb1mZk");
-                        }
-                        Mode::DeleteDialog => {
-                            l.confirm_delete = Some(DeleteAsk::for_row(&rows[1]));
-                        }
-                        _ => {}
+    // Settings read and write beside this path; keep it away from the real one.
+    let scratch =
+        std::env::temp_dir().join(format!("chevren-snap-settings-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).expect("scratch dir");
+    for (stem, mode) in STATES {
+        for (w, h) in WIDTHS {
+            let name = format!("{stem}-{w}.png");
+            let tokens = if mode == Mode::Alpha60 {
+                theme::Tokens::dark().with_bg_alpha(0.6)
+            } else {
+                theme::Tokens::for_mode(true)
+            };
+            let (mut rows, mut jobs) = if mode == Mode::Jobs {
+                job_rows()
+            } else {
+                rows()
+            };
+            if mode == Mode::Empty || mode == Mode::Loading {
+                rows.clear();
+                jobs.clear();
+            }
+            let scratch = scratch.clone();
+            let mut launcher: Option<Launcher> = None;
+            let mut settings: Option<Settings> = None;
+            let mut downloads = Downloads::default();
+            let mut installed = false;
+            let mut shell_state = ShellState::default();
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(w as f32, h as f32))
+                .with_pixels_per_point(1.0)
+                .wgpu()
+                .build_ui(move |ui| {
+                    // The app installs theme and fonts before its first frame;
+                    // here frame 0 does it and the next ones draw.
+                    if !installed {
+                        installed = true;
+                        theme::install(ui.ctx(), &tokens, true);
+                        ui.ctx().request_repaint();
+                        return;
                     }
-                    l
-                });
-                // Like app.rs: the shell's sidebar, then a CentralPanel with
-                // the bg fill and no margin.
-                let ctx = ui.ctx().clone();
-                let quota = Some(QuotaSummary {
-                    model: "Gemini 2.5 Flash-Lite".to_string(),
-                    left: Some(412),
-                    total: Some(500),
-                });
-                shell_state.route = match mode {
-                    Mode::Jobs => shell::Route::Jobs,
-                    Mode::Quota => shell::Route::Quota,
-                    _ => shell::Route::Library,
-                };
-                shell::show(&ctx, &tokens, &mut shell_state, 2, quota);
-                if mode == Mode::Jobs {
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::new().fill(tokens.bg))
-                        .show(&ctx, |ui| {
-                            let env = jobs::Env {
-                                jobs: &jobs,
-                                model: Some("Gemini 2.5 Flash-Lite"),
-                            };
-                            jobs::show(l, ui, &tokens, &env);
-                        });
-                    return;
-                }
-                if mode == Mode::Quota {
-                    let usage = fake_usage();
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::new().fill(tokens.bg))
-                        .show(&ctx, |ui| quota::show(ui, &tokens, Some(&usage)));
-                    return;
-                }
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(tokens.bg))
-                    .show(&ctx, |ui| {
-                        let langs = (None, None);
-                        let default_dir = ("en".to_string(), "tr".to_string());
-                        let env = Env {
-                            jobs: &jobs,
-                            can_play: true,
-                            langs: &langs,
-                            default_dir: &default_dir,
+                    let l = launcher.get_or_insert_with(|| {
+                        let thumbs: HashMap<_, _> = rows
+                            .iter()
+                            .enumerate()
+                            .map(|(i, r)| {
+                                let tex = ui.ctx().load_texture(
+                                    format!("snap-{}", r.id),
+                                    placeholder(i as u8 + 1),
+                                    Default::default(),
+                                );
+                                (r.id.clone(), Some(tex))
+                            })
+                            .collect();
+                        let state = if mode == Mode::Loading {
+                            ListState::Loading
+                        } else {
+                            ListState::Ready
                         };
-                        library::show(l, ui, &tokens, &env);
+                        let mut l =
+                            Launcher::for_snapshot(rows.clone(), thumbs, HashMap::new(), state);
+                        match mode {
+                            Mode::Menu => l.menu_for = Some("bbbbbbbbbbb".to_string()),
+                            Mode::WatchOptions => {
+                                l.watch_open = true;
+                                l.set_clipboard_for_snapshot("rWqTvYb1mZk");
+                            }
+                            Mode::Delete => {
+                                l.confirm_delete = Some(DeleteAsk::for_row(&rows[1]));
+                            }
+                            _ => {}
+                        }
+                        l
                     });
-            });
-        if matches!(mode, Mode::CardMenu | Mode::WatchMenu | Mode::DeleteDialog) {
+                    let ctx = ui.ctx().clone();
+                    if mode == Mode::Alpha60 {
+                        checkerboard(&ctx);
+                    }
+                    // Like app.rs: the shell's sidebar, then a CentralPanel
+                    // with the bg fill and no margin.
+                    let quota = Some(QuotaSummary {
+                        model: "Gemini 2.5 Flash-Lite".to_string(),
+                        left: Some(412),
+                        total: Some(500),
+                    });
+                    shell_state.route = match mode {
+                        Mode::Jobs => shell::Route::Jobs,
+                        Mode::Quota => shell::Route::Quota,
+                        Mode::ShellSettings => shell::Route::Settings,
+                        _ => shell::Route::Library,
+                    };
+                    shell::show(&ctx, &tokens, &mut shell_state, 2, quota);
+                    let panel =
+                        || egui::CentralPanel::default().frame(egui::Frame::new().fill(tokens.bg));
+                    match mode {
+                        Mode::Jobs => {
+                            panel().show(&ctx, |ui| {
+                                let env = jobs::Env {
+                                    jobs: &jobs,
+                                    model: Some("Gemini 2.5 Flash-Lite"),
+                                };
+                                jobs::show(l, ui, &tokens, &env);
+                            });
+                        }
+                        Mode::Quota => {
+                            let usage = fake_usage();
+                            panel().show(&ctx, |ui| quota::show(ui, &tokens, Some(&usage)));
+                        }
+                        Mode::ShellSettings => {
+                            let page = settings.get_or_insert_with(|| {
+                                let mut s = Settings::new(
+                                    scratch.join("config.toml"),
+                                    scratch.join("cache"),
+                                );
+                                s.entered();
+                                s
+                            });
+                            panel().show(&ctx, |ui| {
+                                page.show(ui, &tokens, &mut downloads);
+                            });
+                        }
+                        _ => {
+                            panel().show(&ctx, |ui| {
+                                let langs = (None, None);
+                                let default_dir = ("en".to_string(), "tr".to_string());
+                                let env = Env {
+                                    jobs: &jobs,
+                                    can_play: true,
+                                    langs: &langs,
+                                    default_dir: &default_dir,
+                                };
+                                library::show(l, ui, &tokens, &env);
+                            });
+                        }
+                    }
+                });
             harness.run_steps(8);
-        } else {
-            harness.run();
+            let img = harness.render().expect("render");
+            img.save(dir.join(&name)).expect("save png");
         }
-        let img = harness.render().expect("render");
-        img.save(dir.join(name)).expect("save png");
     }
+    let _ = std::fs::remove_dir_all(&scratch);
 }

@@ -44,7 +44,7 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
   `mkdir -p .cargo && printf '[env]\nWHISPER_DONT_GENERATE_BINDINGS = "1"\n' > .cargo/config.toml`
   (whisper-rs-sys build.rs değişkeni *herhangi bir değerle* tanımlıysa hazır bağlamaları kullanır; CI'da tanımlı olmamalı.) libclang kuruluysa dosyayı oluşturma.
 - Hata ayıklama: `CHEVREN_DEBUG=1` (motor çağrıları, istek özeti, ses yeniden bağlanma; anahtar asla).
-- UI görüntüsü (pencere yok, wgpu/Vulkan gerekir): `CHEVREN_SNAP_DIR=/mutlak/dizin cargo test --features gui,ui-snapshots ui_snapshots -- --ignored` kütüphane ekranını 1900/1100/700 genişlikte `library-*.png` yazar; sahte satırlar `src/gui/snapshots.rs`.
+- UI görüntüsü (pencere yok, wgpu/Vulkan gerekir): `CHEVREN_SNAP_DIR=/mutlak/dizin cargo test --features gui,ui-snapshots ui_snapshots -- --ignored` her ekran/durumu 1900×1080, 1100×760, 700×640'ta `<ekran>-<durum>-<genişlik>.png` yazar (`library-default|empty|loading|menu|watch-options|delete|default-alpha60`, `jobs-default`, `quota-default`, `shell-settings`; 10 durum × 3 = 30 dosya); sahte satırlar `src/gui/snapshots.rs`.
 
 ## Kurallar (tekrarlanan hatalardan)
 - Aynı hata ikinci kez olursa buraya tek satırlık kural ekle.
