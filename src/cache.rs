@@ -402,6 +402,10 @@ impl Cache {
     /// Read-modify-write of an existing `meta.json` under a process-wide
     /// lock, so concurrent writers never lose each other's fields. A video
     /// without `meta.json` is `NotFound`.
+    ///
+    /// The lock is per process only (another chevren process is not
+    /// excluded), and `f` must not call back into the cache: that would
+    /// deadlock on the same lock.
     pub fn update_meta(&self, video_id: &str, f: impl FnOnce(&mut Meta)) -> io::Result<()> {
         self.modify_meta(video_id, false, f)
     }
@@ -434,7 +438,16 @@ impl Cache {
 
     /// Saves the video length in seconds (meta must exist).
     pub fn set_duration(&self, video_id: &str, secs: u64) -> io::Result<()> {
-        self.update_meta(video_id, |m| m.duration_secs = Some(secs))
+        let _guard = META_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut m) = self.read_meta(video_id) else {
+            return Err(not_found(messages::err_cache_not_found(video_id)));
+        };
+        if m.duration_secs == Some(secs) {
+            return Ok(());
+        }
+        m.duration_secs = Some(secs);
+        let json = serde_json::to_vec_pretty(&m).map_err(io::Error::other)?;
+        write_atomic(&self.meta_path(video_id), &json)
     }
 
     /// Saves how many seconds of `lang` are translated (meta must exist).
@@ -566,10 +579,15 @@ impl Cache {
         if files.is_empty() {
             return Err(not_found(messages::err_cache_no_lang(video_id, lang)));
         }
-        if let Some(mut m) = self.read_meta(video_id) {
+        match self.update_meta(video_id, |m| {
             m.kinds.remove(lang);
-            let json = serde_json::to_vec_pretty(&m).map_err(io::Error::other)?;
-            write_atomic(&self.meta_path(video_id), &json)?;
+            m.covered_secs.remove(lang);
+            if m.job.as_ref().is_some_and(|j| j.lang == lang) {
+                m.job = None;
+            }
+        }) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
         Ok(Removed {
             whole_video: false,
@@ -1518,5 +1536,28 @@ mod gui_fields_tests {
         let l = l.iter().find(|l| l.id == "abcdefghijk").unwrap();
         assert_eq!(l.job.as_ref().unwrap().state, JobState::Queued);
         assert_eq!(l.covered_secs.get("tr"), Some(&9));
+    }
+
+    #[test]
+    fn rm_lang_clears_its_coverage_and_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path().to_path_buf());
+        cache
+            .write_meta("abcdefghijk", "t", "s", "tr", Some("auto"))
+            .unwrap();
+        cache
+            .write_meta("abcdefghijk", "t", "s", "de", Some("auto"))
+            .unwrap();
+        cache.set_coverage("abcdefghijk", "tr", 5).unwrap();
+        cache.set_coverage("abcdefghijk", "de", 6).unwrap();
+        cache.set_job("abcdefghijk", Some(job(1))).unwrap();
+        fs::write(cache.srt_path("abcdefghijk", "tr"), "x").unwrap();
+        cache.rm("abcdefghijk", Some("tr")).unwrap();
+        let m = cache.read_meta("abcdefghijk").unwrap();
+        assert!(m.job.is_none());
+        assert!(!m.covered_secs.contains_key("tr"));
+        assert!(!m.kinds.contains_key("tr"));
+        assert_eq!(m.covered_secs.get("de"), Some(&6));
+        assert!(m.kinds.contains_key("de"));
     }
 }

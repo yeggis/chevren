@@ -156,14 +156,14 @@ pub fn coverage_secs(ranges: &[(u64, u64)]) -> u64 {
             Some(c) if s <= c.1.saturating_add(COVERAGE_GAP_MS) => c.1 = c.1.max(e),
             _ => {
                 if let Some(c) = cur.take() {
-                    total += c.1 - c.0;
+                    total += c.1.saturating_sub(c.0);
                 }
                 cur = Some((s, e));
             }
         }
     }
     if let Some(c) = cur {
-        total += c.1 - c.0;
+        total += c.1.saturating_sub(c.0);
     }
     total / 1000
 }
@@ -190,6 +190,11 @@ mod tests {
             13
         );
         assert_eq!(coverage_secs(&[]), 0);
+    }
+
+    #[test]
+    fn coverage_inverted_range_counts_zero() {
+        assert_eq!(coverage_secs(&[(50_000, 40_000)]), 0);
     }
 
     #[test]
