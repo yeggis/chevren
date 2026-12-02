@@ -243,6 +243,16 @@ async fn download_image(url: &str, dest: &Path, needs_meta: bool) -> Result<(), 
     write_thumbnail(dest, &data, needs_meta).map_err(|e| fail(&e))
 }
 
+/// `https://` on youtube.com, www.youtube.com or m.youtube.com only (the link
+/// is opened in the browser, so nothing else may be stored).
+pub fn is_youtube_https(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    matches!(host, "youtube.com" | "www.youtube.com" | "m.youtube.com")
+}
+
 /// The channel id out of a `…/channel/<id>` link; `None` for handles,
 /// `/user/` links or anything else.
 pub fn channel_id_from_url(url: &str) -> Option<&str> {
@@ -603,7 +613,7 @@ impl Cache {
         url: Option<&str>,
     ) -> io::Result<()> {
         let name = name.filter(|n| !n.is_empty());
-        let url = url.filter(|u| !u.is_empty());
+        let url = url.filter(|u| is_youtube_https(u));
         if name.is_none() && url.is_none() {
             return Ok(());
         }
@@ -704,7 +714,10 @@ impl Cache {
             let thumbnail = in_folder(meta.as_ref().and_then(|m| m.thumbnail.as_deref()));
             let channel_avatar = in_folder(meta.as_ref().and_then(|m| m.channel_avatar.as_deref()));
             let channel_name = meta.as_ref().and_then(|m| m.channel_name.clone());
-            let channel_url = meta.as_ref().and_then(|m| m.channel_url.clone());
+            let channel_url = meta
+                .as_ref()
+                .and_then(|m| m.channel_url.clone())
+                .filter(|u| is_youtube_https(u));
             out.push(Listing {
                 id,
                 meta,
@@ -1722,11 +1735,47 @@ mod gui_fields_tests {
         let c = Cache::new(dir.path().to_path_buf());
         c.write_meta("abcdefghijk", "t", "s", "tr", None).unwrap();
         c.set_channel("abcdefghijk", Some("A"), None).unwrap();
-        c.set_channel("abcdefghijk", Some("B"), Some("https://x/channel/UC1"))
-            .unwrap();
+        c.set_channel(
+            "abcdefghijk",
+            Some("B"),
+            Some("https://www.youtube.com/channel/UC1"),
+        )
+        .unwrap();
         let m = c.read_meta("abcdefghijk").unwrap();
         assert_eq!(m.channel_name.as_deref(), Some("A"));
-        assert_eq!(m.channel_url.as_deref(), Some("https://x/channel/UC1"));
+        assert_eq!(
+            m.channel_url.as_deref(),
+            Some("https://www.youtube.com/channel/UC1")
+        );
+    }
+
+    #[test]
+    fn channel_url_must_be_youtube_https() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path().to_path_buf());
+        for (i, bad) in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "http://www.youtube.com/channel/UC1",
+            "https://evil.example/channel/UC1",
+            "https://www.youtube.com.evil.example/channel/UC1",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let id = format!("abcdefghij{i}");
+            c.write_meta(&id, "t", "s", "tr", None).unwrap();
+            c.set_channel(&id, Some("A"), Some(bad)).unwrap();
+            assert_eq!(c.read_meta(&id).unwrap().channel_url, None, "{bad}");
+        }
+        c.write_meta("abcdefghijk", "t", "s", "tr", None).unwrap();
+        c.set_channel(
+            "abcdefghijk",
+            None,
+            Some("https://m.youtube.com/channel/UC1"),
+        )
+        .unwrap();
+        assert!(c.read_meta("abcdefghijk").unwrap().channel_url.is_some());
     }
 
     #[test]
@@ -1752,8 +1801,12 @@ mod gui_fields_tests {
         let dir = tempfile::tempdir().unwrap();
         let c = Cache::new(dir.path().to_path_buf());
         c.write_meta("abcdefghijk", "t", "s", "tr", None).unwrap();
-        c.set_channel("abcdefghijk", Some("A"), Some("https://x/channel/UC1"))
-            .unwrap();
+        c.set_channel(
+            "abcdefghijk",
+            Some("A"),
+            Some("https://www.youtube.com/channel/UC1"),
+        )
+        .unwrap();
         c.set_channel_avatar("abcdefghijk").unwrap();
         assert_eq!(c.listing().unwrap()[0].channel_avatar, None);
         fs::write(c.channel_avatar_path("abcdefghijk"), b"x").unwrap();

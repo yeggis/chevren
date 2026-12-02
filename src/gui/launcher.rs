@@ -364,14 +364,15 @@ fn spawn_thumbs(ctx: &egui::Context, cache: Cache, tx: Sender<Msg>) -> Sender<St
                     let _ = failed_fetches().insert(id.clone());
                 }
             }
-            if let Some(rt) = &rt {
-                fetch_avatar_once(rt, &cache, &id);
-            }
             let img = decode_thumbnail(&path);
-            if tx.send(Msg::Thumb(id, img)).is_err() {
+            if tx.send(Msg::Thumb(id.clone(), img)).is_err() {
                 return;
             }
             ctx.request_repaint();
+            // After the thumbnail, so a slow avatar never delays the cards.
+            if let Some(rt) = &rt {
+                fetch_avatar_once(rt, &cache, &id);
+            }
         }
     });
     req_tx

@@ -365,7 +365,6 @@ fn spawn_load(
     (guard, load)
 }
 
-/// Remembers the video length for the launcher (best effort).
 /// Keeps the channel next to the video's meta (first write wins).
 fn save_channel(cache: &Cache, info: &VideoInfo) {
     let _ = cache.set_channel(
@@ -375,6 +374,7 @@ fn save_channel(cache: &Cache, info: &VideoInfo) {
     );
 }
 
+/// Remembers the video length for the launcher (best effort).
 fn save_duration(cache: &Cache, video_id: &str, ms: Option<u64>) {
     if let Some(ms) = ms {
         let _ = cache.set_duration(video_id, ms / 1000);
