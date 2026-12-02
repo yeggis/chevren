@@ -147,7 +147,7 @@ fn ui_snapshots() {
                 // here frame 0 does it and the next ones draw.
                 if !installed {
                     installed = true;
-                    theme::install(ui.ctx(), true);
+                    theme::install(ui.ctx(), &tokens, true);
                     ui.ctx().request_repaint();
                     return;
                 }

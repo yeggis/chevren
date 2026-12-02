@@ -1192,7 +1192,7 @@ mod tests {
     #[test]
     fn status_labels_fit_the_smallest_card() {
         let ctx = egui::Context::default();
-        super::super::theme::install(&ctx, true);
+        super::super::theme::install(&ctx, &super::super::theme::Tokens::dark(), true);
         let mut checked = 0;
         let _ = ctx.run(Default::default(), |ctx| {
             let font = text::label_style().resolve(&ctx.style());

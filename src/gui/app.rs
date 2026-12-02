@@ -275,7 +275,8 @@ impl GuiApp {
         let settings = AppSettings::load(&AppSettings::path_beside(&Config::default_path()))
             .unwrap_or_default();
         let dark = is_dark(settings.theme, cc.egui_ctx.system_theme());
-        theme::install(&cc.egui_ctx, dark);
+        let tokens = theme::Tokens::for_mode(dark);
+        theme::install(&cc.egui_ctx, &tokens, dark);
 
         // The embedded player reads the session at every load.
         if settings.youtube.validate().is_ok() {
@@ -312,7 +313,7 @@ impl GuiApp {
             generation: None,
             forwarded,
             _single: guard,
-            tokens: theme::Tokens::for_mode(dark),
+            tokens,
             launcher,
             first_run,
             settings: None,
@@ -1009,8 +1010,8 @@ impl GuiApp {
     fn apply_settings(&mut self, ctx: &egui::Context) {
         let s = AppSettings::load(&AppSettings::path_beside(&self.config_path)).unwrap_or_default();
         let dark = is_dark(s.theme, ctx.system_theme());
-        theme::install(ctx, dark);
         self.tokens = theme::Tokens::for_mode(dark);
+        theme::install(ctx, &self.tokens, dark);
         self.reduce_motion = s.reduce_motion;
         // The embedded player reads the session at every load.
         if s.youtube.validate().is_ok() {
@@ -1099,6 +1100,10 @@ impl GuiApp {
 }
 
 impl eframe::App for GuiApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::clear_color(&self.tokens)
+    }
+
     fn on_exit(&mut self, _gl: Option<&glow::Context>) {
         self.flush_sub_save();
         // GL context is current here; free mpv's GL objects before it dies.
@@ -1222,7 +1227,9 @@ impl GuiApp {
         for c in cmds {
             self.apply(ctx, c);
         }
-        egui::CentralPanel::default().show(ctx, |_| {});
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(self.tokens.bg))
+            .show(ctx, |_| {});
     }
 }
 
@@ -1257,6 +1264,7 @@ pub fn run_gui_dev(start: Option<String>, dev_play: Option<String>) -> ExitCode 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("chevren")
+            .with_transparent(true)
             .with_inner_size([960.0, 540.0]),
         vsync: waits_for_vsync(on_wayland()),
         ..Default::default()

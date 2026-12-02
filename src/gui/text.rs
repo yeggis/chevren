@@ -20,18 +20,22 @@ pub fn section_style() -> TextStyle {
 pub fn label_style() -> TextStyle {
     TextStyle::Name("Label".into())
 }
+pub fn help_style() -> TextStyle {
+    TextStyle::Name("Help".into())
+}
 
-/// The type scale: (style, size, family). Title 22/600, Section 15/600,
-/// Body 14/400, Label 13/500, Small 13/400.
+/// The type scale: (style, size, family). Title 24/600, Section 15/600,
+/// Body 14/400, Label 13/500, Help 13/400, Small 13/400.
 pub fn scale() -> Vec<(TextStyle, FontId)> {
     let fam = |n: &str| FontFamily::Name(n.into());
     vec![
-        (title_style(), FontId::new(22.0, fam(FAMILY_SEMIBOLD))),
+        (title_style(), FontId::new(24.0, fam(FAMILY_SEMIBOLD))),
         (section_style(), FontId::new(15.0, fam(FAMILY_SEMIBOLD))),
         (TextStyle::Body, FontId::new(14.0, fam(FAMILY_REGULAR))),
         (TextStyle::Button, FontId::new(14.0, fam(FAMILY_MEDIUM))),
         (TextStyle::Heading, FontId::new(22.0, fam(FAMILY_SEMIBOLD))),
         (label_style(), FontId::new(13.0, fam(FAMILY_MEDIUM))),
+        (help_style(), FontId::new(13.0, fam(FAMILY_REGULAR))),
         (TextStyle::Small, FontId::new(13.0, fam(FAMILY_REGULAR))),
         (
             TextStyle::Monospace,
@@ -48,6 +52,9 @@ pub fn section(s: impl Into<String>) -> RichText {
 }
 pub fn label(s: impl Into<String>) -> RichText {
     RichText::new(s).text_style(label_style())
+}
+pub fn help(s: impl Into<String>) -> RichText {
+    RichText::new(s).text_style(help_style())
 }
 
 pub const URL_HINT: &str = "YouTube bağlantısını yapıştır";

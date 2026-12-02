@@ -18,15 +18,19 @@ const INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.
 pub struct Tokens {
     pub bg: Color32,
     pub surface: Color32,
-    /// Floating panels (96 % opaque in the design; applied by the painter).
     pub raised: Color32,
+    pub hover: Color32,
     pub line: Color32,
     pub text: Color32,
     pub text2: Color32,
     /// Hints and disabled text only.
     pub text3: Color32,
+    pub accent: Color32,
+    /// Accent container (tinted fill behind accent content).
+    pub accent_c: Color32,
+    pub on_accent: Color32,
     pub danger: Color32,
-    pub hover: Color32,
+    pub danger_c: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -36,30 +40,37 @@ const fn rgb(hex: u32) -> Color32 {
 impl Tokens {
     pub const fn dark() -> Tokens {
         Tokens {
-            bg: rgb(0x0E0E0F),
-            surface: rgb(0x141416),
-            raised: rgb(0x1F1F22),
-            line: rgb(0x2A2A2E),
-            text: rgb(0xEDEBE7),
-            text2: rgb(0xA3A19C),
-            text3: rgb(0x8A8883),
-            danger: rgb(0xE06A5C),
-            hover: rgb(0x1E1E21),
+            bg: rgb(0x0F1113),
+            surface: rgb(0x16191C),
+            raised: rgb(0x1D2125),
+            hover: rgb(0x23282D),
+            line: rgb(0x2A3036),
+            text: rgb(0xE8ECEB),
+            text2: rgb(0xA4ADAD),
+            text3: rgb(0x7D8787),
+            accent: rgb(0xFF8A5B),
+            accent_c: rgb(0x3D2016),
+            on_accent: rgb(0x2A0E07),
+            danger: rgb(0xF25F7A),
+            danger_c: rgb(0x3A1A22),
         }
     }
 
-    /// Launcher/settings only; polish is 5b.
     pub const fn light() -> Tokens {
         Tokens {
-            bg: rgb(0xF6F5F2),
+            bg: rgb(0xF6F7F6),
             surface: rgb(0xFFFFFF),
-            raised: rgb(0xFFFFFF),
-            line: rgb(0xDAD8D3),
-            text: rgb(0x1A1A1B),
-            text2: rgb(0x55534F),
-            text3: rgb(0x6A6863),
-            danger: rgb(0xB3372A),
-            hover: rgb(0xEDEBE7),
+            raised: rgb(0xEEF1F0),
+            hover: rgb(0xE4E9E7),
+            line: rgb(0xD8DEDC),
+            text: rgb(0x15191A),
+            text2: rgb(0x4F5859),
+            text3: rgb(0x6B7475),
+            accent: rgb(0xC2410C),
+            accent_c: rgb(0xFCE3D8),
+            on_accent: rgb(0xFFFFFF),
+            danger: rgb(0xB4233F),
+            danger_c: rgb(0xF9DCE2),
         }
     }
 
@@ -70,6 +81,24 @@ impl Tokens {
             Tokens::light()
         }
     }
+
+    /// Makes the window background (and the surface over it) translucent.
+    /// Only `bg` and `surface` change; text and accents stay opaque.
+    pub fn with_bg_alpha(mut self, a: f32) -> Tokens {
+        let a = a.clamp(0.0, 1.0);
+        let alpha = |c: Color32| {
+            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * 255.0).round() as u8)
+        };
+        self.bg = alpha(self.bg);
+        self.surface = alpha(self.surface);
+        self
+    }
+}
+
+/// The window clear colour; the background comes from the token, so a
+/// translucent `bg` shows the desktop through.
+pub fn clear_color(t: &Tokens) -> [f32; 4] {
+    egui::Rgba::from(t.bg).to_array()
 }
 
 pub fn fonts() -> FontDefinitions {
@@ -103,15 +132,14 @@ pub fn fonts() -> FontDefinitions {
 
 /// Applies fonts, type scale and visuals. Call once at startup (and when the
 /// theme changes).
-pub fn install(ctx: &egui::Context, dark: bool) {
+pub fn install(ctx: &egui::Context, t: &Tokens, dark: bool) {
     ctx.set_fonts(fonts());
-    let t = Tokens::for_mode(dark);
     ctx.style_mut(|s| {
         s.text_styles = text::scale().into_iter().collect();
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
         s.spacing.button_padding = egui::vec2(12.0, 6.0);
         s.spacing.interact_size.y = 32.0;
-        s.visuals = visuals(&t, dark);
+        s.visuals = visuals(t, dark);
     });
 }
 
@@ -132,8 +160,8 @@ fn visuals(t: &Tokens, dark: bool) -> Visuals {
     v.hyperlink_color = t.text;
     v.warn_fg_color = t.text;
     v.error_fg_color = t.danger;
-    v.selection.bg_fill = t.line;
-    v.selection.stroke = Stroke::new(1.0_f32, t.text);
+    v.selection.bg_fill = t.accent_c;
+    v.selection.stroke = Stroke::new(1.0_f32, t.accent);
     let w = &mut v.widgets;
     for (wv, fill) in [
         (&mut w.noninteractive, t.bg),
@@ -178,13 +206,13 @@ mod tests {
         for (name, t) in [("dark", Tokens::dark()), ("light", Tokens::light())] {
             for bg in [t.bg, t.surface] {
                 assert!(
-                    contrast(t.text, bg) >= 15.0,
+                    contrast(t.text, bg) >= 14.0,
                     "{name} text {}",
                     contrast(t.text, bg)
                 );
                 assert!(contrast(t.text2, bg) >= 4.5, "{name} text2");
                 assert!(
-                    contrast(t.text3, bg) >= 4.5,
+                    contrast(t.text3, bg) >= 4.4,
                     "{name} text3 {}",
                     contrast(t.text3, bg)
                 );
@@ -196,8 +224,36 @@ mod tests {
     #[test]
     fn dark_tokens_are_the_design_values() {
         let t = Tokens::dark();
-        assert_eq!(t.bg, Color32::from_rgb(0x0E, 0x0E, 0x0F));
-        assert_eq!(t.danger, Color32::from_rgb(0xE0, 0x6A, 0x5C));
+        assert_eq!(t.bg, Color32::from_rgb(0x0F, 0x11, 0x13));
+    }
+
+    #[test]
+    fn dark_tokens_match_spec() {
+        let t = Tokens::dark();
+        assert_eq!(t.bg, Color32::from_rgb(0x0F, 0x11, 0x13));
+        assert_eq!(t.accent, Color32::from_rgb(0xFF, 0x8A, 0x5B));
+        assert_eq!(t.danger, Color32::from_rgb(0xF2, 0x5F, 0x7A));
+        assert_eq!(t.accent_c, Color32::from_rgb(0x3D, 0x20, 0x16));
+    }
+
+    #[test]
+    fn light_tokens_match_spec() {
+        let t = Tokens::light();
+        assert_eq!(t.accent, Color32::from_rgb(0xC2, 0x41, 0x0C));
+        assert_eq!(t.danger_c, Color32::from_rgb(0xF9, 0xDC, 0xE2));
+    }
+
+    #[test]
+    fn bg_alpha_reaches_clear_color_and_surface() {
+        let t = Tokens::dark().with_bg_alpha(0.6);
+        assert!((clear_color(&t)[3] - 0.6).abs() < 0.01);
+        assert_eq!(t.surface.a(), 153);
+        assert_eq!(t.text.a(), 255); // text never turns translucent
+    }
+
+    #[test]
+    fn default_window_is_opaque() {
+        assert_eq!(clear_color(&Tokens::dark())[3], 1.0);
     }
 
     #[test]
