@@ -16,7 +16,6 @@ use super::text;
 use super::theme::Tokens;
 use crate::app_settings::{AppSettings, Theme};
 use crate::asr::model::{self, CATALOG, ModelInfo};
-use crate::cache::Cache;
 use crate::config::{Config, EngineConfig, EngineKind, Profile};
 
 const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com";
@@ -250,12 +249,6 @@ fn part_path(dir: &Path, info: &ModelInfo) -> PathBuf {
 /// Size of the half-downloaded file, 0 when there is none.
 pub fn partial_bytes(dir: &Path, info: &ModelInfo) -> u64 {
     std::fs::metadata(part_path(dir, info)).map_or(0, |m| m.len())
-}
-
-/// Clears every cached video under `root`, after the path guard.
-pub fn clear_cache(root: &Path) -> std::io::Result<usize> {
-    guard(root)?;
-    Cache::new(root.to_path_buf()).clear()
 }
 
 /// A key may be added once it passed the test, or when the test could not
@@ -680,6 +673,12 @@ impl Settings {
     /// Whether the user just confirmed "clear the cache" (once).
     pub fn take_clear_request(&mut self) -> bool {
         std::mem::take(&mut self.clear_request)
+    }
+
+    /// The window has no session to clear through: the button frees again.
+    pub fn clear_unavailable(&mut self) {
+        self.clearing = false;
+        self.say(text::SET_ACTION_FAILED, true);
     }
 
     /// The session's answer to the clear: videos removed, or the error.
@@ -1576,18 +1575,6 @@ mod tests {
         assert!(delete_speech_model(Path::new("models"), info).is_err());
         let dotted = tmp.path().join("chevren").join("..").join("other");
         assert!(delete_speech_model(&dotted, info).is_err());
-        assert!(clear_cache(&other).is_err());
-        assert!(clear_cache(Path::new("chevren-cache")).is_err());
-    }
-
-    #[test]
-    fn clearing_the_cache_keeps_the_root_and_counts() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("chevren");
-        std::fs::create_dir_all(root.join("abcdefghijk")).unwrap();
-        std::fs::create_dir_all(root.join(crate::cache::RUSTYPIPE_DIR)).unwrap();
-        assert_eq!(clear_cache(&root).unwrap(), 1);
-        assert!(root.exists() && root.join(crate::cache::RUSTYPIPE_DIR).exists());
     }
 
     fn page(dir: &Path) -> Settings {

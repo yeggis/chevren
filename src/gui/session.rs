@@ -934,6 +934,17 @@ impl Actor {
     /// no job outlives the cache it was working on (a queued one would start
     /// translating the cleared videos again).
     async fn clear_cache(&mut self) {
+        // The same path guard as `uninstall`: nothing is stopped or removed
+        // for a root that is not ours.
+        if !crate::uninstall::is_safe_target(self.deps.cache.root()) {
+            self.shared
+                .cleared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(Err(text::SET_ACTION_FAILED.to_string()));
+            self.handle.ctx.request_repaint();
+            return;
+        }
         self.stop_run().await;
         if self.watched.take().is_some() {
             self.handle.playhead.bump();
@@ -962,11 +973,6 @@ impl Actor {
         let Next::Start(id) = self.queue.next() else {
             return;
         };
-        if self.watched.as_deref() == Some(id.as_str()) {
-            // The video in the player ended its run unfinished: it goes on
-            // in the background once the player is left (`Close`).
-            return;
-        }
         let Some(job) = self.queue.get(&id).cloned() else {
             return;
         };
@@ -1000,8 +1006,8 @@ impl Actor {
                     self.fail_job(&st.job_id, msg);
                 }
                 // A watched run that ends unfinished (the player was closed,
-                // or the stream ended early) keeps its job `Running`: leaving
-                // the player hands it to the background.
+                // or the stream ended early) keeps its job `Running`: it is
+                // next, so `advance` goes on with it in the background now.
             }
             End::Failed => {
                 let msg = failure_message(&st.live);

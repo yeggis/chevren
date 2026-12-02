@@ -242,7 +242,7 @@ fn rig_engine(
     reached: mpsc::Receiver<usize>,
 ) -> (Rig, impl Fn(PlayerHandle) -> Deps + Send + 'static) {
     let dir = tempfile::tempdir().unwrap();
-    let cache = Cache::new(dir.path().join("cache"));
+    let cache = Cache::new(dir.path().join("chevren").join("cache"));
     let log = Arc::new(Mutex::new(Vec::new()));
     let infos: Arc<Mutex<Vec<String>>> = Arc::default();
     let (alive, max_alive) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -1456,7 +1456,7 @@ async fn close_keeps_unrelated_background_run() {
 }
 
 #[tokio::test]
-async fn watched_partial_finish_keeps_job_for_handoff() {
+async fn watched_partial_finish_continues_in_background_immediately() {
     let (rig, factory) = rig(0);
     let factory = move |h: PlayerHandle| {
         let mut deps = factory(h);
@@ -1477,19 +1477,30 @@ async fn watched_partial_finish_keeps_job_for_handoff() {
     assert_eq!(e.end, End::Finished);
     actor.run_ended(e).await;
     assert!(!rig.cache.is_complete("vid1", "tr"));
-    // The job is still there, still running, and not started a second time.
+    // No Close needed: the unfinished video goes on in the background at
+    // once, as the only run.
+    let a = actor.active.as_ref().expect("continues in the background");
+    assert_eq!((a.job_id.as_str(), a.kind), ("vid1", Kind::Background));
     assert_eq!(
         actor.queue.get("vid1").map(|j| j.meta.state),
         Some(JobState::Running)
     );
-    assert!(actor.active.is_none());
-    assert_eq!(
-        rig.cache.read_meta("vid1").unwrap().job.unwrap().state,
-        JobState::Running
-    );
-    // Leaving the player hands it to the background.
+    // Leaving the player does not touch that run.
+    let run = a.run_id;
     actor.command(Command::Close).await;
-    let a = actor.active.as_ref().expect("handed to the background");
+    assert_eq!(actor.active.as_ref().map(|a| a.run_id), Some(run));
+    actor.stop_run().await;
+}
+
+#[tokio::test]
+async fn resume_after_stop_while_watching_starts_background() {
+    let (_rig, factory) = rig(0);
+    let (mut actor, _ended, _prx) = actor_with(factory);
+    actor.command(open("vid1")).await;
+    actor.command(Command::Stop).await;
+    assert!(actor.active.is_none());
+    actor.command(Command::Resume("vid1".into())).await;
+    let a = actor.active.as_ref().expect("resumed");
     assert_eq!((a.job_id.as_str(), a.kind), ("vid1", Kind::Background));
     actor.stop_run().await;
 }
@@ -1597,4 +1608,18 @@ fn failed_delete_keeps_the_job_as_failed() {
     assert_eq!(job.state, JobState::Failed);
     assert_eq!(job.error.as_deref(), Some(text::JOB_ERR_DELETE));
     drop(engine);
+}
+
+#[tokio::test]
+async fn clear_cache_refuses_a_root_that_is_not_ours() {
+    let (_rig, factory) = rig(0);
+    let (mut actor, _ended, _prx) = actor_with(factory);
+    let other = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(other.path().join("v")).unwrap();
+    let mut d = Deps::real();
+    d.cache = Cache::new(other.path().to_path_buf());
+    actor.deps = Arc::new(d);
+    actor.command(Command::ClearCache).await;
+    assert!(actor.shared.cleared.lock().unwrap()[0].is_err());
+    assert!(other.path().join("v").exists());
 }

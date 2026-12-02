@@ -413,6 +413,10 @@ impl Cache {
         Cache { root }
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn video_dir_of(&self, video_id: &str) -> PathBuf {
         self.video_dir(video_id)
     }

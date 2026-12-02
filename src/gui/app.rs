@@ -450,6 +450,11 @@ impl GuiApp {
                 if let Some(page) = &mut self.settings {
                     page.cleared(r);
                 }
+                // The session ended the video with the cache: no player page
+                // may stay open on it.
+                if self.playing {
+                    self.close_video(ctx);
+                }
             }
         }
         for cmd in cmds {
@@ -1071,10 +1076,11 @@ impl GuiApp {
             .show(ctx, |ui| {
                 if let Some(page) = &mut self.settings {
                     outcome = page.show(ui, &t, &mut self.downloads);
-                    if page.take_clear_request()
-                        && let Some(s) = &self.session
-                    {
-                        s.send(Command::ClearCache);
+                    if page.take_clear_request() {
+                        match &self.session {
+                            Some(s) => s.send(Command::ClearCache),
+                            None => page.clear_unavailable(),
+                        }
                     }
                 }
             });
