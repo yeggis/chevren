@@ -96,9 +96,10 @@ impl Tokens {
 }
 
 /// The window clear colour; the background comes from the token, so a
-/// translucent `bg` shows the desktop through.
+/// translucent `bg` shows the desktop through. Gamma-space and premultiplied,
+/// like eframe's own default, so it matches the bg-filled panels.
 pub fn clear_color(t: &Tokens) -> [f32; 4] {
-    egui::Rgba::from(t.bg).to_array()
+    t.bg.to_normalized_gamma_f32()
 }
 
 pub fn fonts() -> FontDefinitions {
@@ -253,7 +254,11 @@ mod tests {
 
     #[test]
     fn default_window_is_opaque() {
-        assert_eq!(clear_color(&Tokens::dark())[3], 1.0);
+        let c = clear_color(&Tokens::dark());
+        assert_eq!(c[3], 1.0);
+        for (got, want) in c.iter().zip([0x0F_u8, 0x11, 0x13]) {
+            assert!((got - f32::from(want) / 255.0).abs() < 0.01);
+        }
     }
 
     #[test]
