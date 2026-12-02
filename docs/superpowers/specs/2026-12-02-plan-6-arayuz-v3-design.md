@@ -26,7 +26,8 @@ Sevdiği arayüzler: Rclone Manager, Claude desktop, YouTube ReVanced, LocalSend
 7. Kanal bilgisi: kartta kanal fotoğrafı ve adı. Tıklayınca kanal tarayıcıda açılır. ⋯ menüsünde "YouTube'da aç" ve "Kanalı aç" bulunur.
 8. Marka: seçilen uygulama simgesi (§5.7). Simge Linux masaüstü dosyasına, pencere simgesine ve Windows .ico'ya girer.
 9. Saydamlık kapısı: katmanlar ayrı çizilir. İleride pencere saydamlığı ve bulanıklığı eklenebilir (§5.6).
-10. README.md ve README-tr.md güncel. Kapılar ve CI yeşil. Sonda bir canlı deneme yapılır.
+10. Arayüz dili seçilebilir: Türkçe ve English (§7.4.1, 6b).
+11. README.md ve README-tr.md güncel. Kapılar ve CI yeşil. Sonda bir canlı deneme yapılır.
 
 **Hedef dışı (bu planda yok, ama önü açık)**
 - EN↔TR dışındaki dil çiftleri. Dil kodları zaten koda gömülü değil (`Config.source_lang/target_lang`). Arayüz, dil adlarını ve seçimlerini bir listeden alır; yeni bir çift eklemek arayüz değişikliği gerektirmez. Bugün listede EN ve TR var.
@@ -70,7 +71,7 @@ Seçim Claude'un kararıdır. Kullanıcı "nasıl"ı bıraktı ve yerleşimi Fig
 
 ### 4.1 Planın bölünmesi (her biri ayrı oturum, AGENTS.md §6.6)
 - **6a — Temel ve listeler:** token'lar ve tema, bileşen kitaplığı, kabuk (kenar çubuğu, simge şeridi), katman ayrımı, simge ve marka, Kütüphane, İşler, Kota, ekransız görüntü testinin bütün ekranlara genişletilmesi.
-- **6b — Ayarlar ve ilk açılış:** tüm ayar bölümleri, donanım tanıma ve öneri, tarayıcı taraması (Linux + Windows), Gelişmiş (chevren:// kaydı, ayar klasörü, verileri sil), ilk açılış.
+- **6b — Ayarlar ve ilk açılış:** arayüz dili (TR/EN, §7.4.1; ilk iş), tüm ayar bölümleri, donanım tanıma ve öneri, tarayıcı taraması (Linux + Windows), Gelişmiş (chevren:// kaydı, ayar klasörü, verileri sil), ilk açılış.
 - **6c — Oynatıcı:** krom, model kutusu, Aa kutusu, altyazı dili menüsü, iki dilli altyazı, döküm paneli, şeritler, bekleme satırları, gelen bağlantı.
 
 Bu belge üçünün ortak tasarımıdır. Her alt plan `superpowers:writing-plans` ile ayrı yazılır.
@@ -253,6 +254,14 @@ Her ekranın ölçülü hâli Figma'dadır. Aşağıda davranış ve Figma'dan �
 - **Gelişmiş:** chevren:// kaydı, ayar klasörü ve "Tüm kişisel verileri sil…".
   - Silme onayı: kullanıcı "sil" yazarak onaylar ve neyin silineceği listelenir.
   - Mevcut yol koruması aynen uygulanır (mutlak yol, `..` yok, yolda `chevren` bileşeni).
+
+### 7.4.1 Arayüz dili (6b, 2026-12-02 eklendi — kullanıcı canlı denemede eksik buldu)
+- Ayarlar → Görünüm → **Arayüz dili:** Sistem / Türkçe / English. Varsayılan Sistem: sistem dili `tr*` ise Türkçe, değilse English.
+- Değişiklik yeniden başlatmadan uygulanır; seçim `app.toml`'a yazılır (`config.toml`'a değil).
+- Kapsam: arayüzün bütün metni (`src/gui/text.rs`, ipuçları dahil) ve komut satırı iletileri (`src/messages.rs`). Komut satırı aynı ayarı, yoksa sistem dilini kullanır.
+- Yapı (Claude'un kararı): her dil aynı alanlara sahip bir metin tablosu; bir dilde eksik anahtar derlenmez ya da testte yakalanır. Değişken içeren metinler işlev olarak kalır. Dil adları (`lang_name`) seçili arayüz diliyle yazılır.
+- Arayüz dili, çeviri yönünden (`source_lang`/`target_lang`) bağımsızdır.
+- AGENTS.md "Kullanıcıya görünen mesajlar Türkçe" kuralı bu işle birlikte "iki dilde, tablo üzerinden" olarak güncellenir. Ekransız görüntü testi her iki dilde alınır; İngilizce metin daha uzun olduğundan kesik metin denetimi iki dilde yapılır.
 
 ### 7.5 Donanım tanıma ve model önerisi
 - **Tanıma:** ekran kartı adı ve belleği, sistem belleği.
