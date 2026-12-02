@@ -1,0 +1,404 @@
+//! The single translation queue: a pure state machine (no IO, no threads).
+//! The session actor drives it and persists what `changed` reports.
+// used by session in Task 6
+#![allow(dead_code)]
+
+use crate::cache::{JobMeta, JobState, Listing};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub video_id: String,
+    pub input: String,
+    pub meta: JobMeta,
+}
+
+/// What the actor should do next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    Start(String),
+    Idle,
+}
+
+/// Jobs kept sorted by `meta.seq`.
+#[derive(Debug, Default)]
+pub struct Queue {
+    jobs: Vec<Job>,
+    dirty: Vec<String>,
+}
+
+/// The input to re-run a cached video with: the YouTube watch URL for an
+/// 11-char id, otherwise the meta's source (file name / URL), else the id.
+fn input_for(l: &Listing) -> String {
+    if crate::link::is_video_id(&l.id) {
+        return format!("https://www.youtube.com/watch?v={}", l.id);
+    }
+    match &l.meta {
+        Some(m) if !m.source.is_empty() => m.source.clone(),
+        _ => l.id.clone(),
+    }
+}
+
+impl Queue {
+    /// Jobs found in the cache; a `Running` job (the app died) becomes
+    /// `Queued`, keeping its place.
+    pub fn from_cache(listing: &[Listing]) -> Queue {
+        let mut q = Queue::default();
+        for l in listing {
+            let Some(meta) = &l.job else { continue };
+            let mut meta = meta.clone();
+            if meta.state == JobState::Running {
+                meta.state = JobState::Queued;
+                q.mark(&l.id);
+            }
+            q.jobs.push(Job {
+                video_id: l.id.clone(),
+                input: input_for(l),
+                meta,
+            });
+        }
+        q.sort();
+        q
+    }
+
+    fn sort(&mut self) {
+        self.jobs.sort_by_key(|j| j.meta.seq);
+    }
+
+    fn mark(&mut self, id: &str) {
+        if !self.dirty.iter().any(|d| d == id) {
+            self.dirty.push(id.to_string());
+        }
+    }
+
+    fn min_seq(&self) -> Option<i64> {
+        self.jobs.iter().map(|j| j.meta.seq).min()
+    }
+
+    fn max_seq(&self) -> Option<i64> {
+        self.jobs.iter().map(|j| j.meta.seq).max()
+    }
+
+    fn idx(&self, id: &str) -> Option<usize> {
+        self.jobs.iter().position(|j| j.video_id == id)
+    }
+
+    /// The video being watched goes to the front and runs; any other
+    /// running job waits.
+    pub fn watch(
+        &mut self,
+        video_id: &str,
+        input: &str,
+        lang: &str,
+        from: Option<String>,
+        pin_model: Option<String>,
+    ) {
+        let others_min = self
+            .jobs
+            .iter()
+            .filter(|j| j.video_id != video_id)
+            .map(|j| j.meta.seq)
+            .min();
+        let seq = others_min.map_or(0, |m| m - 1);
+        let demoted: Vec<String> = self
+            .jobs
+            .iter_mut()
+            .filter(|j| j.video_id != video_id && j.meta.state == JobState::Running)
+            .map(|j| {
+                j.meta.state = JobState::Queued;
+                j.video_id.clone()
+            })
+            .collect();
+        for id in demoted {
+            self.mark(&id);
+        }
+        let meta = JobMeta {
+            state: JobState::Running,
+            lang: lang.to_string(),
+            from,
+            pin_model,
+            seq,
+            error: None,
+        };
+        match self.idx(video_id) {
+            Some(i) => {
+                self.jobs[i].input = input.to_string();
+                self.jobs[i].meta = meta;
+            }
+            None => self.jobs.push(Job {
+                video_id: video_id.to_string(),
+                input: input.to_string(),
+                meta,
+            }),
+        }
+        self.sort();
+        self.mark(video_id);
+    }
+
+    /// Adds a queued job at the back; an existing job is resumed instead.
+    pub fn enqueue(
+        &mut self,
+        video_id: &str,
+        input: &str,
+        lang: &str,
+        from: Option<String>,
+        pin_model: Option<String>,
+    ) {
+        if self.idx(video_id).is_some() {
+            self.resume(video_id);
+            return;
+        }
+        let seq = self.max_seq().map_or(0, |m| m + 1);
+        self.jobs.push(Job {
+            video_id: video_id.to_string(),
+            input: input.to_string(),
+            meta: JobMeta {
+                state: JobState::Queued,
+                lang: lang.to_string(),
+                from,
+                pin_model,
+                seq,
+                error: None,
+            },
+        });
+        self.mark(video_id);
+    }
+
+    fn set_state(&mut self, id: &str, allowed: &[JobState], to: JobState) -> bool {
+        let Some(i) = self.idx(id) else { return false };
+        if !allowed.contains(&self.jobs[i].meta.state) {
+            return false;
+        }
+        self.jobs[i].meta.state = to;
+        self.jobs[i].meta.error = None;
+        self.mark(id);
+        true
+    }
+
+    pub fn pause(&mut self, id: &str) -> bool {
+        self.set_state(id, &[JobState::Running, JobState::Queued], JobState::Paused)
+    }
+
+    pub fn resume(&mut self, id: &str) -> bool {
+        let Some(i) = self.idx(id) else { return false };
+        match self.jobs[i].meta.state {
+            JobState::Paused | JobState::Failed => {
+                self.set_state(id, &[JobState::Paused, JobState::Failed], JobState::Queued)
+            }
+            JobState::Cancelled => {
+                let seq = self.max_seq().unwrap_or(0) + 1;
+                self.jobs[i].meta.seq = seq;
+                self.jobs[i].meta.state = JobState::Queued;
+                self.jobs[i].meta.error = None;
+                self.sort();
+                self.mark(id);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn cancel(&mut self, id: &str) -> bool {
+        self.set_state(
+            id,
+            &[JobState::Running, JobState::Queued, JobState::Paused],
+            JobState::Cancelled,
+        )
+    }
+
+    /// The job is done: it leaves the queue.
+    pub fn finished(&mut self, id: &str) {
+        self.remove(id);
+    }
+
+    pub fn failed(&mut self, id: &str, msg: String) {
+        if let Some(i) = self.idx(id) {
+            self.jobs[i].meta.state = JobState::Failed;
+            self.jobs[i].meta.error = Some(msg);
+            self.mark(id);
+        }
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        if let Some(i) = self.idx(id) {
+            self.jobs.remove(i);
+            self.mark(id);
+        }
+    }
+
+    /// The lowest-`seq` job that is `Running` or `Queued`.
+    pub fn next(&self) -> Next {
+        self.jobs
+            .iter()
+            .find(|j| matches!(j.meta.state, JobState::Running | JobState::Queued))
+            .map_or(Next::Idle, |j| Next::Start(j.video_id.clone()))
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Job> {
+        self.jobs.iter().find(|j| j.video_id == id)
+    }
+
+    /// Jobs mutated since the last call, each once; a removed job is
+    /// `(id, None)`. Clears the record.
+    pub fn changed(&mut self) -> Vec<(String, Option<JobMeta>)> {
+        std::mem::take(&mut self.dirty)
+            .into_iter()
+            .map(|id| {
+                let meta = self.get(&id).map(|j| j.meta.clone());
+                (id, meta)
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn q3() -> Queue {
+        let mut q = Queue::default();
+        q.enqueue("a", "A", "tr", None, None);
+        q.enqueue("b", "B", "tr", None, None);
+        q.enqueue("c", "C", "tr", None, None);
+        q
+    }
+
+    fn state(q: &Queue, id: &str) -> JobState {
+        q.get(id).unwrap().meta.state
+    }
+
+    fn listing(id: &str, job: Option<JobMeta>) -> Listing {
+        Listing {
+            id: id.into(),
+            meta: None,
+            langs: vec![],
+            bytes: 0,
+            legacy: false,
+            position_secs: 0,
+            thumbnail: None,
+            duration_secs: None,
+            covered_secs: Default::default(),
+            job,
+        }
+    }
+
+    fn jm(state: JobState, seq: i64) -> JobMeta {
+        JobMeta {
+            state,
+            lang: "tr".into(),
+            from: None,
+            pin_model: None,
+            seq,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn enqueue_adds_to_back() {
+        let mut q = q3();
+        assert_eq!(q.get("c").unwrap().meta.seq, 2);
+        q.enqueue("a", "A", "tr", None, None);
+        assert_eq!(q.jobs.len(), 3);
+        q.pause("a");
+        q.enqueue("a", "A", "tr", None, None);
+        assert_eq!(state(&q, "a"), JobState::Queued);
+        assert_eq!(q.get("a").unwrap().meta.seq, 0);
+    }
+
+    #[test]
+    fn watch_moves_to_front_and_queues_running() {
+        let mut q = q3();
+        q.watch("a", "A", "tr", None, None);
+        q.watch("c", "C", "tr", None, None);
+        assert_eq!(state(&q, "c"), JobState::Running);
+        assert_eq!(state(&q, "a"), JobState::Queued);
+        assert_eq!(q.next(), Next::Start("c".into()));
+        assert!(q.get("c").unwrap().meta.seq < q.get("a").unwrap().meta.seq);
+        q.watch("new", "N", "tr", None, None);
+        assert_eq!(q.next(), Next::Start("new".into()));
+        assert_eq!(state(&q, "c"), JobState::Queued);
+    }
+
+    #[test]
+    fn pause_keeps_place_resume_returns_there() {
+        let mut q = q3();
+        assert!(q.pause("a"));
+        assert_eq!(q.next(), Next::Start("b".into()));
+        assert!(q.resume("a"));
+        assert_eq!(q.get("a").unwrap().meta.seq, 0);
+        assert_eq!(q.next(), Next::Start("a".into()));
+        assert!(!q.resume("a"));
+    }
+
+    #[test]
+    fn cancel_never_auto_next() {
+        let mut q = q3();
+        for id in ["a", "b", "c"] {
+            assert!(q.cancel(id));
+        }
+        assert_eq!(q.next(), Next::Idle);
+        assert!(!q.pause("a"));
+    }
+
+    #[test]
+    fn cancelled_resume_goes_to_back() {
+        let mut q = q3();
+        q.cancel("a");
+        assert!(q.resume("a"));
+        assert_eq!(q.get("a").unwrap().meta.seq, 3);
+        assert_eq!(q.next(), Next::Start("b".into()));
+    }
+
+    #[test]
+    fn failed_skipped_by_next() {
+        let mut q = q3();
+        q.failed("a", "boom".into());
+        assert_eq!(q.get("a").unwrap().meta.error.as_deref(), Some("boom"));
+        assert_eq!(q.next(), Next::Start("b".into()));
+        assert!(q.resume("a"));
+        assert_eq!(q.get("a").unwrap().meta.error, None);
+        assert_eq!(q.next(), Next::Start("a".into()));
+    }
+
+    #[test]
+    fn startup_running_becomes_queued_in_seq_order() {
+        let rows = vec![
+            listing("x", Some(jm(JobState::Running, 5))),
+            listing("none", None),
+            listing("y", Some(jm(JobState::Running, 2))),
+            listing("dddddddddd1", Some(jm(JobState::Paused, 3))),
+        ];
+        let mut q = Queue::from_cache(&rows);
+        assert_eq!(state(&q, "x"), JobState::Queued);
+        assert_eq!(state(&q, "y"), JobState::Queued);
+        assert_eq!(q.next(), Next::Start("y".into()));
+        assert_eq!(
+            q.get("dddddddddd1").unwrap().input,
+            "https://www.youtube.com/watch?v=dddddddddd1"
+        );
+        assert_eq!(q.get("x").unwrap().input, "x");
+        let ch: Vec<_> = q.changed().into_iter().map(|(i, _)| i).collect();
+        assert_eq!(ch, ["x", "y"]);
+    }
+
+    #[test]
+    fn changed_reports_each_mutation_once() {
+        let mut q = q3();
+        q.changed();
+        q.pause("a");
+        q.resume("a");
+        q.cancel("b");
+        let ch = q.changed();
+        assert_eq!(ch.len(), 2);
+        assert_eq!(ch[0].0, "a");
+        assert_eq!(ch[0].1.as_ref().unwrap().state, JobState::Queued);
+        assert_eq!(ch[1].1.as_ref().unwrap().state, JobState::Cancelled);
+        assert!(q.changed().is_empty());
+        q.finished("c");
+        q.remove("a");
+        q.remove("zzz");
+        assert_eq!(
+            q.changed(),
+            vec![("c".to_string(), None), ("a".to_string(), None)]
+        );
+    }
+}
