@@ -172,6 +172,7 @@ fn row_height(failed: bool, compact: bool) -> f32 {
 pub fn show(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Option<JobsAction> {
     let ctx = ui.ctx().clone();
     l.poll(&ctx);
+    l.follow_jobs(&ctx, env.jobs);
     let sec = sections(env.jobs, &l.rows);
     let mut action = None;
     let window_w = ctx.screen_rect().width();

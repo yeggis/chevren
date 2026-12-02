@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -283,24 +283,19 @@ pub fn export_file_stem(title: &str) -> String {
     if reserved { format!("{out}_") } else { out }
 }
 
-/// Where an exported subtitle goes: inside the Downloads folder, named after
-/// the title (`<title>.<lang>.srt`), with " (2)", " (3)"… when the name is
-/// taken. Without a Downloads folder it is an error: the home directory is
-/// never a fallback (`_home` stays in the signature to make that explicit).
-pub fn export_target(
-    downloads: Option<PathBuf>,
-    _home: Option<PathBuf>,
-    title: &str,
-    lang: &str,
-) -> Result<PathBuf, String> {
-    let dir = downloads.ok_or_else(|| text::EXPORT_NO_DOWNLOADS.to_string())?;
-    for n in 1..=EXPORT_TRIES {
-        let path = dir.join(export_name(title, lang, n));
-        if !path.exists() {
-            return Ok(path);
-        }
-    }
-    Err(text::export_failed(text::ACTION_FAILED))
+/// How often a job without a listing row triggers a re-read.
+pub(super) const JOB_RELOAD_EVERY: Duration = Duration::from_secs(2);
+
+/// Whether the list must be read again now: when the job set changed, or
+/// when some job still has no row and the last read is old enough.
+pub(super) fn needs_refresh(
+    jobs_changed: bool,
+    job_without_row: bool,
+    last: Option<Instant>,
+    now: Instant,
+) -> bool {
+    jobs_changed
+        || (job_without_row && last.is_none_or(|l| now.duration_since(l) >= JOB_RELOAD_EVERY))
 }
 
 /// How many " (n)" names an export tries before giving up.
@@ -745,6 +740,8 @@ pub struct Launcher {
     thumb_req: Sender<String>,
     /// Videos that had a job on the last frame: one that is gone finished.
     pub(super) job_ids: Vec<String>,
+    /// When the list was last read again (throttles the job-driven reads).
+    last_reload: Option<Instant>,
     clip: Arc<Clip>,
     pub(super) error: Option<String>,
     pub(super) confirm_delete: Option<DeleteAsk>,
@@ -784,6 +781,7 @@ impl Launcher {
             avatars: HashMap::new(),
             requested: HashSet::new(),
             job_ids: Vec::new(),
+            last_reload: None,
             clip: spawn_clipboard(ctx),
             error: None,
             confirm_delete: None,
@@ -827,6 +825,7 @@ impl Launcher {
             thumbs,
             thumb_req,
             job_ids: Vec::new(),
+            last_reload: None,
             clip: Arc::new(Clip::default()),
             error: None,
             confirm_delete: None,
@@ -884,6 +883,7 @@ impl Launcher {
     /// cards that are on screen.
     pub fn reload(&mut self, ctx: &egui::Context) {
         self.generation += 1;
+        self.last_reload = Some(Instant::now());
         // A thumbnail that was missing gets another chance.
         self.thumbs.retain(|_, t| t.is_some());
         self.requested.retain(|id| self.thumbs.contains_key(id));
@@ -895,6 +895,28 @@ impl Launcher {
                 ctx.request_repaint();
             }
         });
+    }
+
+    /// Keeps the list in step with the job queue: a job that left it (done or
+    /// deleted) changed its card, a job that just joined is read at once, and
+    /// a job without a row yet (its info arrives when the run starts) is
+    /// looked for again every [`JOB_RELOAD_EVERY`].
+    pub(super) fn follow_jobs(
+        &mut self,
+        ctx: &egui::Context,
+        jobs: &[crate::gui::session::JobView],
+    ) {
+        let ids: Vec<String> = jobs.iter().map(|j| j.video_id.clone()).collect();
+        let changed = self.job_ids.iter().any(|id| !ids.contains(id))
+            || ids.iter().any(|id| !self.job_ids.contains(id));
+        let unlisted = ids.iter().any(|id| self.row(id).is_none());
+        if needs_refresh(changed, unlisted, self.last_reload, Instant::now()) {
+            self.reload(ctx);
+        }
+        if unlisted {
+            ctx.request_repaint_after(JOB_RELOAD_EVERY);
+        }
+        self.job_ids = ids;
     }
 
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
@@ -928,7 +950,7 @@ impl Launcher {
                 }
                 Msg::Exported(Err(why)) => {
                     self.notice = Some(Notice {
-                        text: text::export_failed(&why),
+                        text: why,
                         folder: None,
                         shown_at: None,
                     });
@@ -1282,29 +1304,28 @@ mod tests {
     }
 
     #[test]
-    fn export_target_falls_back_and_reports() {
+    fn export_write_names_and_reports() {
         let tmp = std::env::temp_dir().join(format!("chevren-export-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         // No Downloads folder is an error, never the home directory.
         assert_eq!(
-            export_target(None, Some("/home/u".into()), "t", "tr"),
+            export_write(None, "t", "tr", b"x"),
             Err(text::EXPORT_NO_DOWNLOADS.to_string())
         );
-        let p = export_target(Some(tmp.clone()), None, "a/b:c", "tr").unwrap();
+        let p = export_write(Some(tmp.clone()), "a/b:c", "tr", b"x").unwrap();
         assert_eq!(p.file_name().unwrap(), "a b c.tr.srt");
         // A taken name gets " (2)", then " (3)".
-        std::fs::write(&p, b"x").unwrap();
-        let p2 = export_target(Some(tmp.clone()), None, "a/b:c", "tr").unwrap();
+        let p2 = export_write(Some(tmp.clone()), "a/b:c", "tr", b"x").unwrap();
         assert_eq!(p2.file_name().unwrap(), "a b c (2).tr.srt");
-        std::fs::write(&p2, b"x").unwrap();
-        let p3 = export_target(Some(tmp.clone()), None, "a/b:c", "tr").unwrap();
+        let p3 = export_write(Some(tmp.clone()), "a/b:c", "tr", b"x").unwrap();
         assert_eq!(p3.file_name().unwrap(), "a b c (3).tr.srt");
         std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]
-    fn export_target_stays_inside_downloads() {
-        let dir = std::env::temp_dir().join("chevren-dl-inside");
+    fn export_stays_inside_downloads() {
+        let dir = std::env::temp_dir().join(format!("chevren-dl-inside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
         for title in [
             "../../x",
             "..",
@@ -1315,7 +1336,7 @@ mod tests {
             "",
             "   ",
         ] {
-            let p = export_target(Some(dir.clone()), None, title, "tr").unwrap();
+            let p = export_write(Some(dir.clone()), title, "tr", b"x").unwrap();
             assert_eq!(p.parent(), Some(dir.as_path()), "{title:?}");
             let name = p.file_name().unwrap().to_string_lossy().into_owned();
             assert!(
@@ -1324,8 +1345,34 @@ mod tests {
             );
         }
         // The language code cannot climb out either.
-        let p = export_target(Some(dir.clone()), None, "t", "../x").unwrap();
+        let p = export_write(Some(dir.clone()), "t", "../x", b"x").unwrap();
         assert_eq!(p.parent(), Some(dir.as_path()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn export_error_is_wrapped_once() {
+        let why = export_io_error(&std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(why.matches(text::export_failed("").trim_end()).count(), 1);
+    }
+
+    #[test]
+    fn refresh_follows_jobs_without_a_row() {
+        let t0 = Instant::now();
+        let later = t0 + JOB_RELOAD_EVERY;
+        // Nothing to follow: no read.
+        assert!(!needs_refresh(false, false, None, t0));
+        // The job set changed: read at once, throttle or not.
+        assert!(needs_refresh(true, false, Some(t0), t0));
+        // A job without a row: read when the last read is old enough.
+        assert!(needs_refresh(false, true, None, t0));
+        assert!(!needs_refresh(
+            false,
+            true,
+            Some(t0),
+            t0 + Duration::from_millis(500)
+        ));
+        assert!(needs_refresh(false, true, Some(t0), later));
     }
 
     #[test]

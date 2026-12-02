@@ -235,13 +235,8 @@ pub fn show(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Optio
     l.clip_wanted();
     let mut action = None;
 
-    // A job that left the queue finished (or was deleted): its card's cache
-    // state changed, so read the list again.
-    let ids: Vec<String> = env.jobs.iter().map(|j| j.video_id.clone()).collect();
-    if l.job_ids.iter().any(|id| !ids.contains(id)) {
-        l.reload(&ctx);
-    }
-    l.job_ids = ids;
+    // Cards follow the queue: finished, new and not-yet-listed jobs.
+    l.follow_jobs(&ctx, env.jobs);
 
     // Ctrl+V anywhere opens a pasted link.
     let pasted = ctx.input(|i| {
@@ -388,7 +383,7 @@ fn link_bar(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Optio
     let entered = out.edit.lost_focus() && enter;
     let mut action = None;
     if out.main.clicked() || entered {
-        action = submit(l, env, &clip_id, entered && shift, None, None);
+        action = primary(l, env, &clip_id, entered && shift);
         if action.is_none() {
             out.edit.request_focus();
         }
@@ -406,6 +401,18 @@ fn link_bar(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Optio
         }
     }
     action
+}
+
+/// The main button / Enter: submits with the one-off direction picked in the
+/// İzle ⌄ menu, when there is one.
+fn primary(
+    l: &mut Launcher,
+    env: &Env,
+    clip_id: &Option<String>,
+    only: bool,
+) -> Option<LibraryAction> {
+    let dir = l.watch_dir.clone();
+    submit(l, env, clip_id, only, None, dir.as_ref())
 }
 
 /// Turns what the bar holds (or the clipboard's video) into an action; a
@@ -1217,6 +1224,7 @@ fn skeleton_row(ui: &mut egui::Ui, t: &Tokens, cw: f32, cols: usize, card_w: f32
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache::Cache;
     use crate::cache::Meta;
 
     fn row(id: &str, title: &str, langs: &[(&str, bool)]) -> Listing {
@@ -1247,6 +1255,37 @@ mod tests {
             state,
             percent: None,
             error: None,
+        }
+    }
+
+    #[test]
+    fn main_button_keeps_the_direction_chosen_in_the_menu() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut l = Launcher::new(&egui::Context::default(), Cache::new(tmp.path().into()));
+        let (langs, default_dir) = ((None, None), ("tr".to_string(), "en".to_string()));
+        let env = Env {
+            jobs: &[],
+            can_play: true,
+            langs: &langs,
+            default_dir: &default_dir,
+        };
+        l.input = "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into();
+        l.watch_dir = Some(("en".into(), "tr".into()));
+        match primary(&mut l, &env, &None, false) {
+            Some(LibraryAction::Open { from, to, .. }) => {
+                assert_eq!((from.as_deref(), to.as_deref()), (Some("en"), Some("tr")));
+            }
+            _ => panic!("expected Open"),
+        }
+        // One-off: the choice is spent.
+        assert!(l.watch_dir.is_none());
+        l.input = "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into();
+        l.watch_dir = Some(("en".into(), "tr".into()));
+        match primary(&mut l, &env, &None, true) {
+            Some(LibraryAction::Enqueue { from, to, .. }) => {
+                assert_eq!((from.as_deref(), to.as_deref()), (Some("en"), Some("tr")));
+            }
+            _ => panic!("expected Enqueue"),
         }
     }
 

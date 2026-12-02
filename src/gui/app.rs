@@ -1005,6 +1005,9 @@ impl GuiApp {
         let before = self.shell.route;
         let out = shell::show(ctx, &t, &mut self.shell, active, self.quota.clone());
         if before == Route::Settings && out.route != Route::Settings {
+            if let Some(page) = &mut self.settings {
+                page.leave();
+            }
             self.apply_settings(ctx);
             self.settings = None;
             self.launcher.entered(ctx);

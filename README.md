@@ -249,7 +249,7 @@ Keys: Space / K play-pause, Left / Right 5 s, J / L 10 s, Up / Down volume, M mu
 
 ### Settings
 
-Open with the **Settings** button at the top right of the launcher, or Ctrl+, ; Esc goes back. Seven pages:
+Open with the **Settings** button in the sidebar, or Ctrl+, ; Esc goes back. Seven pages:
 
 - **Connections:** Gemini keys are listed masked (last four characters at most); add one with **Try** first (the free model-list call, no quota), delete asks first. Ollama: the address (default `localhost:11434`), the installed models, and **Use** to add one. If only `config.toml` has connections, the page says so and offers **Move to the app**, which copies them into `app.toml` (`config.toml` is never touched); a line always says which file is in effect (`app.toml` wins when it has connections).
 - **Model order:** connections and models with up/down; each model shows its measured translation score (labelled "measured", from `assets/model-quality.json`). Scores appear nowhere else.

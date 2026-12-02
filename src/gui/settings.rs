@@ -757,9 +757,7 @@ impl Settings {
         self.dialogs(&ctx);
         if self.back {
             self.back = false;
-            if self.section == Section::Playback {
-                self.commit_direction();
-            }
+            self.leave();
             // `changed` stays set: the window takes the settings in on its way back.
             return Outcome::Back;
         }
@@ -1230,6 +1228,14 @@ impl Settings {
         }
     }
 
+    /// Called on every way out of the page (Back, Esc, sidebar): a direction
+    /// typed in Playback is saved even though no focus loss was seen.
+    pub fn leave(&mut self) {
+        if self.section == Section::Playback {
+            self.commit_direction();
+        }
+    }
+
     fn playback(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context, t: &Tokens) {
         ui.label(text::title(text::SET_PLAYBACK));
         ui.add_space(8.0);
@@ -1598,6 +1604,21 @@ mod tests {
             p.key_test,
             KeyTest::Done(Err(ConnectError::Network))
         ));
+    }
+
+    #[test]
+    fn leave_saves_the_direction_only_from_playback() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("chevren")).unwrap();
+        let mut p = page(tmp.path());
+        p.from = "en".into();
+        p.to = "de".into();
+        p.section = Section::Playback;
+        p.leave();
+        let saved = AppSettings::load(&p.app_path).unwrap();
+        assert_eq!(saved.default_from.as_deref(), Some("en"));
+        assert_eq!(saved.default_to.as_deref(), Some("de"));
+        assert!(p.changed);
     }
 
     #[test]

@@ -249,7 +249,7 @@ Tuşlar: Boşluk / K oynat-duraklat, Sol / Sağ 5 sn, J / L 10 sn, Yukarı / Aş
 
 ### Ayarlar
 
-Başlatıcının sağ üstündeki **Ayarlar** düğmesiyle ya da Ctrl+, ile açılır; Esc geri döner. Yedi sayfa:
+Kenar çubuğundaki **Ayarlar** düğmesiyle ya da Ctrl+, ile açılır; Esc geri döner. Yedi sayfa:
 
 - **Bağlantılar:** Gemini anahtarları maskeli listelenir (en çok son dört karakter); eklemeden önce **Dene** (kota yemeyen model listesi çağrısı), silmeden önce sorulur. Ollama: adres (varsayılan `localhost:11434`), yüklü modeller ve eklemek için **Kullan**. Bağlantılar yalnız `config.toml`'daysa sayfa bunu söyler ve **Uygulamaya taşı** sunar; bu, bağlantıları `app.toml`'a kopyalar (`config.toml`'a dokunulmaz). Hangi dosyanın geçerli olduğu hep bir satırda yazar (bağlantısı varsa `app.toml` kazanır).
 - **Model sırası:** bağlantılar ve modeller yukarı/aşağı ile sıralanır; her modelde ölçülmüş çeviri puanı ("ölçüm" etiketiyle, `assets/model-quality.json`) görünür. Puanlar başka hiçbir yerde gösterilmez.

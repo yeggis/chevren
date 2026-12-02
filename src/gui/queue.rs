@@ -340,6 +340,17 @@ mod tests {
     }
 
     #[test]
+    fn enqueueing_the_same_video_twice_keeps_one_job() {
+        let mut q = q3();
+        q.enqueue("z", "Z", "tr", Some("en".into()), None);
+        q.enqueue("z", "Z", "de", Some("fr".into()), None);
+        assert_eq!(q.jobs.iter().filter(|j| j.video_id == "z").count(), 1);
+        assert_eq!(q.jobs.len(), 4);
+        // The first request stands.
+        assert_eq!(q.get("z").unwrap().meta.lang, "tr");
+    }
+
+    #[test]
     fn watch_moves_to_front_and_queues_running() {
         let mut q = q3();
         q.watch("a", "A", "tr", None, None);
