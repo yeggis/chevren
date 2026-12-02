@@ -729,7 +729,8 @@ impl Settings {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.set_max_width(620.0);
+                        // Never wider than the window leaves room for.
+                        ui.set_max_width((ui.available_width() - 24.0).clamp(240.0, 620.0));
                         ui.add_space(24.0);
                         if let Some(why) = &self.broken {
                             ui.label(RichText::new(text::set_file_broken(why)).color(t.danger));

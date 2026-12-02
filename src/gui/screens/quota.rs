@@ -4,7 +4,8 @@
 //!
 //! Card slots are fixed (spec figma-review Z8) so cards in one row are
 //! equally tall and their parts line up: title 24, status 28, number 40,
-//! bar 6, warning 36 (kept even when empty), then the table rows.
+//! bar 6, warning 36, then the table rows. A slot that no card of the row
+//! uses is dropped, so a lone card has no phantom gap.
 
 use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use eframe::egui::{
@@ -30,23 +31,44 @@ const NUMBER_H: f32 = 40.0;
 const BAR_H: f32 = 6.0;
 const WARN_H: f32 = 36.0;
 const ROW_H: f32 = 27.0;
-const ROWS: f32 = 4.0;
 const SLOT_GAP: f32 = 8.0;
 
-/// Card height: padding, the slots with their gaps, a 12 px gap above the table.
-pub const CARD_H: f32 = PAD
-    + TITLE_H
-    + SLOT_GAP
-    + STATUS_H
-    + SLOT_GAP
-    + NUMBER_H
-    + SLOT_GAP
-    + BAR_H
-    + SLOT_GAP
-    + WARN_H
-    + 12.0
-    + ROWS * ROW_H
-    + PAD;
+/// Which slots a row of cards reserves. Cards in one row share it, so their
+/// parts line up; a slot nobody in the row uses is dropped, so a lone card is
+/// never taller than its content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Slots {
+    status: bool,
+    bar: bool,
+    warn: bool,
+    rows: usize,
+}
+
+impl Slots {
+    fn of(chunk: &[QuotaCard]) -> Slots {
+        Slots {
+            status: chunk.iter().any(|c| c.active),
+            bar: chunk.iter().any(|c| !c.local),
+            warn: chunk.iter().any(|c| warning_text(c).is_some()),
+            rows: chunk.iter().map(|c| table(c).len()).max().unwrap_or(0),
+        }
+    }
+
+    /// Card height: padding, the slots with their gaps, a 12 px gap above the table.
+    fn height(self) -> f32 {
+        let mut h = PAD + TITLE_H + SLOT_GAP + NUMBER_H + SLOT_GAP;
+        if self.status {
+            h += STATUS_H + SLOT_GAP;
+        }
+        if self.bar {
+            h += BAR_H + SLOT_GAP;
+        }
+        if self.warn {
+            h += WARN_H;
+        }
+        h + 12.0 + self.rows as f32 * ROW_H + PAD
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuotaCard {
@@ -200,7 +222,9 @@ pub fn show(ui: &mut egui::Ui, t: &Tokens, report: Option<&UsageReport>) {
                 let cols = columns(cw);
                 let card_w = (cw - GAP * (cols as f32 - 1.0)) / cols as f32;
                 for chunk in list.chunks(cols) {
-                    let (row, _) = ui.allocate_exact_size(vec2(cw, CARD_H), Sense::hover());
+                    let slots = Slots::of(chunk);
+                    let card_h = slots.height();
+                    let (row, _) = ui.allocate_exact_size(vec2(cw, card_h), Sense::hover());
                     ui.add_space(GAP);
                     for (i, c) in chunk.iter().enumerate() {
                         let x = row.left() + i as f32 * (card_w + GAP);
@@ -208,7 +232,8 @@ pub fn show(ui: &mut egui::Ui, t: &Tokens, report: Option<&UsageReport>) {
                             ui,
                             t,
                             c,
-                            Rect::from_min_size(pos2(x, row.top()), vec2(card_w, CARD_H)),
+                            slots,
+                            Rect::from_min_size(pos2(x, row.top()), vec2(card_w, card_h)),
                         );
                     }
                 }
@@ -233,7 +258,7 @@ fn note(ui: &mut egui::Ui, t: &Tokens, pair: &str) {
     });
 }
 
-fn card(ui: &mut egui::Ui, t: &Tokens, c: &QuotaCard, rect: Rect) {
+fn card(ui: &mut egui::Ui, t: &Tokens, c: &QuotaCard, slots: Slots, rect: Rect) {
     let help = text::help_style().resolve(ui.style());
     let radius = CornerRadius::same(14);
     ui.painter().rect_filled(rect, radius, t.surface);
@@ -283,7 +308,7 @@ fn card(ui: &mut egui::Ui, t: &Tokens, c: &QuotaCard, rect: Rect) {
     y += TITLE_H + SLOT_GAP;
 
     // Status slot.
-    if c.active {
+    if slots.status && c.active {
         let slot = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), STATUS_H));
         let mut chip = ui.new_child(
             UiBuilder::new()
@@ -292,7 +317,9 @@ fn card(ui: &mut egui::Ui, t: &Tokens, c: &QuotaCard, rect: Rect) {
         );
         status_chip(&mut chip, t, StatusKind::Live, text::QUOTA_NOW);
     }
-    y += STATUS_H + SLOT_GAP;
+    if slots.status {
+        y += STATUS_H + SLOT_GAP;
+    }
 
     // Number slot.
     let num = number_text(c);
@@ -332,9 +359,11 @@ fn card(ui: &mut egui::Ui, t: &Tokens, c: &QuotaCard, rect: Rect) {
         let mut bar = ui.new_child(UiBuilder::new().max_rect(slot));
         progress_bar(&mut bar, t, frac, BAR_H);
     }
-    y += BAR_H + SLOT_GAP;
+    if slots.bar {
+        y += BAR_H + SLOT_GAP;
+    }
 
-    // Warning slot: always reserved.
+    // Warning slot: reserved for the whole row when any card has one.
     if let Some(w) = warning_text(c) {
         ui.painter().text(
             pos2(inner.left(), y + 1.0),
@@ -350,7 +379,10 @@ fn card(ui: &mut egui::Ui, t: &Tokens, c: &QuotaCard, rect: Rect) {
         ui.painter()
             .galley(pos2(inner.left() + 24.0, y), g, t.text2);
     }
-    y += WARN_H + 12.0;
+    if slots.warn {
+        y += WARN_H;
+    }
+    y += 12.0;
 
     // Table.
     for (label, value) in table(c) {

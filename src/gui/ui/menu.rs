@@ -15,11 +15,14 @@ const GAP: f32 = 4.0;
 
 /// Where a menu of `size` goes for `anchor`: right edges aligned, 4 px away,
 /// above when `prefer_above` (flipped when it does not fit), kept on screen.
+/// Smallest gap kept between a menu and the window's top and bottom edge.
+const EDGE: f32 = 8.0;
+
 pub fn menu_rect(anchor: Rect, size: Vec2, screen: Rect, prefer_above: bool) -> Rect {
     let above_top = anchor.top() - GAP - size.y;
     let below_top = anchor.bottom() + GAP;
-    let fits_above = above_top >= screen.top();
-    let fits_below = below_top + size.y <= screen.bottom();
+    let fits_above = above_top >= screen.top() + EDGE;
+    let fits_below = below_top + size.y <= screen.bottom() - EDGE;
     let top = if prefer_above {
         if fits_above || !fits_below {
             above_top
@@ -31,7 +34,9 @@ pub fn menu_rect(anchor: Rect, size: Vec2, screen: Rect, prefer_above: bool) -> 
     } else {
         above_top
     };
-    let top = top.min(screen.bottom() - size.y).max(screen.top());
+    let top = top
+        .min(screen.bottom() - EDGE - size.y)
+        .max(screen.top() + EDGE);
     let left = (anchor.right() - size.x)
         .min(screen.right() - size.x)
         .max(screen.left());
