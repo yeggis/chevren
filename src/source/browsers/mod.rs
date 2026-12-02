@@ -186,4 +186,56 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         assert!(discover(home.path()).is_empty());
     }
+
+    #[test]
+    fn dotdot_relative_path_is_skipped() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".config/zen");
+        fs::create_dir_all(root.join("ok")).unwrap();
+        write(
+            &root.join("profiles.ini"),
+            "[Profile0]\nName=evil\nIsRelative=1\nPath=../../..\n\n\
+             [Profile1]\nName=ok\nIsRelative=1\nPath=ok\n",
+        );
+        let found = discover(home.path());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, "Zen · ok");
+    }
+
+    #[test]
+    fn nameless_profile_label_never_has_a_path() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".config/zen");
+        fs::create_dir_all(root.join("sub/abc.Default")).unwrap();
+        write(
+            &root.join("profiles.ini"),
+            "[Profile0]\nIsRelative=1\nPath=sub/abc.Default\n",
+        );
+        let found = discover(home.path());
+        assert_eq!(found[0].label, "Zen · abc.Default");
+    }
+
+    #[test]
+    fn chromium_unsafe_keys_are_skipped() {
+        let home = tempfile::tempdir().unwrap();
+        write(
+            &home.path().join(".config/chromium/Local State"),
+            r#"{"profile":{"info_cache":{"":{"name":"a"},"../x":{"name":"b"},"a/b":{"name":"c"},"a\\b":{"name":"d"},"..":{"name":"e"},"Default":{"name":"ok"}}}}"#,
+        );
+        let found = discover(home.path());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, "Chromium · ok");
+    }
+
+    #[test]
+    fn oversized_files_are_skipped() {
+        let home = tempfile::tempdir().unwrap();
+        let big = format!(
+            "{}{}",
+            " ".repeat(2 * 1024 * 1024),
+            r#"{"profile":{"info_cache":{"Default":{"name":"x"}}}}"#
+        );
+        write(&home.path().join(".config/chromium/Local State"), &big);
+        assert!(discover(home.path()).is_empty());
+    }
 }

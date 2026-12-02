@@ -189,11 +189,19 @@ fn probe_args(a: &YoutubeAuth) -> Vec<String> {
 
 /// Makes one yt-dlp request with the session and reports how it went.
 pub async fn probe(a: &YoutubeAuth) -> ProbeResult {
-    probe_with("yt-dlp", a, std::time::Duration::from_secs(30)).await
+    probe_with("yt-dlp", &[], a, std::time::Duration::from_secs(30)).await
 }
 
-async fn probe_with(program: &str, a: &YoutubeAuth, limit: std::time::Duration) -> ProbeResult {
+/// `pre_args` go before the yt-dlp arguments (tests run a script as
+/// `/bin/sh <script>`, so it is never exec'd).
+async fn probe_with(
+    program: &str,
+    pre_args: &[&str],
+    a: &YoutubeAuth,
+    limit: std::time::Duration,
+) -> ProbeResult {
     let run = tokio::process::Command::new(program)
+        .args(pre_args)
         .args(probe_args(a))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
@@ -335,27 +343,16 @@ mod tests {
 #[cfg(all(test, unix))]
 mod probe_tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
-    fn fake(dir: &std::path::Path, body: &str) -> String {
-        let p = dir.join("yt-dlp");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fn fake(dir: &std::path::Path, name: &str, body: &str) -> String {
+        let p = dir.join(name);
+        std::fs::write(&p, format!("{body}\n")).unwrap();
         p.display().to_string()
     }
 
-    /// A freshly written script can hit ETXTBSY when another test forks at
-    /// the same moment; that shows up as the start failure, so retry it.
-    async fn run(program: &str, a: &YoutubeAuth) -> ProbeResult {
-        for _ in 0..20 {
-            let r = probe_with(program, a, Duration::from_secs(10)).await;
-            if r != ProbeResult::Failed(crate::messages::PROBE_START_FAILED.into()) {
-                return r;
-            }
-            tokio::task::yield_now().await;
-        }
-        probe_with(program, a, Duration::from_secs(10)).await
+    async fn run(script: &str, a: &YoutubeAuth) -> ProbeResult {
+        probe_with("/bin/sh", &[script], a, Duration::from_secs(10)).await
     }
 
     #[tokio::test]
@@ -366,17 +363,19 @@ mod probe_tests {
             profile: Some("/h/.config/zen/p1".into()),
             label: "Zen".into(),
         };
-        let ok = fake(dir.path(), "exit 0");
+        let ok = fake(dir.path(), "s0", "exit 0");
         assert_eq!(run(&ok, &a).await, ProbeResult::Ok);
 
         let block = fake(
             dir.path(),
+            "block",
             "echo \"ERROR: [youtube] x: Sign in to confirm you're not a bot\" >&2; exit 1",
         );
         assert_eq!(run(&block, &a).await, ProbeResult::SignInRequired);
 
         let bad = fake(
             dir.path(),
+            "bad",
             "echo '[Cookies] reading /h/.config/zen/p1/cookies.sqlite' >&2; echo 'ERROR: boom /h/.config/zen/p1' >&2; echo 'ERROR: real' >&2; exit 1",
         );
         assert_eq!(
@@ -384,21 +383,30 @@ mod probe_tests {
             ProbeResult::Failed("ERROR: real".into())
         );
 
-        let silent = fake(dir.path(), "exit 2");
+        let silent = fake(dir.path(), "s2", "exit 2");
         assert_eq!(
             run(&silent, &a).await,
             ProbeResult::Failed(crate::messages::PROBE_FAILED.into())
         );
 
         let missing = dir.path().join("nope").display().to_string();
-        assert_eq!(run(&missing, &a).await, ProbeResult::YtDlpMissing);
+        assert_eq!(
+            probe_with(&missing, &[], &a, Duration::from_secs(10)).await,
+            ProbeResult::YtDlpMissing
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn probe_times_out() {
         let dir = tempfile::tempdir().unwrap();
-        let slow = fake(dir.path(), "exec sleep 1000");
-        let r = probe_with(&slow, &YoutubeAuth::Off, Duration::from_secs(30)).await;
+        let slow = fake(dir.path(), "slow", "sleep 5");
+        let r = probe_with(
+            "/bin/sh",
+            &[&slow],
+            &YoutubeAuth::Off,
+            Duration::from_millis(50),
+        )
+        .await;
         assert_eq!(
             r,
             ProbeResult::Failed(crate::messages::PROBE_TIMEOUT.into())

@@ -137,18 +137,38 @@ fn parse_profiles_ini(text: &str) -> Vec<(IniProfile, bool)> {
         .collect()
 }
 
+/// Reads a text file of at most 1 MiB; larger or unreadable files give `None`.
+fn read_small(path: &Path) -> Option<String> {
+    use std::io::Read;
+    const MAX: u64 = 1024 * 1024;
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > MAX {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MAX + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= MAX).then_some(text)
+}
+
 fn firefox(home: &Path, f: &Firefox) -> Vec<BrowserProfile> {
     let mut out = Vec::new();
     for root in f.roots {
         let root = home.join(root);
-        let Ok(text) = std::fs::read_to_string(root.join("profiles.ini")) else {
+        let Ok(text) = read_small(&root.join("profiles.ini")).ok_or(()) else {
             continue;
         };
         let mut list = parse_profiles_ini(&text);
         // Stable: the default profile first, the rest keep file order.
         list.sort_by_key(|(_, d)| !*d);
-        for (p, _) in list {
+        for (idx, (p, _)) in list.into_iter().enumerate() {
             if p.path.is_empty() {
+                continue;
+            }
+            if p.relative
+                && Path::new(&p.path)
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
                 continue;
             }
             let dir: PathBuf = if p.relative {
@@ -159,7 +179,15 @@ fn firefox(home: &Path, f: &Firefox) -> Vec<BrowserProfile> {
             if !dir.is_absolute() || !dir.is_dir() {
                 continue;
             }
-            let name = if p.name.is_empty() { &p.path } else { &p.name };
+            let fallback = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("Profil {}", idx + 1));
+            let name = if p.name.is_empty() {
+                &fallback
+            } else {
+                &p.name
+            };
             out.push(BrowserProfile {
                 label: format!("{} · {}", f.name, name),
                 auth: YoutubeAuth::Browser {
@@ -177,7 +205,7 @@ fn firefox(home: &Path, f: &Firefox) -> Vec<BrowserProfile> {
 }
 
 fn chromium(home: &Path, c: &Chromium) -> Vec<BrowserProfile> {
-    let Ok(text) = std::fs::read_to_string(home.join(c.root).join("Local State")) else {
+    let Ok(text) = read_small(&home.join(c.root).join("Local State")).ok_or(()) else {
         return Vec::new();
     };
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -191,6 +219,7 @@ fn chromium(home: &Path, c: &Chromium) -> Vec<BrowserProfile> {
     };
     let mut dirs: Vec<(&String, &str)> = cache
         .iter()
+        .filter(|(dir, _)| !(dir.is_empty() || dir.contains(['/', '\\']) || dir.contains("..")))
         .map(|(dir, v)| (dir, v.get("name").and_then(|n| n.as_str()).unwrap_or(dir)))
         .collect();
     dirs.sort_by(|a, b| (a.0 != "Default", a.0).cmp(&(b.0 != "Default", b.0)));
