@@ -421,6 +421,13 @@ pub fn usage_quality_cell(overall: f64, rank: u32, of: usize) -> String {
 }
 pub const USAGE_QUALITY_UNMEASURED: &str = "ölçülemedi";
 
+/// YouTube session test (Dene): took longer than the time limit.
+pub const PROBE_TIMEOUT: &str = "Deneme zaman aşımına uğradı (30 sn).";
+/// YouTube session test: yt-dlp could not be started.
+pub const PROBE_START_FAILED: &str = "yt-dlp başlatılamadı.";
+/// YouTube session test: yt-dlp failed without an error text.
+pub const PROBE_FAILED: &str = "yt-dlp hata verdi (ayrıntı yok).";
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,6 +1,7 @@
 //! Subtitle sources.
 
 pub mod auth;
+pub mod browsers;
 pub mod local;
 pub mod youtube;
 

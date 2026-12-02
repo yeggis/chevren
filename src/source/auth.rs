@@ -162,6 +162,65 @@ pub fn scrub(stderr: &str, a: &YoutubeAuth) -> String {
         .to_string()
 }
 
+/// Result of the one-request "Dene" check of a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeResult {
+    Ok,
+    SignInRequired,
+    YtDlpMissing,
+    /// Scrubbed failure text.
+    Failed(String),
+}
+
+/// A short, public video used for the test.
+const PROBE_URL: &str = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
+
+/// yt-dlp arguments of the test; cookie arguments come before the `--`.
+fn probe_args(a: &YoutubeAuth) -> Vec<String> {
+    let mut v: Vec<String> = ["--simulate", "--no-warnings", "--no-playlist"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    v.extend(a.ytdlp_args());
+    v.push("--".into());
+    v.push(PROBE_URL.into());
+    v
+}
+
+/// Makes one yt-dlp request with the session and reports how it went.
+pub async fn probe(a: &YoutubeAuth) -> ProbeResult {
+    probe_with("yt-dlp", a, std::time::Duration::from_secs(30)).await
+}
+
+async fn probe_with(program: &str, a: &YoutubeAuth, limit: std::time::Duration) -> ProbeResult {
+    let run = tokio::process::Command::new(program)
+        .args(probe_args(a))
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = match tokio::time::timeout(limit, run).await {
+        Err(_) => return ProbeResult::Failed(crate::messages::PROBE_TIMEOUT.into()),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            return ProbeResult::YtDlpMissing;
+        }
+        Ok(Err(_)) => return ProbeResult::Failed(crate::messages::PROBE_START_FAILED.into()),
+        Ok(Ok(o)) => o,
+    };
+    if out.status.success() {
+        return ProbeResult::Ok;
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if is_sign_in_block(&stderr) {
+        return ProbeResult::SignInRequired;
+    }
+    let text = scrub(&stderr, a);
+    ProbeResult::Failed(if text.is_empty() {
+        crate::messages::PROBE_FAILED.into()
+    } else {
+        text
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,5 +316,92 @@ mod tests {
             path: "/h/c.txt".into(),
         };
         assert_eq!(scrub("bad /h/c.txt\nERROR: y", &file), "ERROR: y");
+    }
+
+    #[test]
+    fn probe_args_put_cookies_before_separator() {
+        let v = probe_args(&zen());
+        let sep = v.iter().position(|a| a == "--").unwrap();
+        let ck = v
+            .iter()
+            .position(|a| a == "--cookies-from-browser")
+            .unwrap();
+        assert!(ck < sep);
+        assert_eq!(v.last().unwrap(), PROBE_URL);
+        assert_eq!(v.len(), sep + 2);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod probe_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    fn fake(dir: &std::path::Path, body: &str) -> String {
+        let p = dir.join("yt-dlp");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.display().to_string()
+    }
+
+    /// A freshly written script can hit ETXTBSY when another test forks at
+    /// the same moment; that shows up as the start failure, so retry it.
+    async fn run(program: &str, a: &YoutubeAuth) -> ProbeResult {
+        for _ in 0..20 {
+            let r = probe_with(program, a, Duration::from_secs(10)).await;
+            if r != ProbeResult::Failed(crate::messages::PROBE_START_FAILED.into()) {
+                return r;
+            }
+            tokio::task::yield_now().await;
+        }
+        probe_with(program, a, Duration::from_secs(10)).await
+    }
+
+    #[tokio::test]
+    async fn probe_maps_exit_and_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = YoutubeAuth::Browser {
+            browser: "firefox".into(),
+            profile: Some("/h/.config/zen/p1".into()),
+            label: "Zen".into(),
+        };
+        let ok = fake(dir.path(), "exit 0");
+        assert_eq!(run(&ok, &a).await, ProbeResult::Ok);
+
+        let block = fake(
+            dir.path(),
+            "echo \"ERROR: [youtube] x: Sign in to confirm you're not a bot\" >&2; exit 1",
+        );
+        assert_eq!(run(&block, &a).await, ProbeResult::SignInRequired);
+
+        let bad = fake(
+            dir.path(),
+            "echo '[Cookies] reading /h/.config/zen/p1/cookies.sqlite' >&2; echo 'ERROR: boom /h/.config/zen/p1' >&2; echo 'ERROR: real' >&2; exit 1",
+        );
+        assert_eq!(
+            run(&bad, &a).await,
+            ProbeResult::Failed("ERROR: real".into())
+        );
+
+        let silent = fake(dir.path(), "exit 2");
+        assert_eq!(
+            run(&silent, &a).await,
+            ProbeResult::Failed(crate::messages::PROBE_FAILED.into())
+        );
+
+        let missing = dir.path().join("nope").display().to_string();
+        assert_eq!(run(&missing, &a).await, ProbeResult::YtDlpMissing);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn probe_times_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = fake(dir.path(), "exec sleep 1000");
+        let r = probe_with(&slow, &YoutubeAuth::Off, Duration::from_secs(30)).await;
+        assert_eq!(
+            r,
+            ProbeResult::Failed(crate::messages::PROBE_TIMEOUT.into())
+        );
     }
 }
