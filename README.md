@@ -247,16 +247,17 @@ Keys: Space / K play-pause, Left / Right 5 s, J / L 10 s, Up / Down volume, M mu
 
 ### Settings
 
-Open with the **Settings** button at the top right of the launcher, or Ctrl+, ; Esc goes back. Six pages:
+Open with the **Settings** button at the top right of the launcher, or Ctrl+, ; Esc goes back. Seven pages:
 
 - **Connections:** Gemini keys are listed masked (last four characters at most); add one with **Try** first (the free model-list call, no quota), delete asks first. Ollama: the address (default `localhost:11434`), the installed models, and **Use** to add one. If only `config.toml` has connections, the page says so and offers **Move to the app**, which copies them into `app.toml` (`config.toml` is never touched); a line always says which file is in effect (`app.toml` wins when it has connections).
 - **Model order:** connections and models with up/down; each model shows its measured translation score (labelled "measured", from `assets/model-quality.json`). Scores appear nowhere else.
 - **Speech recognition:** the Whisper models with size, install state, **Download** (progress from the partial file size) and **Delete** (asks first).
 - **Cache:** total size, open the folder, **Clear cache** (asks first; speech models stay).
 - **Playback:** clipboard watcher on/off (Linux; installs or removes the user service), open videos in an external mpv (next start), default translation direction.
+- **YouTube session:** off, take it from a browser (a list of the profiles found, scanned in the background; only its name is shown), or a `cookies.txt` file (absolute path). **Try** makes one yt-dlp request with the choice and says in one line: works, YouTube still asks for sign-in, yt-dlp not found, or the short error. **Save** keeps it.
 - **Look:** theme (system, dark, light) and reduce motion, applied at once.
 
-Everything lands in `app.toml` (owner-only permissions, written atomically, next to `config.toml`; `chevren config path` shows the folder). Its keys: `[[engines]]` (connections with keys; when present they replace the `engines` of `config.toml` for both the window and the CLI), `external_player`, `clipboard_watch`, `theme` (`System`, `Dark`, `Light`), `reduce_motion`, `default_from`, `default_to`. A file that cannot be read is reported, never silently ignored. Network tests, downloads, deletes and the service setup run in the background; the window never waits for them.
+Everything lands in `app.toml` (owner-only permissions, written atomically, next to `config.toml`; `chevren config path` shows the folder). Its keys: `[[engines]]` (connections with keys; when present they replace the `engines` of `config.toml` for both the window and the CLI), `external_player`, `clipboard_watch`, `theme` (`System`, `Dark`, `Light`), `reduce_motion`, `default_from`, `default_to`, `[youtube]`, `youtube_asked`. A file that cannot be read is reported, never silently ignored. Network tests, downloads, deletes and the service setup run in the background; the window never waits for them.
 
 ## YouTube session
 
@@ -270,7 +271,7 @@ profile = "/home/you/.config/zen/xxxx.Default"  # optional; Firefox family: abso
 label = "Zen"                # only shown in messages
 ```
 
-With `CHEVREN_DEBUG=1` only the label is printed ("tarayıcı oturumu: Zen"), never a path. When YouTube still asks for sign-in, the run stops with a Turkish message pointing here.
+With `CHEVREN_DEBUG=1` only the label is printed ("tarayıcı oturumu: Zen"), never a path. You can also set it in the window (Settings, YouTube session). When YouTube asks for sign-in and no session is on, the window asks once ("YouTube giriş istiyor": use the first profile found, pick another, or "Hayır") and, on yes, opens the same video again. If you said no, or a session is on and YouTube still blocks, only an error line with a Settings button shows.
 
 ## YouTube session
 

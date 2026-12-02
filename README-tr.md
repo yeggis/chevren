@@ -247,16 +247,17 @@ Tuşlar: Boşluk / K oynat-duraklat, Sol / Sağ 5 sn, J / L 10 sn, Yukarı / Aş
 
 ### Ayarlar
 
-Başlatıcının sağ üstündeki **Ayarlar** düğmesiyle ya da Ctrl+, ile açılır; Esc geri döner. Altı sayfa:
+Başlatıcının sağ üstündeki **Ayarlar** düğmesiyle ya da Ctrl+, ile açılır; Esc geri döner. Yedi sayfa:
 
 - **Bağlantılar:** Gemini anahtarları maskeli listelenir (en çok son dört karakter); eklemeden önce **Dene** (kota yemeyen model listesi çağrısı), silmeden önce sorulur. Ollama: adres (varsayılan `localhost:11434`), yüklü modeller ve eklemek için **Kullan**. Bağlantılar yalnız `config.toml`'daysa sayfa bunu söyler ve **Uygulamaya taşı** sunar; bu, bağlantıları `app.toml`'a kopyalar (`config.toml`'a dokunulmaz). Hangi dosyanın geçerli olduğu hep bir satırda yazar (bağlantısı varsa `app.toml` kazanır).
 - **Model sırası:** bağlantılar ve modeller yukarı/aşağı ile sıralanır; her modelde ölçülmüş çeviri puanı ("ölçüm" etiketiyle, `assets/model-quality.json`) görünür. Puanlar başka hiçbir yerde gösterilmez.
 - **Konuşma tanıma:** Whisper modelleri; boyut, kurulu mu, **İndir** (ilerleme kısmi dosya boyutundan) ve **Sil** (önce sorar).
 - **Önbellek:** toplam boyut, klasörü aç, **Önbelleği temizle** (önce sorar; konuşma modelleri kalır).
 - **Oynatma:** pano izleyici açık/kapalı (Linux; kullanıcı hizmetini kurar ya da kaldırır), videoyu harici mpv'de açma (sonraki açılışta), varsayılan çeviri yönü.
+- **YouTube oturumu:** kapalı, tarayıcıdan al (bulunan profillerin listesi arka planda taranır; yalnız adı görünür) ya da `cookies.txt` dosyası (mutlak yol). **Dene**, seçimle tek bir yt-dlp isteği yapar ve tek satırda söyler: çalışıyor, YouTube hâlâ giriş istiyor, yt-dlp bulunamadı ya da kısa hata. **Kaydet** saklar.
 - **Görünüm:** tema (sistem, koyu, açık) ve hareketi azalt; hemen uygulanır.
 
-Hepsi `app.toml`'a yazılır (yalnız sahibi okur, atomik yazılır, `config.toml`'un yanındadır; klasörü `chevren config path` gösterir). Anahtarlar: `[[engines]]` (anahtarlı bağlantılar; varsa hem pencere hem CLI için `config.toml`'un `engines`'inin yerine geçer), `external_player`, `clipboard_watch`, `theme` (`System`, `Dark`, `Light`), `reduce_motion`, `default_from`, `default_to`. Okunamayan dosya bildirilir, sessizce yok sayılmaz. Ağ denemeleri, indirmeler, silmeler ve hizmet kurulumu arka planda çalışır; pencere beklemez.
+Hepsi `app.toml`'a yazılır (yalnız sahibi okur, atomik yazılır, `config.toml`'un yanındadır; klasörü `chevren config path` gösterir). Anahtarlar: `[[engines]]` (anahtarlı bağlantılar; varsa hem pencere hem CLI için `config.toml`'un `engines`'inin yerine geçer), `external_player`, `clipboard_watch`, `theme` (`System`, `Dark`, `Light`), `reduce_motion`, `default_from`, `default_to`, `[youtube]`, `youtube_asked`. Okunamayan dosya bildirilir, sessizce yok sayılmaz. Ağ denemeleri, indirmeler, silmeler ve hizmet kurulumu arka planda çalışır; pencere beklemez.
 
 ## YouTube oturumu
 
@@ -270,7 +271,7 @@ profile = "/home/sen/.config/zen/xxxx.Default"  # isteğe bağlı; Firefox ailes
 label = "Zen"                # yalnız mesajlarda görünür
 ```
 
-`CHEVREN_DEBUG=1` yalnız etiketi yazar ("tarayıcı oturumu: Zen"), hiçbir yol yazmaz. YouTube yine giriş isterse koşu durur ve buraya yönlendiren Türkçe bir mesaj gösterir.
+`CHEVREN_DEBUG=1` yalnız etiketi yazar ("tarayıcı oturumu: Zen"), hiçbir yol yazmaz. Pencereden de ayarlanır (Ayarlar, YouTube oturumu). YouTube giriş ister ve oturum kapalıysa pencere bir kez sorar ("YouTube giriş istiyor": bulunan ilk profili kullan, başkasını seç ya da "Hayır"); evet denirse aynı video yeniden açılır. Hayır dediysen ya da oturum açıkken engel sürerse yalnız Ayarlar düğmeli bir hata satırı çıkar.
 
 ## YouTube oturumu
 

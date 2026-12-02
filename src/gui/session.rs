@@ -2,7 +2,7 @@
 //! go in, [`RunEvent`]s come out. One runtime thread owns at most one run.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -70,6 +70,9 @@ pub struct PlayRequest {
     /// The playhead generation of this load: the UI passes it to
     /// `Session::set_playhead` while this file plays.
     pub generation: u64,
+    /// Set by the window when the player ended this load with an error
+    /// (not when the load was only cut short).
+    pub failed: Arc<AtomicBool>,
 }
 
 /// Where the UI publishes the playback position; the session saves it.
@@ -121,27 +124,32 @@ pub struct PlayerHandle {
     tx: mpsc::Sender<PlayerCommand>,
     ctx: eframe::egui::Context,
     playhead: Arc<Playhead>,
+    /// Where the player closure can report what it learned (a YouTube block).
+    sink: Sink,
 }
 
 impl PlayerHandle {
     /// Asks the window to load `media`. The receiver resolves when the player
-    /// reports the file loaded and errors if the load is abandoned.
+    /// reports the file loaded and errors if the load is abandoned; the flag
+    /// tells a load that failed from one that was only cut short.
     pub fn load(
         &self,
         media: &str,
         options: Vec<(String, String)>,
-    ) -> Result<oneshot::Receiver<()>, PlayerError> {
+    ) -> Result<(oneshot::Receiver<()>, Arc<AtomicBool>), PlayerError> {
         let (loaded, rx) = oneshot::channel();
+        let failed = Arc::new(AtomicBool::new(false));
         self.tx
             .send(PlayerCommand::Load(PlayRequest {
                 media: media.to_string(),
                 options,
                 loaded,
                 generation: self.playhead.generation(),
+                failed: failed.clone(),
             }))
             .map_err(|_| PlayerError::Closed)?;
         self.ctx.request_repaint();
-        Ok(rx)
+        Ok((rx, failed))
     }
 
     fn stop(&self) {
@@ -162,6 +170,7 @@ pub struct LoadGate {
 struct GateState {
     waiter: Option<oneshot::Sender<()>>,
     started: bool,
+    failed: Option<Arc<AtomicBool>>,
 }
 
 impl LoadGate {
@@ -174,6 +183,17 @@ impl LoadGate {
         *self.lock() = GateState {
             waiter: Some(waiter),
             started: false,
+            failed: None,
+        };
+    }
+
+    /// Like [`arm`](Self::arm); `failed` is set if the player ends the file
+    /// with an error.
+    pub fn arm_flagged(&self, waiter: oneshot::Sender<()>, failed: Arc<AtomicBool>) {
+        *self.lock() = GateState {
+            waiter: Some(waiter),
+            started: false,
+            failed: Some(failed),
         };
     }
 
@@ -206,6 +226,18 @@ impl LoadGate {
             *s = GateState::default();
         }
     }
+
+    /// As [`on_end_file`](Self::on_end_file), for an end the player reports
+    /// as an error: the load's `failed` flag is raised before the waiter drops.
+    pub fn on_end_file_error(&self) {
+        let mut s = self.lock();
+        if s.started {
+            if let Some(f) = &s.failed {
+                f.store(true, Ordering::Release);
+            }
+            *s = GateState::default();
+        }
+    }
 }
 
 /// Builds the embedded `Deps.player`: ask the window to `loadfile`, wait for
@@ -217,10 +249,19 @@ pub fn embedded_player(handle: PlayerHandle, socket: PathBuf, attach: AttachFn) 
         let (handle, socket, attach) = (handle.clone(), socket.clone(), attach.clone());
         let (media, style, overrides) = (media.to_string(), style.clone(), overrides.to_path_buf());
         Box::pin(async move {
-            let loaded = handle.load(&media, subtitle_options(&style, start_secs))?;
-            loaded
-                .await
-                .map_err(|_| PlayerError::Launch("the video was not loaded".into()))?;
+            let (loaded, failed) = handle.load(&media, subtitle_options(&style, start_secs))?;
+            if loaded.await.is_err() {
+                // A YouTube block shows up here as a failed load; the
+                // window's player gives no reason, so ask yt-dlp.
+                let load_failed = failed.load(Ordering::Acquire);
+                if super::youtube_ui::should_probe(&media, load_failed) {
+                    let r = crate::source::auth::probe(&crate::source::auth::current()).await;
+                    if let Some(e) = super::youtube_ui::event_for_probe(&r) {
+                        handle.sink.push(e);
+                    }
+                }
+                return Err(PlayerError::Launch("the video was not loaded".into()));
+            }
             attach(socket, style, overrides).await
         })
     })
@@ -295,14 +336,15 @@ impl Session {
         let (ptx, prx) = mpsc::channel();
         let playhead = Arc::new(Playhead::default());
         let events = Arc::new(Mutex::new(Vec::new()));
-        let handle = PlayerHandle {
-            tx: ptx,
-            ctx: ctx.clone(),
-            playhead: playhead.clone(),
-        };
         let sink = Sink {
             events: events.clone(),
+            ctx: ctx.clone(),
+        };
+        let handle = PlayerHandle {
+            tx: ptx,
             ctx,
+            playhead: playhead.clone(),
+            sink: sink.clone(),
         };
         let thread = std::thread::Builder::new()
             .name("chevren-session".into())

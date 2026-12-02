@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -436,6 +436,10 @@ async fn position_is_saved_every_ten_seconds_while_playing() {
         tx: ptx,
         ctx: eframe::egui::Context::default(),
         playhead: playhead.clone(),
+        sink: Sink {
+            events: Arc::default(),
+            ctx: eframe::egui::Context::default(),
+        },
     };
     let deps = factory(handle.clone());
     let sink = Sink {
@@ -501,6 +505,28 @@ fn gate_fails_the_wait_when_the_new_file_fails() {
 }
 
 #[test]
+fn gate_flags_only_a_load_that_ended_in_error() {
+    let flagged = |end: fn(&LoadGate)| {
+        let gate = LoadGate::default();
+        let (tx, _rx) = oneshot::channel();
+        let failed = Arc::new(AtomicBool::new(false));
+        gate.arm_flagged(tx, failed.clone());
+        gate.on_start_file();
+        end(&gate);
+        failed.load(Ordering::Acquire)
+    };
+    assert!(flagged(LoadGate::on_end_file_error));
+    assert!(!flagged(LoadGate::on_end_file));
+    // The previous file's error, before the new start, says nothing.
+    let gate = LoadGate::default();
+    let (tx, _rx) = oneshot::channel();
+    let failed = Arc::new(AtomicBool::new(false));
+    gate.arm_flagged(tx, failed.clone());
+    gate.on_end_file_error();
+    assert!(!failed.load(Ordering::Acquire));
+}
+
+#[test]
 fn gate_needs_the_start_before_loaded() {
     let gate = LoadGate::default();
     let (tx, mut rx) = oneshot::channel();
@@ -525,6 +551,10 @@ async fn stale_end_file_before_file_loaded_does_not_reach_the_new_run() {
         tx: ptx,
         ctx: eframe::egui::Context::default(),
         playhead: Arc::default(),
+        sink: Sink {
+            events: Arc::default(),
+            ctx: eframe::egui::Context::default(),
+        },
     };
     let attached = Arc::new(Mutex::new(Vec::new()));
     let player = embedded_player(
@@ -563,6 +593,10 @@ async fn abandoned_load_fails_the_player_without_attaching() {
         tx: ptx,
         ctx: eframe::egui::Context::default(),
         playhead: Arc::default(),
+        sink: Sink {
+            events: Arc::default(),
+            ctx: eframe::egui::Context::default(),
+        },
     };
     let attached = Arc::new(Mutex::new(Vec::new()));
     let player = embedded_player(handle, PathBuf::new(), fake_attach(attached.clone()));

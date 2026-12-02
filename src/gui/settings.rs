@@ -392,15 +392,17 @@ enum Section {
     Speech,
     Cache,
     Playback,
+    Youtube,
     Look,
 }
 
-const SECTIONS: [(Section, &str); 6] = [
+const SECTIONS: [(Section, &str); 7] = [
     (Section::Connections, text::SET_CONNECTIONS),
     (Section::Order, text::SET_ORDER),
     (Section::Speech, text::SET_SPEECH),
     (Section::Cache, text::SET_CACHE),
     (Section::Playback, text::SET_PLAYBACK),
+    (Section::Youtube, text::SET_YOUTUBE),
     (Section::Look, text::SET_LOOK),
 ];
 
@@ -464,6 +466,8 @@ pub struct Settings {
     watch: Option<(bool, Receiver<Result<(), String>>)>,
     from: String,
     to: String,
+    // YouTube session
+    yt: super::youtube_ui::YoutubeForm,
 }
 
 impl Settings {
@@ -499,6 +503,7 @@ impl Settings {
             watch: None,
             from: String::new(),
             to: String::new(),
+            yt: super::youtube_ui::YoutubeForm::default(),
         };
         s.reload();
         s.from = s
@@ -530,6 +535,7 @@ impl Settings {
         self.note = None;
         self.size = Size::Unknown;
         self.ollama = Ollama::Idle;
+        self.yt.reset(&self.app.youtube);
     }
 
     fn reload(&mut self) {
@@ -734,6 +740,7 @@ impl Settings {
                             Section::Speech => self.speech(ui, &ctx, t, dl),
                             Section::Cache => self.cache(ui, &ctx, t),
                             Section::Playback => self.playback(ui, &ctx, t),
+                            Section::Youtube => self.youtube(ui, t),
                             Section::Look => self.look(ui),
                         }
                         if let Some((msg, err)) = &self.note {
@@ -1283,6 +1290,31 @@ impl Settings {
                 self.commit_direction();
             }
         });
+    }
+
+    // -----------------------------------------------------------------------
+    // YouTube session
+    // -----------------------------------------------------------------------
+
+    fn youtube(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+        ui.label(text::title(text::SET_YOUTUBE));
+        ui.add_space(8.0);
+        ui.label(RichText::new(text::SET_YT_NOTE).color(t.text2));
+        ui.add_space(8.0);
+        let locked = self.broken.is_some();
+        let mut save = None;
+        Self::card(ui, t, |ui| {
+            save = self.yt.show(ui, t, locked);
+        });
+        if let Some(a) = save
+            && self.update(|s| {
+                s.youtube = a.clone();
+                Ok(())
+            })
+        {
+            self.yt.saved(&a);
+            self.say(text::SET_YT_SAVED, false);
+        }
     }
 
     // -----------------------------------------------------------------------

@@ -281,10 +281,11 @@ impl EmbeddedMpv {
             media,
             options,
             loaded,
+            failed,
             ..
         } = req;
         // Armed before the command: the file's events must find the waiter.
-        self.gate.arm(loaded);
+        self.gate.arm_flagged(loaded, failed);
         let mut res = Ok(());
         // The session may have changed since the last load: replace it.
         let session = crate::source::auth::current().mpv_raw_option();
@@ -402,6 +403,12 @@ fn ends_load(reason: Option<c_int>) -> bool {
     reason != Some(MPV_END_FILE_REASON_REDIRECT)
 }
 
+/// The player ended the file because it could not be played (as opposed to
+/// a stop, a quit or the end of the file).
+fn is_load_error(reason: Option<c_int>) -> bool {
+    reason == Some(MPV_END_FILE_REASON_ERROR)
+}
+
 /// Feeds start/loaded/end-of-file events to the load gate and property
 /// changes to the cache until `stop`.
 fn read_events(
@@ -450,7 +457,9 @@ fn read_events(
                     let d = (*ev).data as *const c_int;
                     (!d.is_null()).then(|| *d)
                 };
-                if ends_load(reason) {
+                if is_load_error(reason) {
+                    gate.on_end_file_error();
+                } else if ends_load(reason) {
                     gate.on_end_file();
                 }
             }
@@ -517,7 +526,10 @@ impl Drop for EmbeddedMpv {
 
 #[cfg(test)]
 mod load_tests {
-    use super::{MPV_END_FILE_REASON_REDIRECT, ends_load, load_commands, youtube_session_commands};
+    use super::{
+        MPV_END_FILE_REASON_ERROR, MPV_END_FILE_REASON_REDIRECT, ends_load, is_load_error,
+        load_commands, youtube_session_commands,
+    };
 
     #[test]
     fn youtube_session_commands_replace() {
@@ -566,6 +578,14 @@ mod load_tests {
                 vec!["loadfile", "u", "replace"]
             ]
         );
+    }
+
+    #[test]
+    fn only_an_error_end_counts_as_a_failed_load() {
+        assert!(is_load_error(Some(MPV_END_FILE_REASON_ERROR)));
+        for r in [Some(0), Some(2), Some(3), Some(5), None] {
+            assert!(!is_load_error(r));
+        }
     }
 
     #[test]

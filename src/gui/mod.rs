@@ -17,6 +17,7 @@ pub mod strips;
 pub mod text;
 pub mod theme;
 pub mod video;
+pub mod youtube_ui;
 
 pub use app::{run_gui, run_gui_dev};
 pub use mpv_ffi::MpvLib;

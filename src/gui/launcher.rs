@@ -444,6 +444,10 @@ impl Launcher {
         if let Some(e) = &self.error {
             ui.add_space(4.0);
             ui.label(RichText::new(e).color(t.danger));
+            // A block Settings can fix: the way there is one click.
+            if super::youtube_ui::is_sign_in_text(e) && ui.button(text::SETTINGS).clicked() {
+                action = Some(Action::Settings);
+            }
         } else if let Some(id) = clip_id.filter(|_| self.input.trim().is_empty()) {
             ui.add_space(4.0);
             let line = format!(

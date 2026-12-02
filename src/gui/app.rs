@@ -17,6 +17,7 @@ use super::session::{Command, PlayerCommand, Session, embedded_deps, gui_socket_
 use super::settings::{self, Settings};
 use super::single::{self, Forwarded, Listen};
 use super::video::EmbeddedMpv;
+use super::youtube_ui::{Answer, SignInFlow, accept_sign_in, decline_sign_in, save_in_background};
 use super::{socket, text, theme};
 use crate::app::Deps;
 use crate::app_settings::{AppSettings, Theme};
@@ -138,6 +139,10 @@ struct GuiApp {
     sub_save: SubSave,
     /// When the model box's rows were last built.
     rows_at: Instant,
+    /// The last `Open` sent, to send again after a YouTube session is chosen.
+    last_open: Option<Command>,
+    /// The YouTube block's follow-up (error text, the one-time question).
+    sign_in: SignInFlow,
 }
 
 /// `Aa` changes are written this long after the last one (a drag is one write).
@@ -329,6 +334,8 @@ impl GuiApp {
             extra_lift: 0,
             sub_save: SubSave::default(),
             rows_at: Instant::now(),
+            last_open: None,
+            sign_in: SignInFlow::default(),
         };
         app.status = default_status(&app.playback);
         if let Some(input) = start {
@@ -359,6 +366,7 @@ impl GuiApp {
         {
             let (input, pin) = (input.clone(), pin_model.clone());
             let langs = (from.clone(), to.clone());
+            self.last_open = Some(cmd.clone());
             s.send(cmd);
             self.begin_video(input, pin, langs);
         } else {
@@ -446,8 +454,12 @@ impl GuiApp {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         for e in events {
+            let e = self.sign_in.rewrite(e);
             self.ui.on_event(&e);
             match e {
+                RunEvent::SignInRequired => self
+                    .sign_in
+                    .on_sign_in_required(ctx, &AppSettings::path_beside(&self.config_path)),
                 RunEvent::Error { message } => {
                     self.run_attached = false;
                     if self.playing && !self.video_started {
@@ -944,10 +956,41 @@ impl GuiApp {
         theme::install(ctx, dark);
         self.tokens = theme::Tokens::for_mode(dark);
         self.reduce_motion = s.reduce_motion;
+        // The embedded player reads the session at every load.
+        if s.youtube.validate().is_ok() {
+            crate::source::auth::set_current(s.youtube.clone());
+        }
         self.default_langs = (s.default_from, s.default_to);
         if let Ok(c) = Config::load_or_init(&self.config_path) {
             self.model = model_label(&c);
             self.cfg = c;
+        }
+    }
+
+    /// The one-time "use your browser's YouTube session?" question, and what
+    /// its answer does: save (off the UI thread), and open the same video again.
+    fn sign_in_question(&mut self, ctx: &egui::Context) {
+        if self.sign_in.poll_save() == Some(false) {
+            self.launcher.set_error(text::SET_SAVE_FAILED);
+        }
+        let path = AppSettings::path_beside(&self.config_path);
+        match self.sign_in.show(ctx) {
+            Some(Answer::Use(a)) => {
+                if a.validate().is_ok() {
+                    crate::source::auth::set_current(a.clone());
+                }
+                let again = self.last_open.clone();
+                let rx = save_in_background(ctx, path, move |cur| accept_sign_in(cur, a, None).0);
+                self.sign_in.saving(rx);
+                if let Some(cmd) = again {
+                    self.send_open(cmd);
+                }
+            }
+            Some(Answer::No) => {
+                let rx = save_in_background(ctx, path, decline_sign_in);
+                self.sign_in.saving(rx);
+            }
+            None => {}
         }
     }
 
@@ -1007,6 +1050,7 @@ impl eframe::App for GuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
         self.downloads.poll(ctx);
+        self.sign_in_question(ctx);
 
         if !self.playing {
             self.launcher_screen(ctx);

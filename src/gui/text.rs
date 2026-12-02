@@ -302,3 +302,31 @@ pub const SET_THEME_SYSTEM: &str = "Sistem";
 pub const SET_THEME_DARK: &str = "Koyu";
 pub const SET_THEME_LIGHT: &str = "Açık";
 pub const SET_REDUCE_MOTION: &str = "Hareketi azalt";
+
+// YouTube session (settings and the one-time question).
+pub const SET_YOUTUBE: &str = "YouTube oturumu";
+pub const SET_YT_NOTE: &str = "YouTube bazı videolarda giriş ister. Tarayıcında açık oturumu kullanırsan video açılır. Çerezler okunmaz, kopyalanmaz; yalnız yt-dlp ve mpv'ye hangi tarayıcı olduğu söylenir.";
+pub const SET_YT_OFF: &str = "Kapalı";
+pub const SET_YT_BROWSER: &str = "Tarayıcıdan al";
+pub const SET_YT_FILE: &str = "cookies.txt dosyası";
+pub const SET_YT_PROFILES_LOADING: &str = "Tarayıcılar aranıyor…";
+pub const SET_YT_NO_PROFILES: &str = "Tarayıcı oturumu bulunamadı.";
+pub const SET_YT_PATH_HINT: &str = "/tam/yol/cookies.txt";
+pub const SET_YT_BAD_PATH: &str = "Yol mutlak olmalı ve `..` içermemeli.";
+pub const SET_YT_TEST: &str = "Dene";
+pub const SET_YT_TESTING: &str = "Deneniyor…";
+pub const SET_YT_SAVE: &str = "Kaydet";
+pub const SET_YT_SAVED: &str = "YouTube oturumu kaydedildi.";
+pub const YT_PROBE_OK: &str = "Çalışıyor";
+pub const YT_PROBE_SIGN_IN: &str = "YouTube hâlâ giriş istiyor";
+pub const YT_PROBE_YTDLP_MISSING: &str = "yt-dlp bulunamadı";
+pub fn yt_probe_failed(why: &str) -> String {
+    format!("Olmadı: {why}")
+}
+pub const YT_ASK_TITLE: &str = "YouTube giriş istiyor";
+pub fn yt_ask_body(label: &str) -> String {
+    format!("{label} oturumunu kullanayım mı?")
+}
+pub const YT_ASK_YES: &str = "Kullan";
+pub const YT_ASK_NO: &str = "Hayır";
+pub const YT_SESSION_FAILED: &str = "YouTube oturumu işe yaramadı. Ayarlar'dan başka profil dene.";
