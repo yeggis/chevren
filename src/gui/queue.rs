@@ -281,6 +281,9 @@ mod tests {
             covered_secs: Default::default(),
             job,
             prev_langs: vec![],
+            channel_name: None,
+            channel_url: None,
+            channel_avatar: None,
         }
     }
 

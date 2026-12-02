@@ -44,6 +44,7 @@ fn info_of(id: &str, subs: &[&str]) -> VideoInfo {
             })
             .collect(),
         automatic_captions: Default::default(),
+        ..VideoInfo::default()
     }
 }
 

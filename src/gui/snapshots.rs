@@ -44,6 +44,9 @@ fn row(id: &str, title: &str, dur: u64, covered: u64, complete: bool) -> Listing
         covered_secs: BTreeMap::from([("tr".to_string(), covered)]),
         job: None,
         prev_langs: Vec::new(),
+        channel_name: None,
+        channel_url: None,
+        channel_avatar: None,
     }
 }
 

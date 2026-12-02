@@ -50,7 +50,7 @@ pub struct Track {
     pub url: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct VideoInfo {
     pub id: String,
     pub title: String,
@@ -61,6 +61,39 @@ pub struct VideoInfo {
     pub subtitles: BTreeMap<String, Vec<Track>>,
     #[serde(default)]
     pub automatic_captions: BTreeMap<String, Vec<Track>>,
+    #[serde(default)]
+    pub channel: Option<String>,
+    #[serde(default)]
+    pub uploader: Option<String>,
+    #[serde(default)]
+    pub channel_id: Option<String>,
+    #[serde(default)]
+    pub channel_url: Option<String>,
+}
+
+impl VideoInfo {
+    /// The channel's name (`channel`, else `uploader`).
+    pub fn channel_name(&self) -> Option<&str> {
+        [&self.channel, &self.uploader]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .find(|n| !n.is_empty())
+    }
+
+    /// The channel's link (`channel_url`, else built from `channel_id`).
+    pub fn channel_link(&self) -> Option<String> {
+        self.channel_url
+            .as_deref()
+            .filter(|u| !u.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                self.channel_id
+                    .as_deref()
+                    .filter(|i| !i.is_empty())
+                    .map(|i| format!("https://www.youtube.com/channel/{i}"))
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,6 +192,7 @@ pub(crate) fn info_from_parts(id: &str, title: &str, duration: u32, subs: &[RawS
         duration: (duration > 0).then_some(f64::from(duration)),
         subtitles: BTreeMap::new(),
         automatic_captions: BTreeMap::new(),
+        ..VideoInfo::default()
     };
     for (url, lang, auto) in subs {
         let sep = if url.contains('?') { '&' } else { '?' };
@@ -202,12 +236,21 @@ async fn rustypipe_info(video_id: &str) -> Result<VideoInfo, String> {
         .iter()
         .map(|s| (s.url.clone(), s.lang.clone(), s.auto_generated))
         .collect();
-    Ok(info_from_parts(
+    let mut info = info_from_parts(
         &p.details.id,
         p.details.name.as_deref().unwrap_or(""),
         p.details.duration,
         &subs,
-    ))
+    );
+    info.channel = p.details.channel_name.clone();
+    if !p.details.channel_id.is_empty() {
+        info.channel_url = Some(format!(
+            "https://www.youtube.com/channel/{}",
+            p.details.channel_id
+        ));
+        info.channel_id = Some(p.details.channel_id.clone());
+    }
+    Ok(info)
 }
 
 /// Video info: rustypipe first (about 0.2 s), `yt-dlp -J` (about 3 s) when
@@ -301,6 +344,27 @@ mod tests {
     use super::*;
 
     const FIXTURE: &str = include_str!("../../tests/fixtures/ytdlp_info.json");
+
+    #[test]
+    fn parse_info_reads_channel_fields() {
+        let j = r#"{"id":"x","title":"t","channel":"Veritasium","channel_id":"UCHnyfMqiRRG1u-2MsSQLbXA","channel_url":"https://www.youtube.com/channel/UCHnyfMqiRRG1u-2MsSQLbXA"}"#;
+        let i = parse_info(j).unwrap();
+        assert_eq!(i.channel_name(), Some("Veritasium"));
+        assert_eq!(
+            i.channel_link().as_deref(),
+            Some("https://www.youtube.com/channel/UCHnyfMqiRRG1u-2MsSQLbXA")
+        );
+    }
+
+    #[test]
+    fn uploader_and_id_fallbacks() {
+        let i = parse_info(r#"{"id":"x","title":"t","uploader":"U","channel_id":"UC1"}"#).unwrap();
+        assert_eq!(i.channel_name(), Some("U"));
+        assert_eq!(
+            i.channel_link().as_deref(),
+            Some("https://www.youtube.com/channel/UC1")
+        );
+    }
 
     fn info() -> VideoInfo {
         parse_info(FIXTURE).unwrap()

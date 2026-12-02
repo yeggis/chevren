@@ -98,6 +98,7 @@ async fn translated() -> (String, Vec<chevren::cue::Cue>, Arc<Sentences>) {
                 duration: None,
                 subtitles: subs,
                 automatic_captions: BTreeMap::new(),
+                ..VideoInfo::default()
             })
         })
     });

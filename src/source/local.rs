@@ -142,6 +142,7 @@ pub async fn local_info(path: &Path) -> Result<VideoInfo, SourceError> {
         duration: probe_duration(&canon).await,
         subtitles: BTreeMap::new(),
         automatic_captions: BTreeMap::new(),
+        ..VideoInfo::default()
     })
 }
 

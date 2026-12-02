@@ -295,6 +295,48 @@ fn spawn_clipboard(ctx: &egui::Context) -> Arc<Clip> {
     clip
 }
 
+/// Channel ids whose avatar fetch failed in this process.
+fn failed_avatars() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
+    static FAILED: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    FAILED
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// The video's channel avatar, asked for on the thumbnail worker's queue:
+/// once per video, only when the meta names a `/channel/<id>` link and the
+/// file is missing; a failure is not retried until the program restarts.
+fn fetch_avatar_once(rt: &tokio::runtime::Runtime, cache: &Cache, id: &str) {
+    let dest = cache.channel_avatar_path(id);
+    if dest.is_file() || !link::is_video_id(id) {
+        return;
+    }
+    let Some(channel) = cache
+        .read_meta(id)
+        .and_then(|m| m.channel_url)
+        .and_then(|u| crate::cache::channel_id_from_url(&u).map(str::to_string))
+    else {
+        return;
+    };
+    if failed_avatars().contains(&channel) {
+        return;
+    }
+    match rt.block_on(crate::cache::fetch_channel_avatar(&channel, &dest)) {
+        Ok(()) if dest.is_file() => {
+            let _ = cache.set_channel_avatar(id);
+        }
+        Ok(()) => {}
+        Err(e) => {
+            if std::env::var_os("CHEVREN_DEBUG").is_some() {
+                eprintln!("[chevren] channel avatar: {e}");
+            }
+            let _ = failed_avatars().insert(channel);
+        }
+    }
+}
+
 /// Fetches (when missing) and decodes the thumbnails asked for, one at a
 /// time, off the UI thread. Ends when the launcher drops its sender.
 fn spawn_thumbs(ctx: &egui::Context, cache: Cache, tx: Sender<Msg>) -> Sender<String> {
@@ -321,6 +363,9 @@ fn spawn_thumbs(ctx: &egui::Context, cache: Cache, tx: Sender<Msg>) -> Sender<St
                 {
                     let _ = failed_fetches().insert(id.clone());
                 }
+            }
+            if let Some(rt) = &rt {
+                fetch_avatar_once(rt, &cache, &id);
             }
             let img = decode_thumbnail(&path);
             if tx.send(Msg::Thumb(id, img)).is_err() {
@@ -1105,6 +1150,9 @@ mod tests {
             covered_secs: Default::default(),
             job: None,
             prev_langs: vec![],
+            channel_name: None,
+            channel_url: None,
+            channel_avatar: None,
         }
     }
 

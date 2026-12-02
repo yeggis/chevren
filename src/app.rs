@@ -366,6 +366,15 @@ fn spawn_load(
 }
 
 /// Remembers the video length for the launcher (best effort).
+/// Keeps the channel next to the video's meta (first write wins).
+fn save_channel(cache: &Cache, info: &VideoInfo) {
+    let _ = cache.set_channel(
+        &info.id,
+        info.channel_name(),
+        info.channel_link().as_deref(),
+    );
+}
+
 fn save_duration(cache: &Cache, video_id: &str, ms: Option<u64>) {
     if let Some(ms) = ms {
         let _ = cache.set_duration(video_id, ms / 1000);
@@ -497,6 +506,7 @@ async fn run_inner(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunRepo
         deps.cache
             .write_meta(&info.id, &info.title, &source_name, &lang, None)?;
         save_duration(&deps.cache, &info.id, duration_ms(info.duration));
+        save_channel(&deps.cache, &info);
         report.from_cache = true;
         match launch {
             Some(l) => play_static(l, &socket, &srt, &events).await?,
@@ -520,6 +530,7 @@ async fn run_inner(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunRepo
             deps.cache
                 .write_meta(&info.id, &info.title, &source_name, &lang, Some("channel"))?;
             save_duration(&deps.cache, &info.id, duration_ms(info.duration));
+            save_channel(&deps.cache, &info);
             deps.cache.mark_complete(&info.id, &lang)?;
             match launch {
                 Some(l) => play_static(l, &socket, &srt, &events).await?,
@@ -598,6 +609,7 @@ async fn run_inner(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunRepo
     deps.cache
         .write_meta(&info.id, &info.title, &source_name, &lang, Some(kind))?;
     save_duration(&deps.cache, &info.id, duration_ms(info.duration));
+    save_channel(&deps.cache, &info);
 
     let window_ms = cfg.whisper.window_secs.max(1).saturating_mul(1000);
     let key = ResumeKey {
@@ -916,6 +928,7 @@ mod tests {
             duration: None,
             subtitles: m,
             automatic_captions: BTreeMap::new(),
+            ..VideoInfo::default()
         }
     }
 

@@ -119,6 +119,15 @@ pub struct Meta {
     /// The translation job this video is part of (none once finished).
     #[serde(default)]
     pub job: Option<JobMeta>,
+    /// Channel name, when known (written once, never overwritten).
+    #[serde(default)]
+    pub channel_name: Option<String>,
+    /// Channel link, when known.
+    #[serde(default)]
+    pub channel_url: Option<String>,
+    /// Channel avatar file name inside the video folder (`channel.jpg`).
+    #[serde(default)]
+    pub channel_avatar: Option<String>,
 }
 
 /// Where a video's translation job stands (`Done` is not kept: a finished
@@ -145,6 +154,9 @@ pub struct JobMeta {
 
 /// Serialises every read-modify-write of a `meta.json` in this process.
 static META_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// File name of a video's channel avatar.
+pub const CHANNEL_AVATAR_FILE: &str = "channel.jpg";
 
 /// Thumbnail size cap in bytes.
 pub const THUMB_MAX_BYTES: usize = 512 * 1024;
@@ -192,6 +204,13 @@ async fn fetch_thumbnail_named(
     needs_meta: bool,
 ) -> Result<(), (bool, String)> {
     let url = format!("{}/vi/{video_id}/{name}", base_url.trim_end_matches('/'));
+    download_image(&url, dest, needs_meta).await
+}
+
+/// GETs `url` (no redirects, 15 s, at most [`THUMB_MAX_BYTES`]) and writes it
+/// to `dest` atomically; the error says whether it was a 404. Error text
+/// never carries the URL.
+async fn download_image(url: &str, dest: &Path, needs_meta: bool) -> Result<(), (bool, String)> {
     let fail = |e: &dyn std::fmt::Display| (false, messages::err_thumb_fetch(&e.to_string()));
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -222,6 +241,57 @@ async fn fetch_thumbnail_named(
         data.extend_from_slice(&chunk);
     }
     write_thumbnail(dest, &data, needs_meta).map_err(|e| fail(&e))
+}
+
+/// The channel id out of a `…/channel/<id>` link; `None` for handles,
+/// `/user/` links or anything else.
+pub fn channel_id_from_url(url: &str) -> Option<&str> {
+    let rest = url.split("/channel/").nth(1)?;
+    let id = rest.split(['/', '?', '#']).next()?;
+    (id.len() >= 2
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+    .then_some(id)
+}
+
+/// The smallest avatar of at least 48 px (the largest one when none is).
+fn pick_avatar(avatars: &[rustypipe::model::Thumbnail]) -> Option<&str> {
+    avatars
+        .iter()
+        .filter(|t| t.width >= 48)
+        .min_by_key(|t| t.width)
+        .or_else(|| avatars.iter().max_by_key(|t| t.width))
+        .map(|t| t.url.as_str())
+}
+
+/// Downloads the channel's avatar to `dest` (a video's `channel.jpg`) with the
+/// same cap, atomic write and "video deleted meanwhile: write nothing" rule
+/// as [`fetch_thumbnail`].
+pub async fn fetch_channel_avatar(channel_id: &str, dest: &Path) -> Result<(), String> {
+    let ok = !channel_id.is_empty()
+        && channel_id.len() <= 64
+        && channel_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !ok {
+        return Err(messages::ERR_THUMB_ID.into());
+    }
+    let fail = |e: &dyn std::fmt::Display| messages::err_thumb_fetch(&e.to_string());
+    let rp = rustypipe::client::RustyPipe::builder()
+        .storage_dir(Cache::new(Cache::default_root()).rustypipe_dir())
+        .build()
+        .map_err(|e| fail(&e))?;
+    let ch = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        rp.query().channel_videos(channel_id),
+    )
+    .await
+    .map_err(|_| fail(&"timeout"))?
+    .map_err(|e| fail(&e))?;
+    let url = pick_avatar(&ch.avatar).ok_or_else(|| fail(&"no avatar"))?;
+    download_image(url, dest, true).await.map_err(|(_, e)| e)
 }
 
 /// Never creates the video's folder; with `needs_meta`, a folder without
@@ -257,6 +327,10 @@ pub struct Listing {
     pub job: Option<JobMeta>,
     /// Languages with an earlier version to go back to (`<lang>.prev.srt`).
     pub prev_langs: Vec<String>,
+    pub channel_name: Option<String>,
+    pub channel_url: Option<String>,
+    /// Full path of the channel avatar, when the meta names one that exists.
+    pub channel_avatar: Option<PathBuf>,
 }
 
 /// What `cache rm` deleted.
@@ -520,6 +594,41 @@ impl Cache {
         self.update_meta(video_id, |m| m.job = job)
     }
 
+    /// Records the channel name and link, each only while it is still empty
+    /// (the first write wins). Nothing to record is a no-op; meta must exist.
+    pub fn set_channel(
+        &self,
+        video_id: &str,
+        name: Option<&str>,
+        url: Option<&str>,
+    ) -> io::Result<()> {
+        let name = name.filter(|n| !n.is_empty());
+        let url = url.filter(|u| !u.is_empty());
+        if name.is_none() && url.is_none() {
+            return Ok(());
+        }
+        self.update_meta(video_id, |m| {
+            if m.channel_name.is_none() {
+                m.channel_name = name.map(str::to_string);
+            }
+            if m.channel_url.is_none() {
+                m.channel_url = url.map(str::to_string);
+            }
+        })
+    }
+
+    /// Where the video's channel avatar is kept.
+    pub fn channel_avatar_path(&self, video_id: &str) -> PathBuf {
+        self.video_dir(video_id).join(CHANNEL_AVATAR_FILE)
+    }
+
+    /// Notes that `channel.jpg` is there (meta must exist).
+    pub fn set_channel_avatar(&self, video_id: &str) -> io::Result<()> {
+        self.update_meta(video_id, |m| {
+            m.channel_avatar = Some(CHANNEL_AVATAR_FILE.to_string());
+        })
+    }
+
     /// Whether `<lang>.prev.srt` exists (a restorable earlier version).
     pub fn has_prev(&self, video_id: &str, lang: &str) -> bool {
         self.lang_file(video_id, lang, ".prev.srt").is_file()
@@ -585,14 +694,17 @@ impl Cache {
                 .map(|m| m.covered_secs.clone())
                 .unwrap_or_default();
             let job = meta.as_ref().and_then(|m| m.job.clone());
-            let thumbnail = meta
-                .as_ref()
-                .and_then(|m| m.thumbnail.as_deref())
-                .filter(|n| {
+            let in_folder = |name: Option<&str>| {
+                name.filter(|n| {
                     !n.contains(['/', '\\', ':']) && *n != ".." && !Path::new(n).is_absolute()
                 })
                 .map(|n| entry.path().join(n))
-                .filter(|p| p.is_file());
+                .filter(|p| p.is_file())
+            };
+            let thumbnail = in_folder(meta.as_ref().and_then(|m| m.thumbnail.as_deref()));
+            let channel_avatar = in_folder(meta.as_ref().and_then(|m| m.channel_avatar.as_deref()));
+            let channel_name = meta.as_ref().and_then(|m| m.channel_name.clone());
+            let channel_url = meta.as_ref().and_then(|m| m.channel_url.clone());
             out.push(Listing {
                 id,
                 meta,
@@ -605,6 +717,9 @@ impl Cache {
                 covered_secs,
                 job,
                 prev_langs,
+                channel_name,
+                channel_url,
+                channel_avatar,
             });
         }
         out.sort_by(|a, b| {
@@ -1589,6 +1704,85 @@ mod gui_fields_tests {
                 .is_err()
         );
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn old_meta_without_channel_reads() {
+        let m: Meta =
+            serde_json::from_str(r#"{"title":"t","source":"s","created":1,"updated":2}"#).unwrap();
+        assert_eq!(
+            (m.channel_name, m.channel_url, m.channel_avatar),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn set_channel_does_not_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path().to_path_buf());
+        c.write_meta("abcdefghijk", "t", "s", "tr", None).unwrap();
+        c.set_channel("abcdefghijk", Some("A"), None).unwrap();
+        c.set_channel("abcdefghijk", Some("B"), Some("https://x/channel/UC1"))
+            .unwrap();
+        let m = c.read_meta("abcdefghijk").unwrap();
+        assert_eq!(m.channel_name.as_deref(), Some("A"));
+        assert_eq!(m.channel_url.as_deref(), Some("https://x/channel/UC1"));
+    }
+
+    #[test]
+    fn channel_id_and_avatar_pick() {
+        assert_eq!(
+            channel_id_from_url("https://www.youtube.com/channel/UC1_a-b/videos"),
+            Some("UC1_a-b")
+        );
+        assert_eq!(channel_id_from_url("https://www.youtube.com/@x"), None);
+        let t = |w: u32| -> rustypipe::model::Thumbnail {
+            serde_json::from_value(
+                serde_json::json!({"url": format!("u{w}"), "width": w, "height": w}),
+            )
+            .unwrap()
+        };
+        assert_eq!(pick_avatar(&[t(88), t(48), t(176)]), Some("u48"));
+        assert_eq!(pick_avatar(&[t(32), t(16)]), Some("u32"));
+        assert_eq!(pick_avatar(&[]), None);
+    }
+
+    #[test]
+    fn listing_has_channel_avatar_only_when_file_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path().to_path_buf());
+        c.write_meta("abcdefghijk", "t", "s", "tr", None).unwrap();
+        c.set_channel("abcdefghijk", Some("A"), Some("https://x/channel/UC1"))
+            .unwrap();
+        c.set_channel_avatar("abcdefghijk").unwrap();
+        assert_eq!(c.listing().unwrap()[0].channel_avatar, None);
+        fs::write(c.channel_avatar_path("abcdefghijk"), b"x").unwrap();
+        let l = &c.listing().unwrap()[0];
+        assert_eq!(l.channel_avatar, Some(c.channel_avatar_path("abcdefghijk")));
+        assert_eq!(l.channel_name.as_deref(), Some("A"));
+    }
+
+    #[tokio::test]
+    async fn avatar_not_written_after_video_deleted() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![7u8; 100]))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("gone").join("channel.jpg");
+        download_image(&server.uri(), &dest, true).await.unwrap();
+        assert!(!dest.exists());
+        assert!(!dest.parent().unwrap().exists());
+        // Folder without meta.json counts as deleted too.
+        fs::create_dir(dir.path().join("gone")).unwrap();
+        download_image(&server.uri(), &dest, true).await.unwrap();
+        assert!(!dest.exists());
+        fs::write(dir.path().join("gone").join("meta.json"), b"{}").unwrap();
+        download_image(&server.uri(), &dest, true).await.unwrap();
+        assert_eq!(fs::read(&dest).unwrap().len(), 100);
     }
 
     fn job(seq: i64) -> JobMeta {
