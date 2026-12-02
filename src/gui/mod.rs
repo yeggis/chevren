@@ -3,6 +3,7 @@
 mod app;
 pub mod connect;
 pub mod first_run;
+pub mod grid;
 pub mod keymap;
 pub mod launcher;
 pub mod layout;

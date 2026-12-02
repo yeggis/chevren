@@ -86,10 +86,16 @@ pub const ACTION_FAILED: &str = "İşlem yapılamadı.";
 pub const JOB_ERR_WHISPER_MISSING: &str = "Konuşma tanıma modeli yok";
 /// A background job that failed without saying why.
 pub const JOB_ERR_UNKNOWN: &str = "Çeviri tamamlanamadı";
-pub const STATUS_PARTIAL: &str = "Yarım kaldı";
 pub const STATUS_NONE: &str = "Çeviri yok";
-pub const STATUS_MANY: &str = "Birden çok çeviri";
-pub const STATUS_CHANNEL: &str = "YouTube altyazısı";
+pub const CARD_RUNNING: &str = "Çevriliyor";
+pub const CARD_QUEUED: &str = "Sırada";
+pub const CARD_PAUSED: &str = "Duraklatıldı";
+pub const CARD_CANCELLED: &str = "İptal edildi";
+pub const CARD_ERROR: &str = "Hata";
+pub const CARD_READY: &str = "Hazır";
+pub const CARD_PAUSE: &str = "Duraklat";
+pub const CARD_RESUME: &str = "Sürdür";
+pub const CARD_CANCEL: &str = "İptal";
 pub const UNTITLED: &str = "Başlıksız video";
 pub const NO_MODEL: &str = "Model seçilmedi";
 

@@ -144,7 +144,8 @@ static META_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Thumbnail size cap in bytes.
 pub const THUMB_MAX_BYTES: usize = 512 * 1024;
 
-/// Downloads the video's `mqdefault.jpg` to `dest` (atomically, size-capped).
+/// Downloads the video's thumbnail to `dest` (atomically, size-capped):
+/// `hq720.jpg` first, `mqdefault.jpg` when the video has no such size (404).
 pub async fn fetch_thumbnail(video_id: &str, dest: &Path) -> Result<(), String> {
     fetch_thumbnail_from("https://i.ytimg.com", video_id, dest).await
 }
@@ -153,11 +154,23 @@ async fn fetch_thumbnail_from(base_url: &str, video_id: &str, dest: &Path) -> Re
     if !crate::link::is_video_id(video_id) {
         return Err(messages::ERR_THUMB_ID.into());
     }
-    let url = format!(
-        "{}/vi/{video_id}/mqdefault.jpg",
-        base_url.trim_end_matches('/')
-    );
-    let fail = |e: &dyn std::fmt::Display| messages::err_thumb_fetch(&e.to_string());
+    match fetch_thumbnail_named(base_url, video_id, "hq720.jpg", dest).await {
+        Err((true, _)) => fetch_thumbnail_named(base_url, video_id, "mqdefault.jpg", dest)
+            .await
+            .map_err(|(_, e)| e),
+        other => other.map_err(|(_, e)| e),
+    }
+}
+
+/// One size of the thumbnail; the error says whether it was a 404.
+async fn fetch_thumbnail_named(
+    base_url: &str,
+    video_id: &str,
+    name: &str,
+    dest: &Path,
+) -> Result<(), (bool, String)> {
+    let url = format!("{}/vi/{video_id}/{name}", base_url.trim_end_matches('/'));
+    let fail = |e: &dyn std::fmt::Display| (false, messages::err_thumb_fetch(&e.to_string()));
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
@@ -169,18 +182,20 @@ async fn fetch_thumbnail_from(base_url: &str, video_id: &str, dest: &Path) -> Re
         .await
         .map_err(|e| fail(&e.without_url()))?;
     if !resp.status().is_success() {
-        return Err(fail(&resp.status()));
+        let mut err = fail(&resp.status());
+        err.0 = resp.status() == reqwest::StatusCode::NOT_FOUND;
+        return Err(err);
     }
     if resp
         .content_length()
         .is_some_and(|n| n > THUMB_MAX_BYTES as u64)
     {
-        return Err(messages::ERR_THUMB_SIZE.into());
+        return Err((false, messages::ERR_THUMB_SIZE.into()));
     }
     let mut data = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|e| fail(&e.without_url()))? {
         if data.len() + chunk.len() > THUMB_MAX_BYTES {
-            return Err(messages::ERR_THUMB_SIZE.into());
+            return Err((false, messages::ERR_THUMB_SIZE.into()));
         }
         data.extend_from_slice(&chunk);
     }
@@ -1435,6 +1450,62 @@ mod gui_fields_tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn thumbnail_falls_back_to_mq() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let dir = tempfile::tempdir().unwrap();
+        // No hq720 on this video: 404 there, the old size is taken.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/vi/abcdefghijk/mqdefault.jpg"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![3u8; 500]))
+            .mount(&server)
+            .await;
+        let dest = dir.path().join("a.jpg");
+        fetch_thumbnail_from(&server.uri(), "abcdefghijk", &dest)
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&dest).unwrap().len(), 500);
+        let paths: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.url.path().to_string())
+            .collect();
+        assert_eq!(
+            paths,
+            ["/vi/abcdefghijk/hq720.jpg", "/vi/abcdefghijk/mqdefault.jpg"]
+        );
+        // With hq720 present, the old size is never asked for.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/vi/abcdefghijk/hq720.jpg"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![9u8; 700]))
+            .mount(&server)
+            .await;
+        let dest = dir.path().join("b.jpg");
+        fetch_thumbnail_from(&server.uri(), "abcdefghijk", &dest)
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&dest).unwrap().len(), 700);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        // An oversize hq720 is a failure, not a reason to fall back.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; 600 * 1024]))
+            .mount(&server)
+            .await;
+        let dest = dir.path().join("c.jpg");
+        assert!(
+            fetch_thumbnail_from(&server.uri(), "abcdefghijk", &dest)
+                .await
+                .is_err()
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     fn job(seq: i64) -> JobMeta {

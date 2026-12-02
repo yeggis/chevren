@@ -931,11 +931,22 @@ impl GuiApp {
                         }
                     }
                 } else {
-                    open = self.launcher.show(ui, &t, self.model.as_deref());
+                    let jobs = self.session.as_ref().map(|s| s.jobs()).unwrap_or_default();
+                    open = self.launcher.show(ui, &t, self.model.as_deref(), &jobs);
                 }
             });
         if open == Some(launcher::Action::Settings) {
             self.open_settings();
+            return;
+        }
+        if let Some(launcher::Action::Card(b, id)) = open {
+            if let Some(s) = &self.session {
+                s.send(match b {
+                    launcher::CardButton::Pause => Command::Pause(id),
+                    launcher::CardButton::Resume => Command::Resume(id),
+                    launcher::CardButton::Cancel => Command::Cancel(id),
+                });
+            }
             return;
         }
         if let Some(launcher::Action::Delete(id)) = open {
