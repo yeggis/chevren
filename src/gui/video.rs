@@ -25,12 +25,25 @@ const EMBED_OPTIONS: &[(&str, &str)] = &[
     ("ytdl", "yes"),
 ];
 
-/// yt-dlp session option for the embedded mpv (empty when signed out).
-fn auth_options(auth: &crate::source::auth::YoutubeAuth) -> Vec<(&'static str, String)> {
-    auth.mpv_raw_option()
-        .map(|v| ("ytdl-raw-options-append", v))
-        .into_iter()
-        .collect()
+/// Commands that make mpv's yt-dlp options carry exactly the given session:
+/// clear, then (signed in) append one `key=value` item. `append` takes one
+/// item, so a comma in a path stays intact.
+fn youtube_session_commands(opt: Option<&str>) -> Vec<Vec<String>> {
+    let mut v = vec![vec![
+        "change-list".to_string(),
+        "ytdl-raw-options".into(),
+        "clr".into(),
+        String::new(),
+    ]];
+    if let Some(o) = opt {
+        v.push(vec![
+            "change-list".into(),
+            "ytdl-raw-options".into(),
+            "append".into(),
+            o.into(),
+        ]);
+    }
+    v
 }
 
 pub struct EmbeddedMpv {
@@ -128,14 +141,10 @@ impl EmbeddedMpv {
             // SAFETY: valid handle, NUL-terminated strings.
             lib.check(unsafe { (lib.set_option_string)(handle, k.as_ptr(), v.as_ptr()) })
         };
-        // The session's cookie option goes in with `append`, which keeps a
-        // comma in the path in one piece (a `loadfile` option string would not).
-        let auth_opts = auth_options(&crate::source::auth::current());
         let configured = EMBED_OPTIONS
             .iter()
             .map(|(k, v)| (*k, *v))
             .chain(opts.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .chain(auth_opts.iter().map(|(k, v)| (*k, v.as_str())))
             .try_for_each(|(k, v)| set(k, v));
         if let Err(e) = configured {
             destroy(&lib);
@@ -277,6 +286,14 @@ impl EmbeddedMpv {
         // Armed before the command: the file's events must find the waiter.
         self.gate.arm(loaded);
         let mut res = Ok(());
+        // The session may have changed since the last load: replace it.
+        let session = crate::source::auth::current().mpv_raw_option();
+        for argv in youtube_session_commands(session.as_deref()) {
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            if let Err(e) = self.command(&argv) {
+                eprintln!("chevren: YouTube oturumu uygulanamadı: {e}");
+            }
+        }
         for argv in load_commands(&media, &options) {
             let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
             let is_load = argv[0] == "loadfile";
@@ -500,18 +517,25 @@ impl Drop for EmbeddedMpv {
 
 #[cfg(test)]
 mod load_tests {
-    use super::{MPV_END_FILE_REASON_REDIRECT, auth_options, ends_load, load_commands};
-    use crate::source::auth::YoutubeAuth;
+    use super::{MPV_END_FILE_REASON_REDIRECT, ends_load, load_commands, youtube_session_commands};
 
     #[test]
-    fn embedded_session_option_is_an_append() {
-        assert!(auth_options(&YoutubeAuth::Off).is_empty());
-        let a = YoutubeAuth::CookiesFile {
-            path: "/h/c,d.txt".into(),
-        };
+    fn youtube_session_commands_replace() {
         assert_eq!(
-            auth_options(&a),
-            [("ytdl-raw-options-append", "cookies=/h/c,d.txt".to_string())]
+            youtube_session_commands(None),
+            [vec!["change-list", "ytdl-raw-options", "clr", ""]]
+        );
+        assert_eq!(
+            youtube_session_commands(Some("cookies=/h/c,d.txt")),
+            [
+                vec!["change-list", "ytdl-raw-options", "clr", ""],
+                vec![
+                    "change-list",
+                    "ytdl-raw-options",
+                    "append",
+                    "cookies=/h/c,d.txt"
+                ],
+            ]
         );
     }
 

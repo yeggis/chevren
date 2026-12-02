@@ -270,7 +270,7 @@ impl GuiApp {
         let dark = is_dark(settings.theme, cc.egui_ctx.system_theme());
         theme::install(&cc.egui_ctx, dark);
 
-        // Before libmpv starts: it reads the session once, at creation.
+        // The embedded player reads the session at every load.
         if settings.youtube.validate().is_ok() {
             crate::source::auth::set_current(settings.youtube.clone());
         }
