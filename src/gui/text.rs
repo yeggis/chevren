@@ -206,6 +206,9 @@ pub const MENU_DELETE_TIP: &str = "Çevirileri ve küçük resmi sil; seçim sor
 
 // Export.
 pub const EXPORT_NO_DOWNLOADS: &str = "İndirilenler klasörü bulunamadı.";
+pub const EXPORT_ERR_DENIED: &str = "Klasöre yazma izni yok.";
+pub const EXPORT_ERR_MISSING: &str = "Altyazı dosyası bulunamadı.";
+pub const EXPORT_ERR_FULL: &str = "Disk dolu.";
 pub const EXPORT_FOLDER: &str = "Klasörü aç";
 pub const EXPORT_FOLDER_TIP: &str = "Kaydedilen dosyanın klasörünü göster";
 /// "Kaydedildi · dosya.tr.srt".

@@ -919,7 +919,7 @@ fn card_menu(
     action: &mut Option<LibraryAction>,
     delete_ask: &mut Option<String>,
 ) {
-    let items = menu_items(row, env.can_play);
+    let items = menu_items(row, env.can_play, &env.default_dir.1);
     let mut chosen = None;
     let keep = Menu::open(
         ui.ctx(),
@@ -961,7 +961,7 @@ fn card_menu(
             }
         }
         MenuItem::Export => {
-            if let Some(lang) = export_lang(row) {
+            if let Some(lang) = export_lang(row, &env.default_dir.1) {
                 l.export(ui.ctx(), &row.id, &lang, &row_title(row));
             }
         }

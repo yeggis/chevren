@@ -177,7 +177,7 @@ pub fn channel_link(l: &Listing) -> Option<String> {
 /// Which entries a row's menu offers, in the order they are drawn. Entries
 /// that start the player need one (`can_play`) and something to open;
 /// export needs a subtitle file; the links need to be known.
-pub fn menu_items(l: &Listing, can_play: bool) -> Vec<MenuItem> {
+pub fn menu_items(l: &Listing, can_play: bool, target: &str) -> Vec<MenuItem> {
     let openable = open_input(l).is_some();
     let play = can_play && openable;
     let mut v = Vec::new();
@@ -196,7 +196,7 @@ pub fn menu_items(l: &Listing, can_play: bool) -> Vec<MenuItem> {
             v.push(MenuItem::RestorePrev);
         }
     }
-    if !l.langs.is_empty() {
+    if export_lang(l, target).is_some() {
         v.push(MenuItem::Export);
     }
     v.push(MenuItem::OpenFolder);
@@ -294,28 +294,82 @@ pub fn export_target(
     lang: &str,
 ) -> Result<PathBuf, String> {
     let dir = downloads.ok_or_else(|| text::EXPORT_NO_DOWNLOADS.to_string())?;
+    for n in 1..=EXPORT_TRIES {
+        let path = dir.join(export_name(title, lang, n));
+        if !path.exists() {
+            return Ok(path);
+        }
+    }
+    Err(text::export_failed(text::ACTION_FAILED))
+}
+
+/// How many " (n)" names an export tries before giving up.
+const EXPORT_TRIES: u32 = 999;
+
+/// `<title>.<lang>.srt`, or `<title> (n).<lang>.srt` from the second try on.
+fn export_name(title: &str, lang: &str, n: u32) -> String {
     let stem = export_file_stem(title);
     let lang: String = lang
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .collect();
     let lang = if lang.is_empty() { "x".into() } else { lang };
-    let mut n = 1;
-    loop {
-        let name = if n == 1 {
-            format!("{stem}.{lang}.srt")
-        } else {
-            format!("{stem} ({n}).{lang}.srt")
-        };
-        let path = dir.join(name);
-        if !path.exists() {
-            return Ok(path);
-        }
-        n += 1;
-        if n > 999 {
-            return Err(text::export_failed(text::ACTION_FAILED));
+    if n <= 1 {
+        format!("{stem}.{lang}.srt")
+    } else {
+        format!("{stem} ({n}).{lang}.srt")
+    }
+}
+
+/// Turkish reason for a failed export write (the raw error stays in the
+/// `CHEVREN_DEBUG` log).
+pub fn export_io_error(e: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    if std::env::var_os("CHEVREN_DEBUG").is_some() {
+        eprintln!("[chevren] export: {e}");
+    }
+    let why = match e.kind() {
+        ErrorKind::PermissionDenied => text::EXPORT_ERR_DENIED,
+        ErrorKind::NotFound => text::EXPORT_ERR_MISSING,
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => text::EXPORT_ERR_FULL,
+        _ => text::ACTION_FAILED,
+    };
+    text::export_failed(why)
+}
+
+/// Writes `srt` to a new file in the Downloads folder. The file is created
+/// exclusively (`create_new`): an existing file, or a symlink, is never
+/// written through; a taken name moves on to " (2)", " (3)"…
+pub fn export_write(
+    downloads: Option<PathBuf>,
+    title: &str,
+    lang: &str,
+    srt: &[u8],
+) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let dir = downloads.ok_or_else(|| text::EXPORT_NO_DOWNLOADS.to_string())?;
+    for n in 1..=EXPORT_TRIES {
+        let path = dir.join(export_name(title, lang, n));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                return match f.write_all(srt) {
+                    Ok(()) => Ok(path),
+                    Err(e) => {
+                        drop(f);
+                        let _ = std::fs::remove_file(&path);
+                        Err(export_io_error(&e))
+                    }
+                };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(export_io_error(&e)),
         }
     }
+    Err(text::export_failed(text::ACTION_FAILED))
 }
 
 /// The Downloads folder, when the system has one that exists.
@@ -325,12 +379,11 @@ pub fn downloads_dir() -> Option<PathBuf> {
         .filter(|d| d.is_dir())
 }
 
-/// The language whose subtitles an export takes: a complete one first.
-pub fn export_lang(l: &Listing) -> Option<String> {
+/// The language an export takes: the target language, when its file is cached.
+pub fn export_lang(l: &Listing, target: &str) -> Option<String> {
     l.langs
         .iter()
-        .find(|(_, complete)| *complete)
-        .or_else(|| l.langs.first())
+        .find(|(lang, _)| lang == target)
         .map(|(lang, _)| lang.clone())
 }
 
@@ -913,13 +966,9 @@ impl Launcher {
         let (tx, ctx, cache) = (self.tx.clone(), ctx.clone(), self.cache.clone());
         let (id, lang, title) = (id.to_string(), lang.to_string(), title.to_string());
         std::thread::spawn(move || {
-            let home = directories::UserDirs::new().map(|u| u.home_dir().to_path_buf());
-            let res = export_target(downloads_dir(), home, &title, &lang).and_then(|out| {
-                cache
-                    .export(&id, &lang, &out)
-                    .map(|()| out)
-                    .map_err(|e| e.to_string())
-            });
+            let res = std::fs::read(cache.srt_path(&id, &lang))
+                .map_err(|e| export_io_error(&e))
+                .and_then(|srt| export_write(downloads_dir(), &title, &lang, &srt));
             if tx.send(Msg::Exported(res)).is_ok() {
                 ctx.request_repaint();
             }
@@ -1153,7 +1202,7 @@ mod tests {
     fn menu_hides_play_items_without_player() {
         let mut l = watched_row();
         l.prev_langs = vec!["tr".into()];
-        let m = menu_items(&l, false);
+        let m = menu_items(&l, false, "tr");
         for gone in [
             MenuItem::Resume,
             MenuItem::Restart,
@@ -1165,7 +1214,7 @@ mod tests {
         }
         assert!(m.contains(&MenuItem::BackgroundTranslate));
         assert!(m.contains(&MenuItem::Delete));
-        assert!(menu_items(&l, true).contains(&MenuItem::Resume));
+        assert!(menu_items(&l, true, "tr").contains(&MenuItem::Resume));
     }
 
     #[test]
@@ -1176,7 +1225,7 @@ mod tests {
         l.prev_langs = vec!["tr".into()];
         l.channel_url = Some("https://www.youtube.com/channel/UCabc".into());
         assert_eq!(
-            menu_items(&l, true),
+            menu_items(&l, true, "tr"),
             [
                 Resume,
                 Restart,
@@ -1195,7 +1244,7 @@ mod tests {
         // background, no earlier version.
         let done = listing(&[("tr", true)], None);
         assert_eq!(
-            menu_items(&done, true),
+            menu_items(&done, true, "tr"),
             [
                 Restart,
                 Retranslate,
@@ -1207,7 +1256,7 @@ mod tests {
             ]
         );
         // Nothing cached: no export.
-        assert!(!menu_items(&listing(&[], None), true).contains(&Export));
+        assert!(!menu_items(&listing(&[], None), true, "tr").contains(&Export));
     }
 
     #[test]
@@ -1216,20 +1265,20 @@ mod tests {
         let mut local = listing(&[("tr", true)], None);
         local.id = "local-1234".into();
         local.meta.as_mut().unwrap().source = "/tmp/a.mp4".into();
-        let m = menu_items(&local, true);
+        let m = menu_items(&local, true, "tr");
         assert!(!m.contains(&MenuItem::OpenYouTube));
         assert!(!m.contains(&MenuItem::OpenChannel));
         // A YouTube video with a channel: both.
         let mut yt = listing(&[("tr", true)], None);
         yt.channel_url = Some("https://www.youtube.com/channel/UCabc".into());
-        let m = menu_items(&yt, true);
+        let m = menu_items(&yt, true, "tr");
         assert!(m.contains(&MenuItem::OpenYouTube) && m.contains(&MenuItem::OpenChannel));
         // A channel link that is not https YouTube is not offered.
         yt.channel_url = Some("http://evil.example/channel/x".into());
-        assert!(!menu_items(&yt, true).contains(&MenuItem::OpenChannel));
+        assert!(!menu_items(&yt, true, "tr").contains(&MenuItem::OpenChannel));
         // A local row whose stored source is a YouTube link still opens it.
         local.meta.as_mut().unwrap().source = "https://www.youtube.com/watch?v=abc".into();
-        assert!(menu_items(&local, true).contains(&MenuItem::OpenYouTube));
+        assert!(menu_items(&local, true, "tr").contains(&MenuItem::OpenYouTube));
     }
 
     #[test]
@@ -1277,6 +1326,52 @@ mod tests {
         // The language code cannot climb out either.
         let p = export_target(Some(dir.clone()), None, "t", "../x").unwrap();
         assert_eq!(p.parent(), Some(dir.as_path()));
+    }
+
+    #[test]
+    fn export_takes_the_target_language() {
+        let both = listing(&[("en", true), ("tr", true)], None);
+        assert_eq!(export_lang(&both, "tr").as_deref(), Some("tr"));
+        assert_eq!(export_lang(&both, "en").as_deref(), Some("en"));
+        let only_en = listing(&[("en", true)], None);
+        assert_eq!(export_lang(&only_en, "tr"), None);
+        assert!(!menu_items(&only_en, true, "tr").contains(&MenuItem::Export));
+        assert!(menu_items(&both, true, "tr").contains(&MenuItem::Export));
+    }
+
+    #[test]
+    fn export_write_never_overwrites_or_follows_links() {
+        let tmp = std::env::temp_dir().join(format!("chevren-export-w-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("a.tr.srt"), b"mine").unwrap();
+        let p = export_write(Some(tmp.clone()), "a", "tr", b"new").unwrap();
+        assert_eq!(p.file_name().unwrap(), "a (2).tr.srt");
+        assert_eq!(std::fs::read(tmp.join("a.tr.srt")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        #[cfg(unix)]
+        {
+            // A dangling symlink under the chosen name is skipped, not written through.
+            let target = tmp.join("elsewhere");
+            std::os::unix::fs::symlink(&target, tmp.join("b.tr.srt")).unwrap();
+            let p = export_write(Some(tmp.clone()), "b", "tr", b"x").unwrap();
+            assert_eq!(p.file_name().unwrap(), "b (2).tr.srt");
+            assert!(!target.exists());
+        }
+        assert_eq!(
+            export_write(None, "a", "tr", b""),
+            Err(text::EXPORT_NO_DOWNLOADS.to_string())
+        );
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn export_errors_are_turkish() {
+        use std::io::{Error, ErrorKind};
+        let denied = export_io_error(&Error::from(ErrorKind::PermissionDenied));
+        assert_eq!(denied, text::export_failed(text::EXPORT_ERR_DENIED));
+        let other = export_io_error(&Error::other("No space left on device (os error 28)"));
+        assert_eq!(other, text::export_failed(text::ACTION_FAILED));
+        assert!(!other.contains("os error"));
     }
 
     #[test]
