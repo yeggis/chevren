@@ -86,6 +86,12 @@ pub const ACTION_FAILED: &str = "İşlem yapılamadı.";
 pub const JOB_ERR_WHISPER_MISSING: &str = "Konuşma tanıma modeli yok";
 /// A background job that failed without saying why.
 pub const JOB_ERR_UNKNOWN: &str = "Çeviri tamamlanamadı";
+/// A background job whose video could not be deleted.
+pub const JOB_ERR_DELETE: &str = "Silinemedi";
+/// A finished background run that left lines in the source language.
+pub fn job_err_untranslated(n: usize) -> String {
+    format!("{n} satır çevrilemedi")
+}
 pub const STATUS_NONE: &str = "Çeviri yok";
 pub const CARD_RUNNING: &str = "Çevriliyor";
 pub const CARD_QUEUED: &str = "Sırada";

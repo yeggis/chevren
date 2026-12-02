@@ -63,6 +63,9 @@ pub enum Command {
     Cancel(String),
     /// Stops the video's run, drops its job, then deletes it from the cache.
     Delete(String),
+    /// Stops the run, forgets every job, then empties the cache. The result
+    /// comes back through [`Session::take_cleared`].
+    ClearCache,
 }
 
 /// One translation job as the library shows it (read-only for the UI).
@@ -80,6 +83,8 @@ struct Shared {
     jobs: Arc<Mutex<Vec<JobView>>>,
     /// `(video id, deleted)` results the UI has not taken yet.
     deleted: Arc<Mutex<Vec<(String, bool)>>>,
+    /// Results of `ClearCache` (videos removed, or the error) not taken yet.
+    cleared: Arc<Mutex<Vec<Result<usize, String>>>>,
 }
 
 /// What the run asks of the window's player.
@@ -437,6 +442,17 @@ impl Session {
         )
     }
 
+    /// `ClearCache` results since the last call.
+    pub fn take_cleared(&self) -> Vec<Result<usize, String>> {
+        std::mem::take(
+            &mut *self
+                .shared
+                .cleared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    }
+
     pub fn send(&self, c: Command) {
         let _ = self.tx.send(Msg::Cmd(c));
     }
@@ -531,11 +547,14 @@ struct Live {
     duration: Option<u64>,
     error: Option<String>,
     whisper_missing: bool,
+    /// Lines the finished run left in the source language.
+    untranslated: usize,
 }
 
 /// A run in flight.
 struct Active {
     run_id: u64,
+    kind: Kind,
     /// The job (and cache video) this run serves.
     job_id: String,
     lang: String,
@@ -550,6 +569,8 @@ struct Active {
 /// What a stopped run leaves behind.
 struct Stopped {
     job_id: String,
+    kind: Kind,
+    lang: String,
     live: Live,
 }
 
@@ -651,6 +672,8 @@ async fn actor_main(
     if let Some(secs) = pos {
         actor.save(secs);
     }
+    // A job whose `meta.json` was not there yet still gets written.
+    actor.sync();
 }
 
 impl Actor {
@@ -669,11 +692,13 @@ impl Actor {
                 // old video keeps where it was (as `Close` does). A run of
                 // this same video in the background is that previous run.
                 let pos = self.handle.playhead.get();
-                self.stop_run().await;
+                let stopped = self.stop_run().await;
+                self.settle_watched(stopped);
                 if let Some(secs) = pos {
                     self.save(secs);
                 }
                 self.handle.playhead.bump();
+                self.leave_watched();
                 let opts = RunOptions {
                     from: from.clone(),
                     to: to.clone(),
@@ -692,9 +717,17 @@ impl Actor {
             }
             Command::Close => {
                 // Stopping drains the run's events, so its video is known by
-                // the time the position is saved.
+                // the time the position is saved. Only the watched video's run
+                // stops: a background job of another video goes on.
                 let pos = self.handle.playhead.get();
-                self.stop_run().await;
+                if self
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.kind == Kind::Watching)
+                {
+                    let stopped = self.stop_run().await;
+                    self.settle_watched(stopped);
+                }
                 if let Some(secs) = pos {
                     self.save(secs);
                 }
@@ -702,12 +735,7 @@ impl Actor {
                 self.handle.stop();
                 // The video is left: a complete one is done; an unfinished
                 // one goes on in the background (`advance` picks it first).
-                if let Some(id) = self.watched.take()
-                    && let Some(job) = self.queue.get(&id)
-                    && self.deps.cache.is_complete(&id, &job.meta.lang)
-                {
-                    self.queue.finished(&id);
-                }
+                self.leave_watched();
                 self.advance();
             }
             Command::RestorePrev {
@@ -718,7 +746,9 @@ impl Actor {
                 pin_model,
                 start_secs,
             } => {
-                self.stop_run().await;
+                let stopped = self.stop_run().await;
+                self.settle_watched(stopped);
+                self.leave_watched();
                 if let Err(e) = self.deps.cache.restore(&video_id, &lang) {
                     self.sink.push(RunEvent::Error {
                         message: e.to_string(),
@@ -761,6 +791,7 @@ impl Actor {
                 self.advance();
             }
             Command::Delete(id) => self.delete(&id).await,
+            Command::ClearCache => self.clear_cache().await,
         }
         self.sync();
     }
@@ -819,6 +850,39 @@ impl Actor {
         self.advance();
     }
 
+    /// The watched video is left. A complete one is done (its job ends); an
+    /// unfinished one keeps its job, so it goes on in the background.
+    fn leave_watched(&mut self) {
+        if let Some(id) = self.watched.take()
+            && let Some(job) = self.queue.get(&id)
+            && self.deps.cache.is_complete(&id, &job.meta.lang)
+        {
+            self.queue.finished(&id);
+        }
+    }
+
+    /// What a command-stopped run of the watched video says: one that ended
+    /// in an error must not be handed to the background (it would only fail
+    /// again, and ask the same question again).
+    fn settle_watched(&mut self, stopped: Option<Stopped>) {
+        let Some(st) = stopped else { return };
+        if st.kind == Kind::Watching && (st.live.error.is_some() || st.live.whisper_missing) {
+            let msg = failure_message(&st.live);
+            self.fail_job(&st.job_id, msg);
+        }
+    }
+
+    /// The job failed. Without a `meta.json` there is no card to show it on
+    /// and nowhere to save it: the job is dropped instead of retried forever.
+    fn fail_job(&mut self, id: &str, msg: String) {
+        if self.deps.cache.read_meta(id).is_some() {
+            self.queue.failed(id, msg);
+        } else {
+            self.queue.remove(id);
+            self.unsaved.retain(|u| u != id);
+        }
+    }
+
     /// The run is fully gone before a single file is removed, so nothing
     /// writes the video's folder again.
     async fn delete(&mut self, id: &str) {
@@ -831,11 +895,32 @@ impl Actor {
             self.handle.playhead.bump();
             self.handle.stop();
         }
+        let job = self.queue.get(id).cloned();
         self.queue.remove(id);
         self.unsaved.retain(|u| u != id);
         // The job's removal needs no write: the folder goes next.
         self.queue.changed();
-        let ok = self.deps.cache.rm(id, None).is_ok();
+        let ok = match self.deps.cache.rm(id, None) {
+            Ok(_) => true,
+            Err(_) => {
+                // The folder (and its `meta.json`, with the job) is still
+                // there: keep the job, as a failed one with the reason, so
+                // neither the card nor the next start loses it silently.
+                if let Some(j) = job
+                    && self.deps.cache.read_meta(id).is_some()
+                {
+                    self.queue.enqueue(
+                        id,
+                        &j.input,
+                        &j.meta.lang,
+                        j.meta.from.clone(),
+                        j.meta.pin_model.clone(),
+                    );
+                    self.queue.failed(id, text::JOB_ERR_DELETE.to_string());
+                }
+                false
+            }
+        };
         self.shared
             .deleted
             .lock()
@@ -843,6 +928,30 @@ impl Actor {
             .push((id.to_string(), ok));
         self.handle.ctx.request_repaint();
         self.advance();
+    }
+
+    /// Settings → clear cache. The run is gone before a file is removed, and
+    /// no job outlives the cache it was working on (a queued one would start
+    /// translating the cleared videos again).
+    async fn clear_cache(&mut self) {
+        self.stop_run().await;
+        if self.watched.take().is_some() {
+            self.handle.playhead.bump();
+            self.handle.stop();
+        }
+        let ids: Vec<String> = self.queue.iter().map(|j| j.video_id.clone()).collect();
+        for id in ids {
+            self.queue.remove(&id);
+        }
+        self.queue.changed();
+        self.unsaved.clear();
+        let r = self.deps.cache.clear().map_err(|e| e.to_string());
+        self.shared
+            .cleared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(r);
+        self.handle.ctx.request_repaint();
     }
 
     /// Starts the next job in the background, unless a run is going.
@@ -853,6 +962,11 @@ impl Actor {
         let Next::Start(id) = self.queue.next() else {
             return;
         };
+        if self.watched.as_deref() == Some(id.as_str()) {
+            // The video in the player ended its run unfinished: it goes on
+            // in the background once the player is left (`Close`).
+            return;
+        }
         let Some(job) = self.queue.get(&id).cloned() else {
             return;
         };
@@ -877,16 +991,21 @@ impl Actor {
             return;
         };
         match e.end {
-            End::Finished => self.queue.finished(&st.job_id),
+            End::Finished => {
+                if self.deps.cache.is_complete(&st.job_id, &st.lang) {
+                    self.queue.finished(&st.job_id);
+                } else if st.kind == Kind::Background {
+                    // Done, but not all of it: say why on the card.
+                    let msg = failure_message(&st.live);
+                    self.fail_job(&st.job_id, msg);
+                }
+                // A watched run that ends unfinished (the player was closed,
+                // or the stream ended early) keeps its job `Running`: leaving
+                // the player hands it to the background.
+            }
             End::Failed => {
-                let msg = if st.live.whisper_missing {
-                    text::JOB_ERR_WHISPER_MISSING.to_string()
-                } else {
-                    st.live
-                        .error
-                        .unwrap_or_else(|| text::JOB_ERR_UNKNOWN.to_string())
-                };
-                self.queue.failed(&st.job_id, msg);
+                let msg = failure_message(&st.live);
+                self.fail_job(&st.job_id, msg);
             }
             End::Interrupted => {}
         }
@@ -926,6 +1045,7 @@ impl Actor {
                         l.dirty = true;
                     }
                     RunEvent::Error { message } => l.error = Some(message.clone()),
+                    RunEvent::Finished(r) => l.untranslated = r.untranslated,
                     RunEvent::WhisperMissing { .. } if kind == Kind::Background => {
                         l.whisper_missing = true;
                     }
@@ -990,6 +1110,7 @@ impl Actor {
         });
         self.active = Some(Active {
             run_id,
+            kind,
             job_id,
             lang,
             stop,
@@ -1022,6 +1143,8 @@ impl Actor {
         }
         Some(Stopped {
             job_id: a.job_id,
+            kind: a.kind,
+            lang: a.lang,
             live,
         })
     }
@@ -1131,6 +1254,19 @@ impl Actor {
         {
             eprintln!("gui: position not saved: {e}");
         }
+    }
+}
+
+/// Why a job did not finish, in a few words.
+fn failure_message(live: &Live) -> String {
+    if live.whisper_missing {
+        text::JOB_ERR_WHISPER_MISSING.to_string()
+    } else if let Some(e) = &live.error {
+        e.clone()
+    } else if live.untranslated > 0 {
+        text::job_err_untranslated(live.untranslated)
+    } else {
+        text::JOB_ERR_UNKNOWN.to_string()
     }
 }
 

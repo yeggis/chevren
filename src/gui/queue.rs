@@ -280,6 +280,7 @@ mod tests {
             duration_secs: None,
             covered_secs: Default::default(),
             job,
+            prev_langs: vec![],
         }
     }
 

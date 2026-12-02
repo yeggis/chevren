@@ -75,6 +75,11 @@ fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
+    write_atomic_in_place(path, data)
+}
+
+/// As [`write_atomic`], but the folder must already exist (it is never created).
+fn write_atomic_in_place(path: &Path, data: &[u8]) -> io::Result<()> {
     // Unique per call, so concurrent writers never share a temp file.
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -146,18 +151,34 @@ pub const THUMB_MAX_BYTES: usize = 512 * 1024;
 
 /// Downloads the video's thumbnail to `dest` (atomically, size-capped):
 /// `hq720.jpg` first, `mqdefault.jpg` when the video has no such size (404).
+///
+/// The thumbnail belongs to a cached video: when its folder or `meta.json` is
+/// gone by the time the image arrives (the video was deleted meanwhile), the
+/// write is a no-op, so a deleted video never comes back as an empty folder.
 pub async fn fetch_thumbnail(video_id: &str, dest: &Path) -> Result<(), String> {
-    fetch_thumbnail_from("https://i.ytimg.com", video_id, dest).await
+    fetch_thumbnail_with("https://i.ytimg.com", video_id, dest, true).await
 }
 
+#[cfg(test)]
 async fn fetch_thumbnail_from(base_url: &str, video_id: &str, dest: &Path) -> Result<(), String> {
+    fetch_thumbnail_with(base_url, video_id, dest, false).await
+}
+
+async fn fetch_thumbnail_with(
+    base_url: &str,
+    video_id: &str,
+    dest: &Path,
+    needs_meta: bool,
+) -> Result<(), String> {
     if !crate::link::is_video_id(video_id) {
         return Err(messages::ERR_THUMB_ID.into());
     }
-    match fetch_thumbnail_named(base_url, video_id, "hq720.jpg", dest).await {
-        Err((true, _)) => fetch_thumbnail_named(base_url, video_id, "mqdefault.jpg", dest)
-            .await
-            .map_err(|(_, e)| e),
+    match fetch_thumbnail_named(base_url, video_id, "hq720.jpg", dest, needs_meta).await {
+        Err((true, _)) => {
+            fetch_thumbnail_named(base_url, video_id, "mqdefault.jpg", dest, needs_meta)
+                .await
+                .map_err(|(_, e)| e)
+        }
         other => other.map_err(|(_, e)| e),
     }
 }
@@ -168,6 +189,7 @@ async fn fetch_thumbnail_named(
     video_id: &str,
     name: &str,
     dest: &Path,
+    needs_meta: bool,
 ) -> Result<(), (bool, String)> {
     let url = format!("{}/vi/{video_id}/{name}", base_url.trim_end_matches('/'));
     let fail = |e: &dyn std::fmt::Display| (false, messages::err_thumb_fetch(&e.to_string()));
@@ -199,7 +221,22 @@ async fn fetch_thumbnail_named(
         }
         data.extend_from_slice(&chunk);
     }
-    write_atomic(dest, &data).map_err(|e| fail(&e))
+    write_thumbnail(dest, &data, needs_meta).map_err(|e| fail(&e))
+}
+
+/// Never creates the video's folder; with `needs_meta`, a folder without
+/// `meta.json` counts as gone too.
+fn write_thumbnail(dest: &Path, data: &[u8], needs_meta: bool) -> io::Result<()> {
+    let Some(dir) = dest.parent() else {
+        return Ok(());
+    };
+    if !dir.is_dir() || (needs_meta && !dir.join("meta.json").is_file()) {
+        return Ok(());
+    }
+    match write_atomic_in_place(dest, data) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
 }
 
 /// One row of `cache list`.
@@ -218,6 +255,8 @@ pub struct Listing {
     pub duration_secs: Option<u64>,
     pub covered_secs: BTreeMap<String, u64>,
     pub job: Option<JobMeta>,
+    /// Languages with an earlier version to go back to (`<lang>.prev.srt`).
+    pub prev_langs: Vec<String>,
 }
 
 /// What `cache rm` deleted.
@@ -514,6 +553,7 @@ impl Cache {
             }
             let id = entry.file_name().to_string_lossy().into_owned();
             let mut langs = Vec::new();
+            let mut prev_langs = Vec::new();
             let mut bytes = 0;
             for f in fs::read_dir(entry.path())? {
                 let f = f?;
@@ -523,10 +563,15 @@ impl Cache {
                     Some(lang) if !lang.ends_with(".prev") => {
                         langs.push((lang.to_string(), self.done_path(&id, lang).is_file()));
                     }
-                    _ => {}
+                    _ => {
+                        if let Some(lang) = name.strip_suffix(".prev.srt") {
+                            prev_langs.push(lang.to_string());
+                        }
+                    }
                 }
             }
             langs.sort();
+            prev_langs.sort();
             let meta = self.read_meta(&id);
             let legacy = meta.is_none() && id.starts_with("local-");
             let position_secs = meta.as_ref().map_or(0, |m| m.position_secs);
@@ -555,6 +600,7 @@ impl Cache {
                 duration_secs,
                 covered_secs,
                 job,
+                prev_langs,
             });
         }
         out.sort_by(|a, b| {
@@ -1383,6 +1429,39 @@ mod gui_fields_tests {
         fs::write(vd.join("tr.prev.srt"), b"x").unwrap();
         assert!(c.has_prev("abcdefghijk", "tr"));
         assert!(!c.has_prev("abcdefghijk", "en"));
+    }
+
+    #[test]
+    fn thumbnail_write_never_recreates_a_deleted_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path().to_path_buf());
+        let dest = c.thumb_path("abcdefghijk");
+        // Folder gone (deleted while the image was on its way): nothing appears.
+        write_thumbnail(&dest, b"jpg", true).unwrap();
+        assert!(!c.video_dir_of("abcdefghijk").exists());
+        // Folder without meta.json: still a no-op.
+        fs::create_dir_all(c.video_dir_of("abcdefghijk")).unwrap();
+        write_thumbnail(&dest, b"jpg", true).unwrap();
+        assert!(!dest.exists());
+        // A live video gets its thumbnail.
+        c.write_meta("abcdefghijk", "t", "s", "tr", None).unwrap();
+        write_thumbnail(&dest, b"jpg", true).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"jpg");
+        drop(dir);
+    }
+
+    #[test]
+    fn listing_precomputes_restorable_languages() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path().to_path_buf());
+        let vd = c.video_dir_of("abcdefghijk");
+        fs::create_dir_all(&vd).unwrap();
+        fs::write(vd.join("tr.srt"), "x").unwrap();
+        fs::write(vd.join("tr.prev.srt"), "y").unwrap();
+        fs::write(vd.join("en.srt"), "z").unwrap();
+        let l = c.listing().unwrap();
+        assert_eq!(l[0].prev_langs, ["tr"]);
+        assert_eq!(l[0].langs.len(), 2);
     }
 
     #[tokio::test]

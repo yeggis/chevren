@@ -446,6 +446,11 @@ impl GuiApp {
             for (_, ok) in s.take_deleted() {
                 self.launcher.deleted(ctx, ok);
             }
+            for r in s.take_cleared() {
+                if let Some(page) = &mut self.settings {
+                    page.cleared(r);
+                }
+            }
         }
         for cmd in cmds {
             let stop = matches!(cmd, PlayerCommand::Stop);
@@ -949,6 +954,27 @@ impl GuiApp {
             }
             return;
         }
+        if let Some(launcher::Action::RestorePrev {
+            input,
+            video_id,
+            lang,
+            start_secs,
+        }) = open
+        {
+            if let Some(s) = &self.session {
+                let from = self.default_langs.0.clone();
+                s.send(Command::RestorePrev {
+                    input: input.clone(),
+                    video_id,
+                    lang: lang.clone(),
+                    from: from.clone(),
+                    pin_model: None,
+                    start_secs,
+                });
+                self.begin_video(input, None, (from, Some(lang)));
+            }
+            return;
+        }
         if let Some(launcher::Action::Delete(id)) = open {
             if let Some(s) = &self.session {
                 s.send(Command::Delete(id));
@@ -1045,6 +1071,11 @@ impl GuiApp {
             .show(ctx, |ui| {
                 if let Some(page) = &mut self.settings {
                     outcome = page.show(ui, &t, &mut self.downloads);
+                    if page.take_clear_request()
+                        && let Some(s) = &self.session
+                    {
+                        s.send(Command::ClearCache);
+                    }
                 }
             });
         match outcome {

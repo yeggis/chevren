@@ -764,13 +764,15 @@ async fn run_inner(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunRepo
     if let Some((asr, tr)) = wh {
         untranslated += tr.untranslated;
         match asr.error {
-            Some(e) if asr.unavailable && mode == Some(Mode::AutoThenWhisper) => {
+            Some(e) if asr.unavailable && mode == Some(Mode::AutoThenWhisper) && !opts.no_play => {
                 // Auto captions alone still work for this run, but the run is
                 // NOT complete: Whisper never ran, so `.done` must not claim it
                 // did. A later run (model installed, network back) retries
                 // Whisper and upgrades the captions. With Whisper disabled in
                 // the config the plan is channel-only and never gets here, so
-                // that case still completes.
+                // that case still completes. Without a player (`no_play`: the
+                // CLI's `--no-play`, a background job) nobody is watching the
+                // auto captions, so a missing model is the error below.
                 eprintln!("{}", messages::warn_whisper_unavailable(&e.user_message()));
                 whisper_complete = false;
             }
@@ -1878,9 +1880,31 @@ mod tests {
     #[tokio::test]
     async fn unavailable_whisper_after_auto_captions_is_not_complete_and_retries_later() {
         let mut f = fx(auto_info(), 6, true, false);
-        // Default transcriber: the model is missing.
-        let r = run("u", no_play(), &f.deps).await.unwrap();
+        with_player(&mut f, 1);
+        // Default transcriber: the model is missing. With a player, the auto
+        // captions alone are still worth watching.
+        let r = run("u", RunOptions::default(), &f.deps).await.unwrap();
         assert_eq!(r.untranslated, 0);
+        assert!(
+            !f.deps.cache.is_complete("vid1", "tr"),
+            "whisper never ran: not complete"
+        );
+        assert!(!read(&f).is_empty(), "the auto captions are still written");
+        // Next run: the model is there, Whisper runs and the run completes.
+        let calls = with_whisper(&mut f, 70_000, 0);
+        run("u", no_play(), &f.deps).await.unwrap();
+        assert!(!calls.lock().unwrap().is_empty());
+        assert!(f.deps.cache.is_complete("vid1", "tr"));
+    }
+
+    #[tokio::test]
+    async fn no_play_run_with_missing_whisper_model_is_an_error_but_keeps_the_captions() {
+        let mut f = fx(auto_info(), 6, true, false);
+        // Default transcriber: the model is missing. Nobody watches the auto
+        // captions in a run without a player (`--no-play`, a background job),
+        // so the missing model is reported, not swallowed.
+        let err = run("u", no_play(), &f.deps).await.unwrap_err();
+        assert!(matches!(err, AppError::Model(_)), "{err:?}");
         assert!(
             !f.deps.cache.is_complete("vid1", "tr"),
             "whisper never ran: not complete"

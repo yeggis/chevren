@@ -461,7 +461,10 @@ pub struct Settings {
     // Cache
     size: Size,
     confirm_clear: bool,
-    clearing: Option<Receiver<std::io::Result<usize>>>,
+    /// The cache is being cleared (by the session; see `take_clear_request`).
+    clearing: bool,
+    /// The user confirmed: the window must send the clear to the session.
+    clear_request: bool,
     // Playback
     watch: Option<(bool, Receiver<Result<(), String>>)>,
     from: String,
@@ -499,7 +502,8 @@ impl Settings {
             confirm_model: None,
             size: Size::Unknown,
             confirm_clear: false,
-            clearing: None,
+            clearing: false,
+            clear_request: false,
             watch: None,
             from: String::new(),
             to: String::new(),
@@ -650,24 +654,6 @@ impl Settings {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        if let Some(rx) = &self.clearing {
-            match rx.try_recv() {
-                Ok(r) => {
-                    self.clearing = None;
-                    match r {
-                        Ok(_) => self.say(text::SET_CACHE_CLEARED, false),
-                        Err(_) => self.say(text::SET_ACTION_FAILED, true),
-                    }
-                    self.size = Size::Unknown;
-                    self.changed = true;
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.clearing = None;
-                    self.say(text::SET_ACTION_FAILED, true);
-                }
-                Err(TryRecvError::Empty) => {}
-            }
-        }
         if let Some((on, rx)) = &self.watch {
             let on = *on;
             match rx.try_recv() {
@@ -690,6 +676,22 @@ impl Settings {
     // -----------------------------------------------------------------------
     // Frame
     // -----------------------------------------------------------------------
+
+    /// Whether the user just confirmed "clear the cache" (once).
+    pub fn take_clear_request(&mut self) -> bool {
+        std::mem::take(&mut self.clear_request)
+    }
+
+    /// The session's answer to the clear: videos removed, or the error.
+    pub fn cleared(&mut self, r: Result<usize, String>) {
+        self.clearing = false;
+        match r {
+            Ok(_) => self.say(text::SET_CACHE_CLEARED, false),
+            Err(_) => self.say(text::SET_ACTION_FAILED, true),
+        }
+        self.size = Size::Unknown;
+        self.changed = true;
+    }
 
     pub fn show(&mut self, ui: &mut egui::Ui, t: &Tokens, dl: &mut Downloads) -> Outcome {
         let ctx = ui.ctx().clone();
@@ -1164,7 +1166,7 @@ impl Settings {
     fn cache(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens) {
         ui.label(text::title(text::SET_CACHE));
         ui.add_space(8.0);
-        if matches!(self.size, Size::Unknown) && self.clearing.is_none() {
+        if matches!(self.size, Size::Unknown) && !self.clearing {
             let root = self.cache_root.clone();
             let (tx, rx) = mpsc::channel();
             let c = ctx.clone();
@@ -1192,10 +1194,7 @@ impl Settings {
                     }
                 }
                 if ui
-                    .add_enabled(
-                        self.clearing.is_none(),
-                        egui::Button::new(text::SET_CACHE_CLEAR),
-                    )
+                    .add_enabled(!self.clearing, egui::Button::new(text::SET_CACHE_CLEAR))
                     .clicked()
                 {
                     self.confirm_clear = true;
@@ -1408,14 +1407,14 @@ impl Settings {
                 );
             });
             if yes {
-                let root = self.cache_root.clone();
-                let (tx, rx) = mpsc::channel();
-                let c = ctx.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(clear_cache(&root));
-                    c.request_repaint();
-                });
-                self.clearing = Some(rx);
+                // The session does it: it stops the run and forgets the jobs
+                // first, so nothing writes into a folder that is being removed.
+                if guard(&self.cache_root).is_ok() {
+                    self.clearing = true;
+                    self.clear_request = true;
+                } else {
+                    self.say(text::SET_ACTION_FAILED, true);
+                }
             }
             if yes || no || m.should_close() {
                 self.confirm_clear = false;

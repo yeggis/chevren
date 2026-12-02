@@ -38,6 +38,14 @@ pub enum Action {
     Delete(String),
     /// A card's Duraklat / Sürdür / İptal.
     Card(CardButton, String),
+    /// "Önceki çeviriye dön": the session stops the video's run, swaps the
+    /// files and opens the video.
+    RestorePrev {
+        input: String,
+        video_id: String,
+        lang: String,
+        start_secs: u64,
+    },
 }
 
 /// The buttons on a library card's status row.
@@ -200,20 +208,14 @@ pub fn progress_fraction(l: &Listing) -> Option<f32> {
     (l.position_secs > 0).then(|| (l.position_secs as f32 / d as f32).clamp(0.0, 1.0))
 }
 
-/// The language whose earlier version can be restored.
-fn prev_lang(cache: &Cache, l: &Listing) -> Option<String> {
+/// The language whose earlier version can be restored (read from the
+/// listing: no file access while a menu is open).
+fn prev_lang(l: &Listing) -> Option<String> {
     l.langs
         .iter()
         .map(|(lang, _)| lang)
-        .find(|lang| cache.has_prev(&l.id, lang))
+        .find(|lang| l.prev_langs.contains(lang))
         .cloned()
-}
-
-/// Puts the earlier version back. `restore` answers whether the version it
-/// brought back is complete; "no" is still a success (a half-done earlier
-/// run), only an error means nothing was swapped.
-fn restored(cache: &Cache, id: &str, prev: Option<&str>) -> bool {
-    prev.is_some_and(|lang| cache.restore(id, lang).is_ok())
 }
 
 /// Ids whose thumbnail fetch failed in this process.
@@ -799,7 +801,7 @@ impl Launcher {
         action: &mut Option<Action>,
         delete_ask: &mut Option<String>,
     ) {
-        let prev = prev_lang(&self.cache, l);
+        let prev = prev_lang(l);
         for item in menu_items(prev.is_some()) {
             if !ui.button(item.label()).clicked() {
                 continue;
@@ -807,20 +809,17 @@ impl Launcher {
             ui.close();
             let input = open_input(l);
             match item {
-                MenuItem::RestorePrev => {
-                    let ok = restored(&self.cache, &l.id, prev.as_deref());
-                    match input.filter(|_| ok) {
-                        Some(input) => {
-                            *action = Some(Action::Open {
-                                input,
-                                start_secs: l.position_secs,
-                                refresh: false,
-                                refresh_whisper: false,
-                            });
-                        }
-                        None => self.error = Some(text::ACTION_FAILED.to_string()),
+                MenuItem::RestorePrev => match (input, prev.clone()) {
+                    (Some(input), Some(lang)) => {
+                        *action = Some(Action::RestorePrev {
+                            input,
+                            video_id: l.id.clone(),
+                            lang,
+                            start_secs: l.position_secs,
+                        });
                     }
-                }
+                    _ => self.error = Some(text::ACTION_FAILED.to_string()),
+                },
                 MenuItem::Retranslate | MenuItem::RewriteWhisper => {
                     if let Some(input) = input {
                         *action = Some(Action::Open {
@@ -945,25 +944,18 @@ mod tests {
             duration_secs: None,
             covered_secs: Default::default(),
             job: None,
+            prev_langs: vec![],
         }
     }
 
     #[test]
-    fn restoring_an_unfinished_earlier_version_is_not_a_failure() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache = Cache::new(dir.path().join("cache"));
-        let srt = cache.srt_path("abcdefghijk", "tr");
-        std::fs::create_dir_all(srt.parent().unwrap()).unwrap();
-        std::fs::write(&srt, "1\n00:00:01,000 --> 00:00:02,000\nnew\n").unwrap();
-        std::fs::write(srt.with_file_name("tr.prev.srt"), "old").unwrap();
-        // The earlier version has no `.done`: restore says `Ok(false)`.
-        assert!(!cache.restore("abcdefghijk", "tr").unwrap());
-        std::fs::write(&srt, "x").unwrap();
-        std::fs::write(srt.with_file_name("tr.prev.srt"), "y").unwrap();
-        assert!(restored(&cache, "abcdefghijk", Some("tr")));
-        // Nothing to restore, or nothing to restore from, is the failure.
-        assert!(!restored(&cache, "abcdefghijk", None));
-        assert!(!restored(&cache, "zzzzzzzzzzz", Some("tr")));
+    fn prev_lang_comes_from_the_listing_without_file_access() {
+        let mut l = listing(&[("en", true), ("tr", true)], None);
+        assert_eq!(prev_lang(&l), None);
+        l.prev_langs = vec!["tr".into()];
+        assert_eq!(prev_lang(&l).as_deref(), Some("tr"));
+        l.prev_langs = vec!["de".into()];
+        assert_eq!(prev_lang(&l), None);
     }
 
     fn jv(state: JobState, percent: Option<u8>, error: Option<&str>) -> JobView {

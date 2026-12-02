@@ -1287,3 +1287,314 @@ async fn coverage_written_throttled_and_final() {
     tx.send(Msg::Quit).unwrap();
     actor.await.unwrap();
 }
+
+// ---- fix round F2: close, unfinished runs, clear cache ----
+
+use crate::source::SourceError;
+
+/// An actor driven by hand: no select loop, so a test decides when a run's
+/// own end (`Ended`) is heard, as the order of the real loop is a race.
+fn actor_with(
+    factory: impl Fn(PlayerHandle) -> Deps,
+) -> (
+    Actor,
+    tmpsc::UnboundedReceiver<Ended>,
+    mpsc::Receiver<PlayerCommand>,
+) {
+    let (ptx, prx) = mpsc::channel();
+    let ctx = eframe::egui::Context::default();
+    let sink = Sink {
+        events: Arc::default(),
+        ctx: ctx.clone(),
+    };
+    let handle = PlayerHandle {
+        tx: ptx,
+        ctx,
+        playhead: Arc::default(),
+        sink: sink.clone(),
+    };
+    let mut deps = factory(handle.clone());
+    let run_tx: Arc<Mutex<Option<crate::events::EventTx>>> = Arc::default();
+    let pending = crate::events::PendingReply::default();
+    let (slot, pend) = (run_tx.clone(), pending.clone());
+    deps.answer = Box::new(move || {
+        let tx = slot.lock().unwrap().clone();
+        Box::new(crate::events::EventAnswer::new(tx, pend.clone()))
+    });
+    let (ended_tx, ended_rx) = tmpsc::unbounded_channel();
+    let actor = Actor {
+        deps: Arc::new(deps),
+        handle,
+        sink,
+        shared: Shared::default(),
+        run_tx,
+        pending,
+        active: None,
+        run_seq: 0,
+        ended_tx,
+        queue: Queue::default(),
+        unsaved: Vec::new(),
+        watched: None,
+        views: Vec::new(),
+        no_play: false,
+    };
+    (actor, ended_rx, prx)
+}
+
+/// An engine that refuses every request: the lines stay untranslated.
+struct Refusing;
+
+#[async_trait::async_trait]
+impl Engine for Refusing {
+    async fn complete(&self, _m: &str, _k: &str, _p: &str) -> Result<String, EngineError> {
+        Err(EngineError::RateLimitedDay)
+    }
+}
+
+/// A player whose window is closed at once.
+struct ClosedPlayer;
+
+#[async_trait::async_trait]
+impl SubPlayer for ClosedPlayer {
+    async fn add_sub(&mut self, _p: &Path) -> Result<(), PlayerError> {
+        Ok(())
+    }
+    async fn reload_sub(&mut self) -> Result<(), PlayerError> {
+        Ok(())
+    }
+    async fn wait(&mut self) {}
+}
+
+/// Deps whose video info always fails; the calls are counted.
+fn failing_info(
+    factory: impl Fn(PlayerHandle) -> Deps,
+    calls: Arc<AtomicUsize>,
+) -> impl Fn(PlayerHandle) -> Deps {
+    move |h| {
+        let mut deps = factory(h);
+        let calls = calls.clone();
+        deps.info = Box::new(move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(SourceError::YtDlpFailed("boom".into())) })
+        });
+        deps
+    }
+}
+
+#[tokio::test]
+async fn close_after_error_does_not_restart_video() {
+    let (rig, factory) = rig(0);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (mut actor, mut ended, _prx) = actor_with(failing_info(factory, calls.clone()));
+    actor.command(open("vid1")).await;
+    // The run failed; the actor has not heard of it yet (the window's
+    // `Close` got there first).
+    let e = ended.recv().await.unwrap();
+    assert_eq!(e.end, End::Failed);
+    actor.command(Command::Close).await;
+    assert!(actor.active.is_none(), "the failed video was started again");
+    assert!(actor.queue.get("vid1").is_none());
+    assert!(actor.unsaved.is_empty());
+    // The late message of the stopped run changes nothing.
+    actor.run_ended(e).await;
+    assert!(actor.active.is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    drop(rig);
+}
+
+#[tokio::test]
+async fn failed_job_without_meta_is_dropped_from_the_queue() {
+    let (rig, factory) = rig(0);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (mut actor, mut ended, _prx) = actor_with(failing_info(factory, calls));
+    actor.command(open("vid1")).await;
+    let e = ended.recv().await.unwrap();
+    actor.run_ended(e).await;
+    // No `meta.json`: no card, nowhere to save, nothing to retry every 2 s.
+    assert!(actor.queue.get("vid1").is_none());
+    assert!(actor.unsaved.is_empty());
+    assert!(rig.cache.read_meta("vid1").is_none());
+}
+
+#[tokio::test]
+async fn close_after_error_with_meta_marks_job_failed() {
+    let (rig, factory) = rig(0);
+    // The video is known (a card exists), then its run fails.
+    seed(&rig.cache, A, JobState::Queued, 0);
+    let (mut actor, mut ended, _prx) =
+        actor_with(failing_info(factory, Arc::new(AtomicUsize::new(0))));
+    actor.command(open(&crate::link::watch_url(A))).await;
+    let _ = ended.recv().await.unwrap();
+    actor.command(Command::Close).await;
+    assert!(actor.active.is_none());
+    assert_eq!(
+        actor.queue.get(A).map(|j| j.meta.state),
+        Some(JobState::Failed)
+    );
+}
+
+#[tokio::test]
+async fn close_keeps_unrelated_background_run() {
+    let (rig, engine, factory, _started) = gate_rig(6, 100);
+    seed(&rig.cache, B, JobState::Queued, 0);
+    let (mut actor, _ended, _prx) = actor_with(factory);
+    let listing = rig.cache.listing().unwrap();
+    actor.queue = Queue::from_cache(&listing);
+    // Watch vid1, then pause it: the queued B goes on in the background.
+    actor.command(open("vid1")).await;
+    actor.command(Command::Stop).await;
+    let bg = actor.active.as_ref().expect("B runs");
+    assert_eq!((bg.job_id.as_str(), bg.kind), (B, Kind::Background));
+    let run = bg.run_id;
+    // Leaving the player must not touch it.
+    actor.command(Command::Close).await;
+    let bg = actor.active.as_ref().expect("B still runs");
+    assert_eq!((bg.job_id.as_str(), bg.run_id), (B, run));
+    assert_eq!(actor.run_seq, run);
+    actor.stop_run().await;
+    drop(engine);
+}
+
+#[tokio::test]
+async fn watched_partial_finish_keeps_job_for_handoff() {
+    let (rig, factory) = rig(0);
+    let factory = move |h: PlayerHandle| {
+        let mut deps = factory(h);
+        deps.chain = Some(EngineChain::new(vec![Slot {
+            engine: Arc::new(Refusing),
+            model: "m".into(),
+            key: "k".into(),
+        }]));
+        // The player window is closed: the run ends by itself.
+        deps.player = Box::new(|_, _, _, _, _| {
+            Box::pin(async { Ok(Box::new(ClosedPlayer) as Box<dyn SubPlayer>) })
+        });
+        deps
+    };
+    let (mut actor, mut ended, _prx) = actor_with(factory);
+    actor.command(open("vid1")).await;
+    let e = ended.recv().await.unwrap();
+    assert_eq!(e.end, End::Finished);
+    actor.run_ended(e).await;
+    assert!(!rig.cache.is_complete("vid1", "tr"));
+    // The job is still there, still running, and not started a second time.
+    assert_eq!(
+        actor.queue.get("vid1").map(|j| j.meta.state),
+        Some(JobState::Running)
+    );
+    assert!(actor.active.is_none());
+    assert_eq!(
+        rig.cache.read_meta("vid1").unwrap().job.unwrap().state,
+        JobState::Running
+    );
+    // Leaving the player hands it to the background.
+    actor.command(Command::Close).await;
+    let a = actor.active.as_ref().expect("handed to the background");
+    assert_eq!((a.job_id.as_str(), a.kind), ("vid1", Kind::Background));
+    actor.stop_run().await;
+}
+
+#[test]
+fn background_partial_finish_fails_job() {
+    let (rig, factory) = rig(0);
+    let factory = move |h: PlayerHandle| {
+        let mut deps = factory(h);
+        deps.chain = Some(EngineChain::new(vec![Slot {
+            engine: Arc::new(Refusing),
+            model: "m".into(),
+            key: "k".into(),
+        }]));
+        deps
+    };
+    seed(&rig.cache, A, JobState::Running, 0);
+    let (ctx, wake) = ctx_with_wakeups();
+    let ctx2 = ctx.clone();
+    let s = Session::start(factory, ctx, false);
+    wait_for(&wake, &ctx2, || state_of(&s, A) == Some(JobState::Failed));
+    let job = s.jobs().into_iter().find(|j| j.video_id == A).unwrap();
+    let msg = job.error.unwrap();
+    assert!(msg.ends_with(" satır çevrilemedi"), "{msg}");
+    assert!(msg.split(' ').next().unwrap().parse::<usize>().unwrap() > 0);
+    // The failure is on the card too, not only in memory.
+    assert_eq!(
+        rig.cache.read_meta(A).unwrap().job.unwrap().state,
+        JobState::Failed
+    );
+    assert!(!rig.cache.is_complete(A, "tr"));
+}
+
+#[test]
+fn clear_cache_stops_run_and_empties_queue() {
+    let (rig, engine, factory, started_rx) = gate_rig(6, 100);
+    seed(&rig.cache, A, JobState::Running, 0);
+    seed(&rig.cache, B, JobState::Queued, 1);
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    assert_eq!(started(&started_rx), 1);
+    s.send(Command::ClearCache);
+    s.flush();
+    assert_eq!(s.take_cleared(), [Ok(2)]);
+    assert!(s.jobs().is_empty());
+    assert!(rig.cache.listing().unwrap().is_empty());
+    // The run is gone, and B never started over the cleared cache.
+    assert_eq!(engine.in_flight.load(Ordering::SeqCst), 0);
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    assert!(started_rx.try_recv().is_err());
+}
+
+#[test]
+fn quit_saves_the_job_of_a_video_opened_just_now() {
+    let (rig, _engine, factory, started_rx) = gate_rig(6, 100);
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    s.send(open("vid1"));
+    // The run has made `meta.json`; the 2 s tick has not run yet.
+    assert_eq!(started(&started_rx), 1);
+    drop(s);
+    let job = rig.cache.read_meta("vid1").unwrap().job;
+    assert_eq!(job.map(|j| j.state), Some(JobState::Running));
+}
+
+#[test]
+fn opening_another_video_finishes_a_complete_watched_one() {
+    let (rig, engine, factory, started_rx) = gate_rig(6, 100);
+    let (ctx, wake) = ctx_with_wakeups();
+    let ctx2 = ctx.clone();
+    engine.gate.add_permits(100);
+    let s = Session::start(factory, ctx, false);
+    s.send(open("vid1"));
+    assert_eq!(started(&started_rx), 1);
+    wait_for(&wake, &ctx2, || {
+        s.poll();
+        rig.cache.is_complete("vid1", "tr")
+    });
+    s.send(open("vid2"));
+    s.flush();
+    // Done, not demoted to a job waiting for its turn.
+    assert_eq!(state_of(&s, "vid1"), None);
+    assert!(rig.cache.read_meta("vid1").unwrap().job.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_delete_keeps_the_job_as_failed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (rig, engine, factory, started_rx) = gate_rig(6, 100);
+    seed(&rig.cache, A, JobState::Running, 0);
+    let dir = rig.cache.video_dir_of(A);
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    assert_eq!(started(&started_rx), 1);
+    // A folder that cannot be emptied (the files inside cannot be unlinked).
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(dir.join("probe"), "x").is_ok() {
+        // Running as root: permissions do not apply.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    s.send(Command::Delete(A.into()));
+    s.flush();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(s.take_deleted(), [(A.to_string(), false)]);
+    let job = s.jobs().into_iter().find(|j| j.video_id == A).unwrap();
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(job.error.as_deref(), Some(text::JOB_ERR_DELETE));
+    drop(engine);
+}
