@@ -1,6 +1,6 @@
 # chevren v2 — Plan 6: Arayüz v3 (baştan tasarım)
 
-Tarih: 2026-12-02. Durum: kullanıcı onayı bekliyor.
+Tarih: 2026-12-02. Durum: kullanıcı onayladı (2026-12-02).
 Görsel hedef (yetki kaynağı, ölçüler buradan alınır): Figma `chevren — arayüz v3 (Plan 6)`,
 https://www.figma.com/design/1PVekrIOcGECVyw1tDZ295 (düğüm kimlikleri §11).
 Çelişkide: bu belge > Figma > `.superpowers/sdd/2026-12-02-plan-6-arayuz-yeniden/` notları.
