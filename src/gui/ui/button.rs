@@ -7,6 +7,8 @@ use super::{T_SELECT, anim, icon_font, medium, mix};
 use crate::gui::theme::Tokens;
 
 pub const BTN_H: f32 = 36.0;
+/// A card status row's icon button.
+pub const SMALL_ICON_BTN: f32 = 28.0;
 const RADIUS: u8 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +125,8 @@ pub struct IconBtn {
     tip: Tip,
     enabled: bool,
     selected: bool,
+    size: f32,
+    glyph: f32,
 }
 
 impl IconBtn {
@@ -132,7 +136,15 @@ impl IconBtn {
             tip,
             enabled: true,
             selected: false,
+            size: BTN_H,
+            glyph: 18.0,
         }
+    }
+    /// The 28 px variant for a card's status row.
+    pub fn small(mut self) -> IconBtn {
+        self.size = SMALL_ICON_BTN;
+        self.glyph = 16.0;
+        self
     }
     pub fn enabled(mut self, enabled: bool) -> IconBtn {
         self.enabled = enabled;
@@ -143,13 +155,32 @@ impl IconBtn {
         self
     }
 
-    pub fn show(self, ui: &mut Ui, t: &Tokens) -> Response {
-        let sense = if self.enabled {
+    fn sense(&self) -> Sense {
+        if self.enabled {
             Sense::click()
         } else {
             Sense::hover()
-        };
-        let (rect, resp) = ui.allocate_exact_size(vec2(BTN_H, BTN_H), sense);
+        }
+    }
+
+    pub fn show(self, ui: &mut Ui, t: &Tokens) -> Response {
+        let (rect, resp) = ui.allocate_exact_size(vec2(self.size, self.size), self.sense());
+        self.paint(ui, t, rect, resp)
+    }
+
+    /// Placed at `rect` (for rows laid out by hand); `salt` keeps its id apart.
+    pub fn show_at(
+        self,
+        ui: &mut Ui,
+        t: &Tokens,
+        rect: egui::Rect,
+        salt: impl std::hash::Hash,
+    ) -> Response {
+        let resp = ui.interact(rect, ui.id().with(("icon-btn", salt)), self.sense());
+        self.paint(ui, t, rect, resp)
+    }
+
+    fn paint(self, ui: &mut Ui, t: &Tokens, rect: egui::Rect, resp: Response) -> Response {
         let hov = anim(ui.ctx(), resp.id, resp.hovered() && self.enabled, T_SELECT);
         let base = if self.selected {
             t.accent_c
@@ -169,7 +200,7 @@ impl IconBtn {
             rect.center(),
             Align2::CENTER_CENTER,
             self.icon,
-            icon_font(18.0),
+            icon_font(self.glyph),
             fg,
         );
         tip::attach(ui.ctx(), t, &resp, &self.tip);

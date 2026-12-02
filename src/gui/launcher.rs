@@ -9,43 +9,15 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, RichText, Sense, Shape, Stroke, TextStyle, pos2, vec2};
+use eframe::egui;
 
+use super::screens::library::Filter;
 use super::session::JobView;
-use super::theme::Tokens;
-use super::{grid, single, text};
+use super::text;
+use super::ui::StatusKind;
 use crate::cache::{Cache, JobState, Listing};
 use crate::events::percent;
 use crate::link;
-
-/// Corner of a card's thumbnail (5a: 4/6/10/12).
-const THUMB_RADIUS: f32 = 6.0;
-
-/// What the launcher asks the window to do.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Action {
-    Open {
-        input: String,
-        start_secs: u64,
-        refresh: bool,
-        refresh_whisper: bool,
-    },
-    /// The "Ayarlar" button.
-    Settings,
-    /// The delete dialog's "Sil": the session stops the video's run first,
-    /// then removes it from the cache.
-    Delete(String),
-    /// A card's Duraklat / Sürdür / İptal.
-    Card(CardButton, String),
-    /// "Önceki çeviriye dön": the session stops the video's run, swaps the
-    /// files and opens the video.
-    RestorePrev {
-        input: String,
-        video_id: String,
-        lang: String,
-        start_secs: u64,
-    },
-}
 
 /// The buttons on a library card's status row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +28,7 @@ pub enum CardButton {
 }
 
 impl CardButton {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             CardButton::Pause => text::CARD_PAUSE,
             CardButton::Resume => text::CARD_RESUME,
@@ -64,7 +36,7 @@ impl CardButton {
         }
     }
 
-    fn icon(self) -> &'static str {
+    pub(super) fn icon(self) -> &'static str {
         use egui_phosphor::regular as ph;
         match self {
             CardButton::Pause => ph::PAUSE,
@@ -74,15 +46,24 @@ impl CardButton {
     }
 }
 
+impl CardButton {
+    /// What the button does, for its tooltip.
+    pub(super) fn tip(self) -> &'static str {
+        match self {
+            CardButton::Pause => text::CARD_PAUSE_TIP,
+            CardButton::Resume => text::CARD_RESUME_TIP,
+            CardButton::Cancel => text::CARD_CANCEL_TIP,
+        }
+    }
+}
+
 /// A card's status line and the buttons beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardStatus {
     pub text: String,
     pub buttons: &'static [CardButton],
-    /// The video is being translated right now (the one live accent).
-    pub live: bool,
-    /// The text is `Hata: <reason>`.
-    pub failed: bool,
+    /// Which 27 px chip draws the text.
+    pub kind: StatusKind,
 }
 
 /// Entries of a row's `⋯` menu.
@@ -96,7 +77,7 @@ pub enum MenuItem {
 }
 
 impl MenuItem {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             MenuItem::RestorePrev => text::MENU_RESTORE_PREV,
             MenuItem::Retranslate => text::MENU_RETRANSLATE,
@@ -129,23 +110,34 @@ fn with_percent(label: &str, pct: Option<u8>) -> String {
     }
 }
 
-/// The status line and buttons of a library card. A video with a job speaks
+/// The status chip and buttons of a library card. A video with a job speaks
 /// for the job; one without says what its cache holds (an unfinished
-/// translation counts as paused: Sürdür queues it).
-pub fn card_status(l: &Listing, job: Option<&JobView>) -> CardStatus {
+/// translation counts as paused: Sürdür queues it). `queue_pos` is the 1-based
+/// place of a queued job among the queued ones.
+pub fn card_status(l: &Listing, job: Option<&JobView>, queue_pos: Option<usize>) -> CardStatus {
     use CardButton::{Cancel, Pause, Resume};
-    let (text, buttons): (String, &'static [CardButton]) = match job {
+    let (text, buttons, kind): (String, &'static [CardButton], StatusKind) = match job {
         Some(j) => match j.state {
             JobState::Running => (
                 with_percent(text::CARD_RUNNING, j.percent),
                 &[Pause, Cancel],
+                StatusKind::Live,
             ),
-            JobState::Queued => (text::CARD_QUEUED.to_string(), &[Pause, Cancel]),
+            JobState::Queued => (
+                queue_pos.map_or_else(|| text::CARD_QUEUED.to_string(), text::queued_at),
+                &[Pause, Cancel],
+                StatusKind::Neutral,
+            ),
             JobState::Paused => (
                 with_percent(text::CARD_PAUSED, j.percent),
                 &[Resume, Cancel],
+                StatusKind::Paused,
             ),
-            JobState::Cancelled => (with_percent(text::CARD_CANCELLED, j.percent), &[Resume]),
+            JobState::Cancelled => (
+                with_percent(text::CARD_CANCELLED, j.percent),
+                &[Resume],
+                StatusKind::Paused,
+            ),
             JobState::Failed => {
                 let why = j.error.as_deref().map(str::trim).filter(|e| !e.is_empty());
                 let why: String = why
@@ -156,34 +148,36 @@ pub fn card_status(l: &Listing, job: Option<&JobView>) -> CardStatus {
                     .chars()
                     .take(80)
                     .collect();
-                (format!("{}: {why}", text::CARD_ERROR), &[Resume])
+                (why, &[Resume], StatusKind::Failed)
             }
         },
-        None if l.langs.is_empty() => (text::STATUS_NONE.to_string(), &[]),
+        None if l.langs.is_empty() => (
+            text::STATUS_NOT_TRANSLATED.to_string(),
+            &[],
+            StatusKind::Neutral,
+        ),
         None => match l.langs.iter().find(|(_, complete)| !complete) {
             Some((lang, _)) => {
                 let covered = l.covered_secs.get(lang).copied().unwrap_or(0);
                 (
                     with_percent(text::CARD_PAUSED, percent(covered, l.duration_secs, false)),
                     &[Resume],
+                    StatusKind::Paused,
                 )
             }
-            None => (text::CARD_READY.to_string(), &[]),
+            None => (text::lang_ready(&l.langs[0].0), &[], StatusKind::Ready),
         },
     };
-    let live = matches!(job, Some(j) if j.state == JobState::Running);
-    let failed = matches!(job, Some(j) if j.state == JobState::Failed);
     CardStatus {
         text,
         buttons,
-        live,
-        failed,
+        kind,
     }
 }
 
 /// Translated fraction of the thumbnail line, and whether it is still being
 /// translated (the rest is then dashed).
-fn coverage(l: &Listing, job: Option<&JobView>) -> (f32, bool) {
+pub(super) fn coverage(l: &Listing, job: Option<&JobView>) -> (f32, bool) {
     if let Some(j) = job {
         let f = j.percent.map_or(0.0, |p| f32::from(p) / 100.0);
         return (f, matches!(j.state, JobState::Running | JobState::Queued));
@@ -229,7 +223,7 @@ pub fn progress_fraction(l: &Listing) -> Option<f32> {
 
 /// The language whose earlier version can be restored (read from the
 /// listing: no file access while a menu is open).
-fn prev_lang(l: &Listing) -> Option<String> {
+pub(super) fn prev_lang(l: &Listing) -> Option<String> {
     l.langs
         .iter()
         .map(|(lang, _)| lang)
@@ -250,10 +244,11 @@ fn failed_fetches() -> std::sync::MutexGuard<'static, std::collections::HashSet<
 enum Msg {
     List(u64, Result<Vec<Listing>, ()>),
     Thumb(String, Option<egui::ColorImage>),
+    Avatar(String, Option<egui::ColorImage>),
 }
 
 #[derive(PartialEq)]
-enum ListState {
+pub(super) enum ListState {
     Loading,
     Ready,
     Failed,
@@ -373,30 +368,47 @@ fn spawn_thumbs(ctx: &egui::Context, cache: Cache, tx: Sender<Msg>) -> Sender<St
             if let Some(rt) = &rt {
                 fetch_avatar_once(rt, &cache, &id);
             }
+            let avatar = decode_thumbnail(&cache.channel_avatar_path(&id));
+            if avatar.is_some() && tx.send(Msg::Avatar(id.clone(), avatar)).is_err() {
+                return;
+            }
+            ctx.request_repaint();
         }
     });
     req_tx
 }
 
 pub struct Launcher {
-    input: String,
-    rows: Vec<Listing>,
-    state: ListState,
+    pub(super) input: String,
+    pub(super) rows: Vec<Listing>,
+    pub(super) state: ListState,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     /// Which `reload` the list in `rows` may come from; older answers drop.
     generation: u64,
-    thumbs: HashMap<String, Option<egui::TextureHandle>>,
+    pub(super) thumbs: HashMap<String, Option<egui::TextureHandle>>,
+    /// Channel avatars, by video id (only the ones that exist).
+    pub(super) avatars: HashMap<String, egui::TextureHandle>,
     /// Ids already handed to the thumbnail worker.
     requested: HashSet<String>,
     thumb_req: Sender<String>,
     /// Videos that had a job on the last frame: one that is gone finished.
-    job_ids: Vec<String>,
+    pub(super) job_ids: Vec<String>,
     clip: Arc<Clip>,
-    error: Option<String>,
-    confirm_delete: Option<String>,
-    cache: Cache,
-    want_focus: bool,
+    pub(super) error: Option<String>,
+    pub(super) confirm_delete: Option<String>,
+    pub(super) cache: Cache,
+    pub(super) want_focus: bool,
+    pub(super) filter: Filter,
+    pub(super) search: String,
+    /// Narrow windows: the search field is folded into an icon until asked.
+    pub(super) search_open: bool,
+    /// The card whose `⋯` menu is open (its hover is off meanwhile).
+    pub(super) menu_for: Option<String>,
+    /// A click that closed a menu is not meant for the card under it.
+    pub(super) swallow_click: bool,
+    /// Focus the search field on its next frame.
+    pub(super) want_search_focus: bool,
 }
 
 impl Launcher {
@@ -411,6 +423,7 @@ impl Launcher {
             rx,
             generation: 0,
             thumbs: HashMap::new(),
+            avatars: HashMap::new(),
             requested: HashSet::new(),
             job_ids: Vec::new(),
             clip: spawn_clipboard(ctx),
@@ -418,6 +431,12 @@ impl Launcher {
             confirm_delete: None,
             cache,
             want_focus: true,
+            filter: Filter::All,
+            search: String::new(),
+            search_open: false,
+            menu_for: None,
+            swallow_click: false,
+            want_search_focus: false,
         };
         l.reload(ctx);
         l
@@ -429,6 +448,8 @@ impl Launcher {
     pub(super) fn for_snapshot(
         rows: Vec<Listing>,
         thumbs: HashMap<String, Option<egui::TextureHandle>>,
+        avatars: HashMap<String, egui::TextureHandle>,
+        state: ListState,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         // The receiver is dropped at once: thumbnail requests go nowhere.
@@ -437,7 +458,7 @@ impl Launcher {
             input: String::new(),
             requested: rows.iter().map(|l| l.id.clone()).collect(),
             rows,
-            state: ListState::Ready,
+            state,
             tx,
             rx,
             generation: 0,
@@ -449,7 +470,31 @@ impl Launcher {
             confirm_delete: None,
             cache: Cache::new(std::env::temp_dir().join("chevren-ui-snapshots-unused")),
             want_focus: false,
+            filter: Filter::All,
+            search: String::new(),
+            search_open: false,
+            menu_for: None,
+            swallow_click: false,
+            want_search_focus: false,
+            avatars,
         }
+    }
+
+    /// The thumbnail worker is asked for a card's picture once.
+    pub(super) fn want_thumb(&mut self, id: &str) {
+        if self.requested.insert(id.to_string()) {
+            let _ = self.thumb_req.send(id.to_string());
+        }
+    }
+
+    /// Tells the clipboard worker a frame was drawn (it only reads then).
+    pub(super) fn clip_wanted(&self) {
+        self.clip.want.store(true, Ordering::Relaxed);
+    }
+
+    /// The row with this video id.
+    pub fn row(&self, id: &str) -> Option<&Listing> {
+        self.rows.iter().find(|l| l.id == id)
     }
 
     /// Shows a one-line problem under the link field.
@@ -480,7 +525,7 @@ impl Launcher {
         });
     }
 
-    fn poll(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll(&mut self, ctx: &egui::Context) {
         let msgs: Vec<Msg> = self.rx.try_iter().collect();
         for m in msgs {
             match m {
@@ -493,6 +538,11 @@ impl Launcher {
                     self.rows.clear();
                     self.state = ListState::Failed;
                 }
+                Msg::Avatar(id, Some(img)) => {
+                    let tex = ctx.load_texture(format!("avatar-{id}"), img, Default::default());
+                    self.avatars.insert(id, tex);
+                }
+                Msg::Avatar(_, None) => {}
                 Msg::Thumb(id, img) => {
                     let tex =
                         img.map(|i| ctx.load_texture(format!("thumb-{id}"), i, Default::default()));
@@ -502,7 +552,7 @@ impl Launcher {
         }
     }
 
-    fn clipboard_id(&self) -> Option<String> {
+    pub(super) fn clipboard_id(&self) -> Option<String> {
         self.clip
             .id
             .lock()
@@ -510,594 +560,13 @@ impl Launcher {
             .clone()
     }
 
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        t: &Tokens,
-        model: Option<&str>,
-        jobs: &[JobView],
-    ) -> Option<Action> {
-        let ctx = ui.ctx().clone();
-        self.poll(&ctx);
-        self.clip.want.store(true, Ordering::Relaxed);
-        let mut action = None;
-
-        // A job that left the queue finished (or was deleted): its card's
-        // cache state changed, so read the list again.
-        let ids: Vec<String> = jobs.iter().map(|j| j.video_id.clone()).collect();
-        if self.job_ids.iter().any(|id| !ids.contains(id)) {
-            self.reload(&ctx);
-        }
-        self.job_ids = ids;
-
-        // Ctrl+V anywhere on the launcher opens a pasted link.
-        let pasted = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Paste(s) => Some(s.clone()),
-                _ => None,
-            })
-        });
-        if let Some(s) = pasted
-            && let Some(r) = single::parse_line(s.trim())
-        {
-            self.input.clear();
-            self.error = None;
-            action = Some(open(r.url, r.start_secs));
-            // The focused field must not also take the pasted text.
-            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
-        }
-
-        let rows = std::mem::take(&mut self.rows);
-        let mut delete_ask = None;
-
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let full_w = ui.available_width();
-                let (left, w) = grid::column(full_w);
-                let origin = ui.cursor().min;
-                let col = egui::Rect::from_min_size(
-                    pos2(origin.x + left, origin.y),
-                    vec2(w, f32::INFINITY),
-                );
-                ui.scope_builder(egui::UiBuilder::new().max_rect(col), |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add_space(24.0);
-                    if let Some(a) = self.header(ui, t, model) {
-                        action = Some(a);
-                    }
-                    if let Some(a) = self.header_note(ui, t) {
-                        action = Some(a);
-                    }
-                    ui.add_space(32.0);
-                    self.grid(ui, t, w, &rows, jobs, &mut action, &mut delete_ask);
-                    ui.add_space(32.0);
-                });
-            });
-        self.rows = rows;
-
-        if let Some(id) = delete_ask {
-            self.confirm_delete = Some(id);
-        }
-        if let Some(id) = self.delete_dialog(&ctx) {
-            action = Some(Action::Delete(id));
-        }
-        action
-    }
-
-    /// The session's answer to [`Action::Delete`].
+    /// The session's answer to a delete request.
     pub fn deleted(&mut self, ctx: &egui::Context, ok: bool) {
         if ok {
             self.reload(ctx);
         } else {
             self.error = Some(text::ACTION_FAILED.to_string());
         }
-    }
-
-    /// One row of 40 px: link field, İzle, model, Ayarlar. The field's left
-    /// edge is the column's left edge, Ayarlar' right edge its right edge.
-    fn header(&mut self, ui: &mut egui::Ui, t: &Tokens, model: Option<&str>) -> Option<Action> {
-        let mut action = None;
-        let clip_id = self.clipboard_id();
-        let w = ui.available_width();
-        ui.allocate_ui_with_layout(
-            vec2(w, 40.0),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                // Settings: no frame, no padding, so its edge is the column's.
-                ui.scope(|ui| {
-                    ui.spacing_mut().button_padding = vec2(0.0, 0.0);
-                    let v = ui.visuals_mut();
-                    v.override_text_color = None;
-                    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, t.text2);
-                    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, t.text);
-                    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, t.text);
-                    let btn = egui::Button::new(
-                        RichText::new(text::SETTINGS).text_style(TextStyle::Small),
-                    )
-                    .frame(false);
-                    if ui.add(btn).clicked() {
-                        action = Some(Action::Settings);
-                    }
-                });
-                ui.add_space(12.0);
-                ui.scope(|ui| {
-                    ui.set_max_width(200.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(model.unwrap_or(text::NO_MODEL))
-                                .text_style(TextStyle::Small)
-                                .color(t.text2),
-                        )
-                        .truncate(),
-                    );
-                });
-                ui.add_space(24.0);
-                let go = ui.add_sized(
-                    [72.0, 40.0],
-                    egui::Button::new(RichText::new(text::OPEN).color(t.bg)).fill(t.text),
-                );
-                ui.add_space(8.0);
-                let edit = ui.add_sized(
-                    [ui.available_width(), 40.0],
-                    egui::TextEdit::singleline(&mut self.input)
-                        .hint_text(text::URL_HINT)
-                        .vertical_align(egui::Align::Center)
-                        .margin(egui::Margin::symmetric(12, 10)),
-                );
-                if self.want_focus && self.confirm_delete.is_none() {
-                    edit.request_focus();
-                    self.want_focus = false;
-                }
-                if edit.changed() {
-                    self.error = None;
-                }
-                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if go.clicked() || enter {
-                    let typed = self.input.trim().to_string();
-                    if typed.is_empty() {
-                        if let Some(id) = &clip_id {
-                            action = Some(open(link::watch_url(id), 0));
-                        }
-                    } else if let Some(r) = single::parse_line(&typed) {
-                        self.input.clear();
-                        self.error = None;
-                        action = Some(open(r.url, r.start_secs));
-                    } else {
-                        self.error = Some(text::BAD_LINK.to_string());
-                    }
-                    if action.is_none() {
-                        edit.request_focus();
-                    }
-                }
-            },
-        );
-        action
-    }
-
-    /// The error or clipboard line, 4 px under the header.
-    fn header_note(&mut self, ui: &mut egui::Ui, t: &Tokens) -> Option<Action> {
-        let mut action = None;
-        let clip_id = self.clipboard_id();
-        if let Some(e) = &self.error {
-            ui.add_space(4.0);
-            ui.label(RichText::new(e).color(t.danger));
-            // A block Settings can fix: the way there is one click.
-            if super::youtube_ui::is_sign_in_text(e) && ui.button(text::SETTINGS).clicked() {
-                action = Some(Action::Settings);
-            }
-        } else if let Some(id) = clip_id.filter(|_| self.input.trim().is_empty()) {
-            ui.add_space(4.0);
-            let line = format!(
-                "{}: youtube.com/watch?v={id} · {}",
-                text::CLIPBOARD_OFFER,
-                text::CLIPBOARD_ENTER
-            );
-            if ui
-                .add(egui::Label::new(RichText::new(line).color(t.text2)).sense(Sense::click()))
-                .clicked()
-            {
-                action = Some(open(link::watch_url(&id), 0));
-            }
-        }
-        action
-    }
-
-    /// The "Son izlenenler" block. `w` is the content column's width; every
-    /// edge starts at the column's left.
-    #[allow(clippy::too_many_arguments)]
-    fn grid(
-        &mut self,
-        ui: &mut egui::Ui,
-        t: &Tokens,
-        w: f32,
-        rows: &[Listing],
-        jobs: &[JobView],
-        action: &mut Option<Action>,
-        delete_ask: &mut Option<String>,
-    ) {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.label(text::section(text::RECENT));
-        ui.add_space(12.0);
-        let (cols, card_w) = grid::layout(w);
-        if rows.is_empty() {
-            match self.state {
-                ListState::Loading => {
-                    ui.label(RichText::new(text::RECENT_LOADING).color(t.text2));
-                    ui.add_space(12.0);
-                    skeleton_row(ui, t, cols, card_w);
-                }
-                ListState::Failed => {
-                    ui.label(RichText::new(text::RECENT_FAILED).color(t.danger));
-                }
-                ListState::Ready => {
-                    ui.scope(|ui| {
-                        ui.set_max_width(560.0_f32.min(w));
-                        ui.label(RichText::new(text::RECENT_EMPTY).color(t.text2));
-                    });
-                }
-            }
-            return;
-        }
-        let card_h = grid::card_height(card_w);
-        for chunk in rows.chunks(cols) {
-            let (row, _) = ui.allocate_exact_size(vec2(w, card_h), Sense::hover());
-            ui.add_space(grid::GAP_Y);
-            // Off screen rows cost nothing: no drawing, no thumbnail.
-            if !ui.is_rect_visible(row) {
-                continue;
-            }
-            for (i, l) in chunk.iter().enumerate() {
-                let x = row.left() + i as f32 * (card_w + grid::GAP_X);
-                let rect = egui::Rect::from_min_size(pos2(x, row.top()), vec2(card_w, card_h));
-                let job = jobs.iter().find(|j| j.video_id == l.id);
-                self.card(ui, t, l, job, rect, action, delete_ask);
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn card(
-        &mut self,
-        ui: &mut egui::Ui,
-        t: &Tokens,
-        l: &Listing,
-        job: Option<&JobView>,
-        rect: egui::Rect,
-        action: &mut Option<Action>,
-        delete_ask: &mut Option<String>,
-    ) {
-        if self.requested.insert(l.id.clone()) {
-            let _ = self.thumb_req.send(l.id.clone());
-        }
-        // Made before the buttons, so a click on a button never reaches it.
-        let resp = ui.interact(rect, ui.id().with(("card", &l.id)), Sense::click());
-        let title = l
-            .meta
-            .as_ref()
-            .map(|m| m.title.trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(text::UNTITLED)
-            .to_string();
-        resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title.clone())
-        });
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let thumb =
-            egui::Rect::from_min_size(rect.min, vec2(rect.width(), rect.width() * 9.0 / 16.0));
-        self.paint_thumb(ui, t, l, job, thumb, resp.hovered());
-
-        // Title: two lines at most, the room for both is always kept.
-        let body = TextStyle::Button.resolve(ui.style());
-        let mut lj = egui::text::LayoutJob::simple(title.clone(), body, t.text, rect.width());
-        lj.wrap.max_rows = 2;
-        lj.wrap.overflow_character = Some('…');
-        let g = ui.fonts(|f| f.layout_job(lj));
-        let title_rect = egui::Rect::from_min_size(
-            pos2(rect.left(), thumb.bottom() + grid::CARD_GAP),
-            vec2(rect.width(), grid::TITLE_H),
-        );
-        let cut = g.elided;
-        ui.painter().galley(title_rect.min, g, t.text);
-        if cut {
-            ui.interact(title_rect, ui.id().with(("title", &l.id)), Sense::hover())
-                .on_hover_text(title);
-        }
-
-        // Status row: text left, icon buttons right, `⋯` last.
-        let status = card_status(l, job);
-        let y = rect.bottom() - grid::ROW_H;
-        let (text_max, _) = grid::status_row(rect.width(), status.buttons.len());
-        self.status_text(ui, t, &status, pos2(rect.left(), y), text_max, &l.id);
-
-        let mut clicked = None;
-        let menu_resp = ui
-            .scope(|ui| {
-                let v = ui.visuals_mut();
-                v.override_text_color = None;
-                for (wv, fg) in [
-                    (&mut v.widgets.inactive, t.text2),
-                    (&mut v.widgets.hovered, t.text),
-                    (&mut v.widgets.active, t.text),
-                ] {
-                    wv.fg_stroke = Stroke::new(1.0_f32, fg);
-                    wv.corner_radius = egui::CornerRadius::same(6);
-                }
-                v.widgets.hovered.bg_fill = t.hover;
-                v.widgets.hovered.weak_bg_fill = t.hover;
-                v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, t.line);
-                v.widgets.active.bg_stroke = Stroke::new(1.0_f32, t.line);
-                ui.spacing_mut().button_padding = vec2(6.0, 6.0);
-                let mut x = rect.right() - grid::ICON_BTN;
-                let menu_rect =
-                    egui::Rect::from_min_size(pos2(x, y), vec2(grid::ICON_BTN, grid::ICON_BTN));
-                let menu_resp = icon_button(ui, menu_rect, t, egui_phosphor::regular::DOTS_THREE)
-                    .on_hover_text(text::MENU_MORE);
-                menu_resp.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text::MENU_MORE)
-                });
-                for b in status.buttons.iter().rev() {
-                    x -= grid::ICON_GAP + grid::ICON_BTN;
-                    let r =
-                        egui::Rect::from_min_size(pos2(x, y), vec2(grid::ICON_BTN, grid::ICON_BTN));
-                    let resp = icon_button(ui, r, t, b.icon()).on_hover_text(b.label());
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, b.label())
-                    });
-                    if resp.clicked() {
-                        clicked = Some(*b);
-                    }
-                }
-                menu_resp
-            })
-            .inner;
-        egui::Popup::menu(&menu_resp).show(|ui| self.menu(ui, l, action, delete_ask));
-        if let Some(b) = clicked {
-            *action = Some(Action::Card(b, l.id.clone()));
-        } else if resp.clicked()
-            && action.is_none()
-            && let Some(input) = open_input(l)
-        {
-            *action = Some(Action::Open {
-                input,
-                start_secs: l.position_secs,
-                refresh: false,
-                refresh_whisper: false,
-            });
-        }
-    }
-
-    /// The status text, vertically centred in its 28 px row. Only an error's
-    /// reason may be cut (the full text is then in its tooltip).
-    fn status_text(
-        &self,
-        ui: &egui::Ui,
-        t: &Tokens,
-        status: &CardStatus,
-        at: egui::Pos2,
-        max_w: f32,
-        id: &str,
-    ) {
-        let font = text::label_style().resolve(ui.style());
-        let mut job = egui::text::LayoutJob::default();
-        let fmt = |color| egui::text::TextFormat::simple(font.clone(), color);
-        let mut x = at.x;
-        let mut max_w = max_w;
-        if status.failed {
-            let head = format!("{}:", text::CARD_ERROR);
-            let rest = status.text[head.len()..].to_string();
-            job.append(&head, 0.0, fmt(t.danger));
-            job.append(&rest, 0.0, fmt(t.text2));
-            // A small filled dot in front.
-            let c = pos2(at.x + 3.0, at.y + grid::ROW_H / 2.0);
-            ui.painter().circle_filled(c, 3.0, t.danger);
-            x += 12.0;
-            max_w = (max_w - 12.0).max(0.0);
-        } else {
-            let color = if status.live { t.text } else { t.text2 };
-            job.append(&status.text, 0.0, fmt(color));
-        }
-        job.wrap = egui::text::TextWrapping {
-            max_width: max_w,
-            max_rows: 1,
-            break_anywhere: true,
-            overflow_character: Some('…'),
-        };
-        let g = ui.fonts(|f| f.layout_job(job));
-        let pos = pos2(x, at.y + (grid::ROW_H - g.size().y) / 2.0);
-        let rect = egui::Rect::from_min_size(pos, g.size());
-        ui.painter().galley(pos, g, t.text2);
-        if status.failed {
-            ui.interact(rect, ui.id().with(("status", id)), Sense::hover())
-                .on_hover_text(&status.text);
-        }
-    }
-
-    fn paint_thumb(
-        &self,
-        ui: &egui::Ui,
-        t: &Tokens,
-        l: &Listing,
-        job: Option<&JobView>,
-        r: egui::Rect,
-        hovered: bool,
-    ) {
-        match self.thumbs.get(&l.id) {
-            Some(Some(tex)) => {
-                egui::Image::from_texture((tex.id(), tex.size_vec2()))
-                    .corner_radius(THUMB_RADIUS)
-                    .paint_at(ui, r);
-            }
-            _ => {
-                ui.painter().rect_filled(r, THUMB_RADIUS, t.surface);
-            }
-        }
-        let p = ui.painter();
-        if let Some(d) = l.duration_secs {
-            let font = TextStyle::Small.resolve(ui.style());
-            let g = p.layout_no_wrap(fmt_duration(d), font, Color32::WHITE);
-            let chip = egui::Rect::from_min_size(
-                pos2(
-                    r.right() - 8.0 - g.size().x - 12.0,
-                    r.bottom() - 10.0 - g.size().y - 4.0,
-                ),
-                g.size() + vec2(12.0, 4.0),
-            );
-            p.rect_filled(chip, 4.0, Color32::from_black_alpha(190));
-            p.galley(chip.min + vec2(6.0, 2.0), g, Color32::WHITE);
-        }
-        // Translated part: a plain 2 px line; still translating: dashed.
-        let (f, translating) = coverage(l, job);
-        let ly = r.bottom() - 5.0;
-        let split = r.left() + r.width() * f;
-        if f > 0.0 {
-            p.rect_filled(
-                egui::Rect::from_min_max(pos2(r.left(), ly - 1.0), pos2(split, ly + 1.0)),
-                0.0,
-                Color32::from_white_alpha(153),
-            );
-        }
-        if translating && split < r.right() {
-            for s in Shape::dashed_line(
-                &[pos2(split, ly), pos2(r.right(), ly)],
-                Stroke::new(2.0_f32, Color32::from_white_alpha(110)),
-                5.0,
-                4.0,
-            ) {
-                p.add(s);
-            }
-        }
-        // Watched part, on hover only: 4 px filled.
-        if hovered && let Some(w) = progress_fraction(l) {
-            let bar = egui::Rect::from_min_max(
-                pos2(r.left(), r.bottom() - 4.0),
-                pos2(r.left() + r.width() * w, r.bottom()),
-            );
-            p.rect_filled(bar, 0.0, t.text);
-        }
-    }
-
-    fn menu(
-        &mut self,
-        ui: &mut egui::Ui,
-        l: &Listing,
-        action: &mut Option<Action>,
-        delete_ask: &mut Option<String>,
-    ) {
-        let prev = prev_lang(l);
-        for item in menu_items(prev.is_some()) {
-            if !ui.button(item.label()).clicked() {
-                continue;
-            }
-            ui.close();
-            let input = open_input(l);
-            match item {
-                MenuItem::RestorePrev => match (input, prev.clone()) {
-                    (Some(input), Some(lang)) => {
-                        *action = Some(Action::RestorePrev {
-                            input,
-                            video_id: l.id.clone(),
-                            lang,
-                            start_secs: l.position_secs,
-                        });
-                    }
-                    _ => self.error = Some(text::ACTION_FAILED.to_string()),
-                },
-                MenuItem::Retranslate | MenuItem::RewriteWhisper => {
-                    if let Some(input) = input {
-                        *action = Some(Action::Open {
-                            input,
-                            start_secs: l.position_secs,
-                            refresh: item == MenuItem::Retranslate,
-                            refresh_whisper: item == MenuItem::RewriteWhisper,
-                        });
-                    }
-                }
-                MenuItem::Delete => *delete_ask = Some(l.id.clone()),
-                MenuItem::OpenFolder => {
-                    if open_folder(&self.cache.video_dir_of(&l.id)).is_err() {
-                        self.error = Some(text::ACTION_FAILED.to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    /// The video whose deletion was just confirmed.
-    fn delete_dialog(&mut self, ctx: &egui::Context) -> Option<String> {
-        let id = self.confirm_delete.clone()?;
-        let mut done = false;
-        let mut confirmed = false;
-        let modal = egui::Modal::new(egui::Id::new("confirm-delete")).show(ctx, |ui| {
-            ui.set_width(360.0);
-            ui.label(text::section(text::DELETE_TITLE));
-            ui.add_space(4.0);
-            ui.label(text::DELETE_BODY);
-            ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                if ui.button(text::DELETE_CONFIRM).clicked() {
-                    confirmed = true;
-                    done = true;
-                }
-                if ui.button(text::CANCEL).clicked() {
-                    done = true;
-                }
-            });
-        });
-        if done || modal.should_close() {
-            self.confirm_delete = None;
-        }
-        confirmed.then_some(id)
-    }
-}
-
-/// A card's square icon button: bare until hovered. The glyph is painted
-/// by hand, centred on its glyph box; measured on the render: ink centre ==
-/// box centre at 1900 and 700.
-fn icon_button(ui: &mut egui::Ui, r: egui::Rect, t: &Tokens, icon: &str) -> egui::Response {
-    let resp = ui.put(
-        r,
-        egui::Button::new("")
-            .frame_when_inactive(false)
-            .min_size(vec2(grid::ICON_BTN, grid::ICON_BTN)),
-    );
-    let color = if resp.hovered() { t.text } else { t.text2 };
-    let font = egui::FontId::new(
-        16.0,
-        egui::FontFamily::Name(super::theme::ICON_FAMILY.into()),
-    );
-    let g = ui.painter().layout_no_wrap(icon.to_string(), font, color);
-    let pos = r.center() - g.size() / 2.0;
-    ui.painter().galley(pos, g, color);
-    resp
-}
-
-/// One row of grey placeholder cards while the list is read.
-fn skeleton_row(ui: &mut egui::Ui, t: &Tokens, cols: usize, card_w: f32) {
-    let h = grid::card_height(card_w);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-    let p = ui.painter();
-    for i in 0..cols {
-        let x = row.left() + i as f32 * (card_w + grid::GAP_X);
-        let thumb =
-            egui::Rect::from_min_size(pos2(x, row.top()), vec2(card_w, card_w * 9.0 / 16.0));
-        p.rect_filled(thumb, THUMB_RADIUS, t.surface);
-        let ty = thumb.bottom() + grid::CARD_GAP;
-        let title = egui::Rect::from_min_size(pos2(x, ty), vec2(card_w * 0.7, 14.0));
-        p.rect_filled(title, 4.0, t.surface);
-        let sy = row.bottom() - grid::ROW_H + (grid::ROW_H - 13.0) / 2.0;
-        let status = egui::Rect::from_min_size(pos2(x, sy), vec2(96.0, 13.0));
-        p.rect_filled(status, 4.0, t.surface);
-    }
-}
-
-fn open(url: String, start_secs: u64) -> Action {
-    Action::Open {
-        input: url,
-        start_secs,
-        refresh: false,
-        refresh_whisper: false,
     }
 }
 
@@ -1108,8 +577,21 @@ fn decode_thumbnail(path: &Path) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
 }
 
+/// Opens a channel link in the browser. Only YouTube https links pass; the
+/// program is started directly (no shell) and never waited for on this thread.
+pub(super) fn open_url(url: &str) -> std::io::Result<()> {
+    if !crate::cache::is_youtube_https(url) {
+        return Err(std::io::Error::other("not a YouTube https link"));
+    }
+    open_with_system(std::ffi::OsStr::new(url))
+}
+
 /// Shows a folder in the system file manager (never blocks; no shell).
 pub(super) fn open_folder(dir: &Path) -> std::io::Result<()> {
+    open_with_system(dir.as_os_str())
+}
+
+fn open_with_system(arg: &std::ffi::OsStr) -> std::io::Result<()> {
     let opener = if cfg!(target_os = "windows") {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -1118,7 +600,7 @@ pub(super) fn open_folder(dir: &Path) -> std::io::Result<()> {
         "xdg-open"
     };
     let mut child = std::process::Command::new(opener)
-        .arg(dir)
+        .arg(arg)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1133,6 +615,8 @@ pub(super) fn open_folder(dir: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::cache::Meta;
+    use crate::gui::grid;
+    use eframe::egui::Color32;
 
     fn listing(langs: &[(&str, bool)], kind: Option<(&str, &str)>) -> Listing {
         let mut meta = Meta::default();
@@ -1180,7 +664,7 @@ mod tests {
     fn card_status_texts_and_buttons() {
         use CardButton::{Cancel, Pause, Resume};
         let l = listing(&[("tr", false)], None);
-        let st = |j: JobView| card_status(&l, Some(&j));
+        let st = |j: JobView| card_status(&l, Some(&j), Some(3));
         let c = st(jv(JobState::Running, Some(45), None));
         assert_eq!(
             (c.text.as_str(), c.buttons),
@@ -1191,7 +675,7 @@ mod tests {
         let c = st(jv(JobState::Queued, Some(7), None));
         assert_eq!(
             (c.text.as_str(), c.buttons),
-            ("Sırada", &[Pause, Cancel][..])
+            ("3. sırada", &[Pause, Cancel][..])
         );
         let c = st(jv(JobState::Paused, Some(30), None));
         assert_eq!(
@@ -1205,46 +689,47 @@ mod tests {
         );
         assert_eq!(st(jv(JobState::Cancelled, None, None)).text, "İptal edildi");
         let c = st(jv(JobState::Failed, None, Some("ağ yok\nayrıntı")));
-        assert_eq!(
-            (c.text.as_str(), c.buttons),
-            ("Hata: ağ yok", &[Resume][..])
-        );
+        assert_eq!((c.text.as_str(), c.buttons), ("ağ yok", &[Resume][..]));
         assert!(
             st(jv(JobState::Failed, None, None))
                 .text
                 .contains(text::JOB_ERR_UNKNOWN)
         );
         // Complete: ready, nothing to press.
-        let done = card_status(&listing(&[("tr", true)], None), None);
-        assert_eq!((done.text.as_str(), done.buttons), ("Hazır", &[][..]));
+        let done = card_status(&listing(&[("tr", true)], None), None, None);
+        assert_eq!(
+            (done.text.as_str(), done.buttons),
+            ("Türkçe hazır", &[][..])
+        );
         // No translation at all.
-        let none = card_status(&listing(&[], None), None);
+        let none = card_status(&listing(&[], None), None, None);
         assert_eq!(
             (none.text.as_str(), none.buttons),
-            (text::STATUS_NONE, &[][..])
+            (text::STATUS_NOT_TRANSLATED, &[][..])
         );
         // Unfinished and without a job: behaves as paused, with its percent.
         let mut part = listing(&[("tr", false)], None);
         part.duration_secs = Some(200);
         part.covered_secs.insert("tr".into(), 50);
-        let c = card_status(&part, None);
+        let c = card_status(&part, None, None);
         assert_eq!(
             (c.text.as_str(), c.buttons),
             ("Duraklatıldı · %25", &[Resume][..])
         );
         part.duration_secs = None;
-        assert_eq!(card_status(&part, None).text, "Duraklatıldı");
+        assert_eq!(card_status(&part, None, None).text, "Duraklatıldı");
     }
 
-    /// Every status label, with the widest percent, fits the text room a 240 px
-    /// card leaves beside its icon buttons: no label is ever cut.
+    /// Every status label, with a two-digit percent, fits the chip room a 256 px
+    /// card leaves beside its icon buttons. (Cards of 240-255 px may cut the
+    /// widest one; the chip then shows the full text in its tooltip.)
     #[test]
     fn status_labels_fit_the_smallest_card() {
         let ctx = egui::Context::default();
         super::super::theme::install(&ctx, &super::super::theme::Tokens::dark(), true);
         let mut checked = 0;
         let _ = ctx.run(Default::default(), |ctx| {
-            let font = text::label_style().resolve(&ctx.style());
+            let font = crate::gui::ui::medium(13.0);
             let l = listing(&[("tr", false)], None);
             let mut all: Vec<CardStatus> = Vec::new();
             for state in [
@@ -1253,22 +738,28 @@ mod tests {
                 JobState::Paused,
                 JobState::Cancelled,
             ] {
-                all.push(card_status(&l, Some(&jv(state, Some(100), None))));
+                all.push(card_status(&l, Some(&jv(state, Some(99), None)), Some(12)));
             }
-            all.push(card_status(&listing(&[("tr", true)], None), None));
-            all.push(card_status(&listing(&[], None), None));
+            all.push(card_status(&listing(&[("tr", true)], None), None, None));
+            all.push(card_status(&listing(&[], None), None, None));
             let mut part = listing(&[("tr", false)], None);
             part.duration_secs = Some(100);
-            part.covered_secs.insert("tr".into(), 100);
-            all.push(card_status(&part, None));
+            part.covered_secs.insert("tr".into(), 99);
+            all.push(card_status(&part, None, None));
             for st in all {
-                let room = grid::status_row(grid::MIN_CARD_W, st.buttons.len()).0;
+                let room = grid::status_row(256.0, st.buttons.len()).0;
                 let w = ctx.fonts(|f| {
                     f.layout_no_wrap(st.text.clone(), font.clone(), Color32::WHITE)
                         .size()
                         .x
                 });
-                assert!(w <= room, "{:?}: {w} > {room}", st.text);
+                // The chip adds 10 px padding at both ends and an icon (14 + 6).
+                let chrome = if st.kind == StatusKind::Neutral {
+                    20.0
+                } else {
+                    40.0
+                };
+                assert!(w + chrome <= room, "{:?}: {} > {room}", st.text, w + chrome);
                 checked += 1;
             }
         });
@@ -1280,7 +771,7 @@ mod tests {
         assert!(!include_str!("text.rs").contains("Yarım kaldı"));
         for j in [None, Some(jv(JobState::Paused, Some(5), None))] {
             for langs in [&[][..], &[("tr", false)][..], &[("tr", true)][..]] {
-                let c = card_status(&listing(langs, None), j.as_ref());
+                let c = card_status(&listing(langs, None), j.as_ref(), None);
                 assert!(!c.text.contains("Yarım"));
             }
         }

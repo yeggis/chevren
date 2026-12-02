@@ -102,18 +102,90 @@ pub const JOB_ERR_DELETE: &str = "Silinemedi";
 pub fn job_err_untranslated(n: usize) -> String {
     format!("{n} satır çevrilemedi")
 }
-pub const STATUS_NONE: &str = "Çeviri yok";
 pub const CARD_RUNNING: &str = "Çevriliyor";
 pub const CARD_QUEUED: &str = "Sırada";
 pub const CARD_PAUSED: &str = "Duraklatıldı";
 pub const CARD_CANCELLED: &str = "İptal edildi";
 pub const CARD_ERROR: &str = "Hata";
-pub const CARD_READY: &str = "Hazır";
 pub const CARD_PAUSE: &str = "Duraklat";
 pub const CARD_RESUME: &str = "Sürdür";
 pub const CARD_CANCEL: &str = "İptal";
 pub const UNTITLED: &str = "Başlıksız video";
 pub const NO_MODEL: &str = "Model seçilmedi";
+
+// Library (v3).
+pub const LIB_TITLE: &str = "Kütüphane";
+pub const SEARCH_HINT: &str = "Başlıkta ara";
+pub const SEARCH_TIP_NAME: &str = "Ara";
+pub const SEARCH_TIP: &str = "Kütüphanede başlığa ve kanal adına göre ara";
+pub const SEARCH_CLEAR: &str = "Aramayı temizle";
+pub const SEARCH_CLEAR_TIP: &str = "Arama kutusunu boşalt";
+pub const FILTER_ALL: &str = "Tümü";
+pub const FILTER_RUNNING: &str = "Sürüyor";
+pub const FILTER_READY: &str = "Hazır";
+pub const FILTER_PROBLEM: &str = "Sorunlu";
+pub const FILTER_ALL_TIP: &str = "Bütün videoları göster";
+pub const FILTER_RUNNING_TIP: &str = "Çevrilen, sırada bekleyen ve duraklatılan videolar";
+pub const FILTER_READY_TIP: &str = "Çevirisi tamamlanmış videolar";
+pub const FILTER_PROBLEM_TIP: &str = "Çevirisi hata veren videolar";
+pub const CARD_PAUSE_TIP: &str = "Çeviri bekler; sonra sürdürebilirsin";
+pub const CARD_RESUME_TIP: &str = "Çeviriye kaldığı yerden devam et";
+pub const CARD_CANCEL_TIP: &str = "Çeviri işini iptal et; çevrilen kısım saklanır";
+pub const SETTINGS_TIP: &str = "Ayarları aç";
+pub const CLIPBOARD_TIP: &str = "Panodaki videoyu aç";
+pub const STATUS_TIP_NAME: &str = "Durum";
+pub const TITLE_TIP_NAME: &str = "Başlık";
+pub const STATUS_NOT_TRANSLATED: &str = "Henüz çevrilmedi";
+pub const LINK_TIP_NAME: &str = "Bağlantı";
+pub const LINK_TIP: &str = "Bir YouTube bağlantısı yapıştır ya da yaz";
+pub const WATCH_TIP: &str = "Videoyu aç ve çevirmeye başla";
+pub const TRANSLATE_ONLY: &str = "Çevir";
+pub const TRANSLATE_ONLY_TIP: &str = "Bu sistemde oynatma henüz yok; altyazı dosyası hazırlanır";
+pub const CARD_OPEN_TIP: &str = "Videoyu aç";
+pub const CHANNEL_TIP_NAME: &str = "Kanal";
+pub const CHANNEL_TIP: &str = "Kanalı tarayıcıda aç";
+pub const EMPTY_TITLE: &str = "Henüz video yok";
+pub const EMPTY_BODY: &str = "Bir YouTube bağlantısını yukarıya yapıştır ya da tarayıcıdaki TR düğmesine bas. İzlediklerin burada birikir.";
+pub const EMPTY_PASTE: &str = "yapıştır ve aç";
+pub const EMPTY_SETTINGS: &str = "Ayarlar";
+pub const NO_MATCH_TITLE: &str = "Eşleşen video yok";
+pub const NO_MATCH_BODY: &str = "Aramayı ya da süzgeci değiştir.";
+pub const LOAD_FAILED_TITLE: &str = "Önbellek okunamadı";
+pub const LOAD_FAILED_BODY: &str = "Klasör açılamadı ya da bozuk. Tekrar denenebilir.";
+pub const RETRY: &str = "Tekrar dene";
+pub const RETRY_TIP: &str = "Kütüphaneyi yeniden oku";
+pub const MENU_ITEM_TIP: &str = "Bu videoya uygula";
+pub const MENU_MORE_TIP: &str = "Videonun diğer işlemleri";
+pub const DELETE_DIALOG_TIP: &str = "Önbellekten sil";
+pub const CANCEL_TIP: &str = "Silmeden kapat";
+
+/// "n. sırada".
+pub fn queued_at(n: usize) -> String {
+    format!("{n}. sırada")
+}
+/// "<Dil adı> hazır".
+pub fn lang_ready(code: &str) -> String {
+    format!("{} hazır", lang_name(code))
+}
+
+/// "12:40'tan sürdür": the suffix follows how the last number is read aloud.
+pub fn resume_from(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    let clock = if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    };
+    // The last number read aloud decides the vowel: 6 altı, 9 dokuz, 10 on,
+    // 30 otuz, 40 kırk end in a back vowel ("tan"); the rest take "ten".
+    let last = [s, m, h].into_iter().find(|n| *n != 0).unwrap_or(0);
+    let back = match last % 10 {
+        0 => matches!(last / 10 % 10, 1 | 3 | 4),
+        d => matches!(d, 6 | 9),
+    };
+    let suffix = if back { "tan" } else { "ten" };
+    format!("{clock}'{suffix} sürdür")
+}
 
 // First run.
 pub const FIRST_TITLE: &str = "Çeviri için bir yol seç.";
@@ -382,5 +454,49 @@ pub fn quota_tip(left: u32, total: Option<u32>) -> String {
     match total {
         Some(t) => format!("bugün {left}/{t} kaldı"),
         None => format!("bugün {left} kaldı"),
+    }
+}
+
+/// Display name of a language code ("tr" is "Türkçe"); an unknown code is
+/// shown upper-cased.
+pub fn lang_name(code: &str) -> String {
+    match code.to_lowercase().as_str() {
+        "en" => "İngilizce",
+        "tr" => "Türkçe",
+        "de" => "Almanca",
+        "fr" => "Fransızca",
+        "es" => "İspanyolca",
+        "it" => "İtalyanca",
+        "pt" => "Portekizce",
+        "ru" => "Rusça",
+        "ja" => "Japonca",
+        "ko" => "Korece",
+        "zh" => "Çince",
+        "ar" => "Arapça",
+        other => return other.to_uppercase(),
+    }
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_names_and_unknown_codes() {
+        assert_eq!(lang_name("tr"), "Türkçe");
+        assert_eq!(lang_name("EN"), "İngilizce");
+        assert_eq!(lang_name("sv"), "SV");
+        assert_eq!(lang_ready("tr"), "Türkçe hazır");
+    }
+
+    #[test]
+    fn resume_suffix_follows_the_spoken_number() {
+        assert_eq!(resume_from(12 * 60 + 40), "12:40'tan sürdür");
+        assert_eq!(resume_from(5 * 60 + 3), "5:03'ten sürdür");
+        assert_eq!(resume_from(60 + 6), "1:06'tan sürdür");
+        assert_eq!(resume_from(60 + 29), "1:29'tan sürdür");
+        assert_eq!(resume_from(60 + 20), "1:20'ten sürdür");
+        assert_eq!(resume_from(3600 + 120), "1:02:00'ten sürdür");
     }
 }

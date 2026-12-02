@@ -1428,8 +1428,8 @@ impl PlayerUi {
             format!(
                 "{}: {} → {}",
                 text::MODEL_DIRECTION,
-                lang_name(from),
-                lang_name(to)
+                text::lang_name(from),
+                text::lang_name(to)
             ),
             label_font(),
             t.text2,
@@ -1820,25 +1820,6 @@ impl PlayerUi {
 #[derive(Default)]
 struct LookEdit {
     cmds: Vec<Cmd>,
-}
-
-fn lang_name(code: &str) -> String {
-    match code.to_lowercase().as_str() {
-        "en" => "İngilizce",
-        "tr" => "Türkçe",
-        "de" => "Almanca",
-        "fr" => "Fransızca",
-        "es" => "İspanyolca",
-        "it" => "İtalyanca",
-        "pt" => "Portekizce",
-        "ru" => "Rusça",
-        "ja" => "Japonca",
-        "ko" => "Korece",
-        "zh" => "Çince",
-        "ar" => "Arapça",
-        other => return other.to_uppercase(),
-    }
-    .to_string()
 }
 
 // ---- drawing helpers -------------------------------------------------------

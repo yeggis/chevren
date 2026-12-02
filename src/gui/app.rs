@@ -13,6 +13,7 @@ use super::keymap::{self, Action};
 use super::launcher::{self, Launcher};
 use super::mpv_ffi::MpvLib;
 use super::player_ui::{Cmd, Env, Media, PlayerUi, models_from_config, overlay_ass};
+use super::screens::library::{self, LibraryAction};
 use super::session::{Command, PlayerCommand, Session, embedded_deps, gui_socket_path};
 use super::settings::{self, Settings};
 use super::shell::{self, QuotaSummary, Route, ShellState};
@@ -1027,69 +1028,100 @@ impl GuiApp {
             Route::Library => {}
         }
         let mut open = None;
+        let can_play = self.session.as_ref().is_none_or(|s| s.can_play());
+        let langs = self.default_langs.clone();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg))
             .show(ctx, |ui| {
-                open = self.launcher.show(ui, &t, self.model.as_deref(), &jobs);
+                let env = library::Env {
+                    jobs: &jobs,
+                    can_play,
+                    langs: &langs,
+                };
+                open = library::show(&mut self.launcher, ui, &t, &env);
             });
-        if open == Some(launcher::Action::Settings) {
-            self.shell.route = Route::Settings;
-            return;
-        }
-        if let Some(launcher::Action::Card(b, id)) = open {
-            if let Some(s) = &self.session {
-                s.send(match b {
-                    launcher::CardButton::Pause => Command::Pause(id),
-                    launcher::CardButton::Resume => Command::Resume(id),
-                    launcher::CardButton::Cancel => Command::Cancel(id),
-                });
+        let Some(action) = open else { return };
+        match action {
+            LibraryAction::Settings => self.shell.route = Route::Settings,
+            LibraryAction::Card(b, id) => {
+                if let Some(s) = &self.session {
+                    s.send(match b {
+                        launcher::CardButton::Pause => Command::Pause(id),
+                        launcher::CardButton::Resume => Command::Resume(id),
+                        launcher::CardButton::Cancel => Command::Cancel(id),
+                    });
+                }
             }
-            return;
-        }
-        if let Some(launcher::Action::RestorePrev {
-            input,
-            video_id,
-            lang,
-            start_secs,
-        }) = open
-        {
-            if let Some(s) = &self.session {
-                let from = self.default_langs.0.clone();
-                s.send(Command::RestorePrev {
-                    input: input.clone(),
-                    video_id,
-                    lang: lang.clone(),
-                    from: from.clone(),
-                    pin_model: None,
-                    start_secs,
-                });
-                self.begin_video(input, None, (from, Some(lang)));
+            LibraryAction::Enqueue { input, from, to } => {
+                if let Some(s) = &self.session {
+                    s.send(Command::Enqueue { input, from, to });
+                }
             }
-            return;
+            LibraryAction::OpenUrl(url) => {
+                if launcher::open_url(&url).is_err() {
+                    self.launcher.set_error(text::ACTION_FAILED);
+                }
+            }
+            LibraryAction::Menu(item, id) => self.library_menu(item, id),
+            LibraryAction::Open {
+                input,
+                start_secs,
+                from,
+                to,
+            } => self.send_open(Command::Open {
+                input,
+                from,
+                to,
+                pin_model: None,
+                refresh: false,
+                refresh_whisper: false,
+                start_secs,
+            }),
         }
-        if let Some(launcher::Action::Delete(id)) = open {
+    }
+
+    /// A card menu entry: the row is read from the launcher's list.
+    fn library_menu(&mut self, item: launcher::MenuItem, id: String) {
+        use launcher::MenuItem;
+        if item == MenuItem::Delete {
             if let Some(s) = &self.session {
                 s.send(Command::Delete(id));
             }
             return;
         }
-        if let Some(launcher::Action::Open {
-            input,
-            start_secs,
-            refresh,
-            refresh_whisper,
-        }) = open
-        {
-            self.send_open(Command::Open {
-                input,
-                from: self.default_langs.0.clone(),
-                to: self.default_langs.1.clone(),
+        let Some(row) = self.launcher.row(&id).cloned() else {
+            return;
+        };
+        let Some(input) = launcher::open_input(&row) else {
+            self.launcher.set_error(text::ACTION_FAILED);
+            return;
+        };
+        if item == MenuItem::RestorePrev {
+            let (Some(s), Some(lang)) = (&self.session, launcher::prev_lang(&row)) else {
+                self.launcher.set_error(text::ACTION_FAILED);
+                return;
+            };
+            let from = self.default_langs.0.clone();
+            s.send(Command::RestorePrev {
+                input: input.clone(),
+                video_id: id,
+                lang: lang.clone(),
+                from: from.clone(),
                 pin_model: None,
-                refresh,
-                refresh_whisper,
-                start_secs,
+                start_secs: row.position_secs,
             });
+            self.begin_video(input, None, (from, Some(lang)));
+            return;
         }
+        self.send_open(Command::Open {
+            input,
+            from: self.default_langs.0.clone(),
+            to: self.default_langs.1.clone(),
+            pin_model: None,
+            refresh: item == MenuItem::Retranslate,
+            refresh_whisper: item == MenuItem::RewriteWhisper,
+            start_secs: row.position_secs,
+        });
     }
 
     /// Takes in what the settings page saved: look, motion, model, direction.

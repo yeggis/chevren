@@ -10,6 +10,19 @@ pub const CHIP_H: f32 = 32.0;
 /// Card status row: always this exact height (spec §12.1).
 pub const STATUS_CHIP_H: f32 = 27.0;
 
+/// Width a filter chip takes (so a row can decide whether it must scroll).
+pub fn chip_width(ui: &Ui, label: &str, count: Option<usize>) -> f32 {
+    let text = match count {
+        Some(n) => format!("{label}  {n}"),
+        None => label.to_string(),
+    };
+    ui.painter()
+        .layout_no_wrap(text, medium(13.0), egui::Color32::WHITE)
+        .size()
+        .x
+        + 28.0
+}
+
 /// Filter chip; the count (if any) follows the label.
 pub fn chip(
     ui: &mut Ui,
@@ -65,15 +78,32 @@ fn look(t: &Tokens, kind: StatusKind) -> (Color32, Color32, Option<&'static str>
 
 /// Non-interactive status pill (no tooltip needed: it is not a control).
 pub fn status_chip(ui: &mut Ui, t: &Tokens, kind: StatusKind, label: &str) -> Response {
+    status_chip_max(ui, t, kind, label, f32::INFINITY)
+}
+
+/// Like [`status_chip`], but never wider than `max_w`: a longer label is cut
+/// with an ellipsis (the caller shows the full text in a tooltip).
+pub fn status_chip_max(
+    ui: &mut Ui,
+    t: &Tokens,
+    kind: StatusKind,
+    label: &str,
+    max_w: f32,
+) -> Response {
     let (fill, fg, icon) = look(t, kind);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), medium(13.0), fg);
     let icon_w = if icon.is_some() || kind == StatusKind::Live {
         14.0 + 6.0
     } else {
         0.0
     };
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), medium(13.0), fg);
+    job.wrap = egui::text::TextWrapping {
+        max_width: (max_w - icon_w - 20.0).max(0.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.fonts(|f| f.layout_job(job));
     let (rect, resp) = ui.allocate_exact_size(
         vec2(galley.size().x + icon_w + 20.0, STATUS_CHIP_H),
         Sense::hover(),

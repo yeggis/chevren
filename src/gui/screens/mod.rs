@@ -1,5 +1,7 @@
 //! Screens of GUI v3. Built only from `gui::ui` controls.
 
+pub mod library;
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;

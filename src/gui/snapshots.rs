@@ -8,16 +8,26 @@ use std::collections::{BTreeMap, HashMap};
 use eframe::egui::{self, Color32, ColorImage};
 use egui_kittest::Harness;
 
-use super::launcher::Launcher;
+use super::launcher::{Launcher, ListState};
+use super::screens::library::{self, Env};
 use super::session::JobView;
 use super::shell::{self, QuotaSummary, ShellState};
 use super::theme;
 use crate::cache::{JobState, Listing, Meta};
 
-const SIZES: [(u32, u32, &str); 3] = [
-    (1900, 1100, "library-1900.png"),
-    (1100, 900, "library-1100.png"),
-    (700, 900, "library-700.png"),
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Full,
+    Empty,
+    Loading,
+}
+
+const SIZES: [(u32, u32, &str, Mode); 5] = [
+    (1900, 1100, "library-1900.png", Mode::Full),
+    (1100, 900, "library-1100.png", Mode::Full),
+    (700, 900, "library-700.png", Mode::Full),
+    (1100, 760, "library-1100-empty.png", Mode::Empty),
+    (1100, 760, "library-1100-loading.png", Mode::Loading),
 ];
 
 fn row(id: &str, title: &str, dur: u64, covered: u64, complete: bool) -> Listing {
@@ -34,6 +44,9 @@ fn row(id: &str, title: &str, dur: u64, covered: u64, complete: bool) -> Listing
             duration_secs: Some(dur),
             covered_secs: BTreeMap::new(),
             job: None,
+            channel_name: None,
+            channel_url: None,
+            channel_avatar: None,
         }),
         langs: vec![("tr".to_string(), complete)],
         bytes: 0,
@@ -114,6 +127,26 @@ fn rows() -> (Vec<Listing>, Vec<JobView>) {
             true,
         ),
     ];
+    let mut rows = rows;
+    let chans: [(&str, Option<&str>); 7] = [
+        ("Veritasium", Some("UCHnyfMqiRRG1u-2MsSQLbXA")),
+        ("TED", Some("UCAuUUnT6oDeKwE6v1NGQxug")),
+        ("Ben Eater", Some("UCS0N5baNlQWJCUrhCEo8WlA")),
+        ("Kings and Generals", None),
+        ("", None),
+        ("Tsoding Daily", Some("UCrqM0Ym_NbK1fqeQG2VIohg")),
+        ("Business Insider", Some("UCIALMKvObZNtJ6AmdCLP7Lg")),
+    ];
+    for (r, (name, id)) in rows.iter_mut().zip(chans) {
+        if name.is_empty() {
+            continue;
+        }
+        r.channel_name = Some(name.to_string());
+        r.channel_url = id.map(|i| format!("https://www.youtube.com/channel/{i}"));
+    }
+    rows[1].position_secs = 760;
+    rows[2].meta.as_mut().unwrap().title =
+        "Bir sekiz bitlik işlemciyi sıfırdan yapmak: üçüncü bölüm, aritmetik mantık birimi ve kayıtçıklar".into();
     let jobs = vec![
         job("aaaaaaaaaaa", JobState::Running, Some(37), None),
         job("bbbbbbbbbbb", JobState::Queued, None, None),
@@ -138,8 +171,12 @@ fn ui_snapshots() {
     );
     std::fs::create_dir_all(&dir).expect("create snapshot dir");
     let tokens = theme::Tokens::for_mode(true);
-    for (w, h, name) in SIZES {
-        let (rows, jobs) = rows();
+    for (w, h, name, mode) in SIZES {
+        let (mut rows, mut jobs) = rows();
+        if mode == Mode::Empty || mode == Mode::Loading {
+            rows.clear();
+            jobs.clear();
+        }
         let mut launcher: Option<Launcher> = None;
         let mut installed = false;
         let mut shell_state = ShellState::default();
@@ -169,7 +206,12 @@ fn ui_snapshots() {
                             (r.id.clone(), Some(tex))
                         })
                         .collect();
-                    Launcher::for_snapshot(rows.clone(), thumbs)
+                    let state = if mode == Mode::Loading {
+                        ListState::Loading
+                    } else {
+                        ListState::Ready
+                    };
+                    Launcher::for_snapshot(rows.clone(), thumbs, HashMap::new(), state)
                 });
                 // Like app.rs: the shell's sidebar, then a CentralPanel with
                 // the bg fill and no margin.
@@ -183,7 +225,13 @@ fn ui_snapshots() {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(tokens.bg))
                     .show(&ctx, |ui| {
-                        l.show(ui, &tokens, Some("gemma4:e4b"), &jobs);
+                        let langs = (None, None);
+                        let env = Env {
+                            jobs: &jobs,
+                            can_play: true,
+                            langs: &langs,
+                        };
+                        library::show(l, ui, &tokens, &env);
                     });
             });
         harness.run();
