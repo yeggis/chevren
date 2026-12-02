@@ -96,6 +96,13 @@ fn rows() -> (Vec<Listing>, Vec<JobView>) {
         ),
         row("eeeeeeeeeee", "Sourdough from scratch", 2100, 0, false),
         row(
+            "ggggggggggg",
+            "Another video with a failing translation",
+            900,
+            0,
+            false,
+        ),
+        row(
             "fffffffffff",
             "Finished lecture: linear algebra, lesson 4",
             4200,
@@ -109,6 +116,12 @@ fn rows() -> (Vec<Listing>, Vec<JobView>) {
         job("ccccccccccc", JobState::Paused, Some(12), None),
         job("ddddddddddd", JobState::Cancelled, Some(5), None),
         job("eeeeeeeeeee", JobState::Failed, None, Some("kısa hata")),
+        job(
+            "ggggggggggg",
+            JobState::Failed,
+            None,
+            Some("model yanıt vermedi: bağlantı zaman aşımına uğradı ve yeniden denendi"),
+        ),
     ];
     (rows, jobs)
 }
@@ -153,7 +166,12 @@ fn ui_snapshots() {
                         .collect();
                     Launcher::for_snapshot(rows.clone(), thumbs)
                 });
-                l.show(ui, &tokens, Some("gemma4:e4b"), &jobs);
+                // Like app.rs: a CentralPanel with the bg fill and no margin.
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(tokens.bg))
+                    .show_inside(ui, |ui| {
+                        l.show(ui, &tokens, Some("gemma4:e4b"), &jobs);
+                    });
             });
         harness.run();
         let img = harness.render().expect("render");

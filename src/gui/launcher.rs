@@ -786,8 +786,7 @@ impl Launcher {
                 let mut x = rect.right() - grid::ICON_BTN;
                 let menu_rect =
                     egui::Rect::from_min_size(pos2(x, y), vec2(grid::ICON_BTN, grid::ICON_BTN));
-                let menu_resp = ui
-                    .put(menu_rect, icon_button(egui_phosphor::regular::DOTS_THREE))
+                let menu_resp = icon_button(ui, menu_rect, t, egui_phosphor::regular::DOTS_THREE)
                     .on_hover_text(text::MENU_MORE);
                 menu_resp.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text::MENU_MORE)
@@ -796,7 +795,7 @@ impl Launcher {
                     x -= grid::ICON_GAP + grid::ICON_BTN;
                     let r =
                         egui::Rect::from_min_size(pos2(x, y), vec2(grid::ICON_BTN, grid::ICON_BTN));
-                    let resp = ui.put(r, icon_button(b.icon())).on_hover_text(b.label());
+                    let resp = icon_button(ui, r, t, b.icon()).on_hover_text(b.label());
                     resp.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, b.label())
                     });
@@ -1007,15 +1006,25 @@ impl Launcher {
     }
 }
 
-/// A card's square icon button: bare until hovered.
-fn icon_button(icon: &str) -> egui::Button<'_> {
-    egui::Button::new(
-        RichText::new(icon)
-            .family(egui::FontFamily::Name(super::theme::ICON_FAMILY.into()))
-            .size(16.0),
-    )
-    .frame_when_inactive(false)
-    .min_size(vec2(grid::ICON_BTN, grid::ICON_BTN))
+/// A card's square icon button: bare until hovered. The glyph is painted
+/// by hand, centred on its glyph box; measured on the render: ink centre ==
+/// box centre at 1900 and 700.
+fn icon_button(ui: &mut egui::Ui, r: egui::Rect, t: &Tokens, icon: &str) -> egui::Response {
+    let resp = ui.put(
+        r,
+        egui::Button::new("")
+            .frame_when_inactive(false)
+            .min_size(vec2(grid::ICON_BTN, grid::ICON_BTN)),
+    );
+    let color = if resp.hovered() { t.text } else { t.text2 };
+    let font = egui::FontId::new(
+        16.0,
+        egui::FontFamily::Name(super::theme::ICON_FAMILY.into()),
+    );
+    let g = ui.painter().layout_no_wrap(icon.to_string(), font, color);
+    let pos = r.center() - g.size() / 2.0;
+    ui.painter().galley(pos, g, color);
+    resp
 }
 
 /// One row of grey placeholder cards while the list is read.
