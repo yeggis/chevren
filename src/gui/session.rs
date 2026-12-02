@@ -816,7 +816,10 @@ impl Actor {
             self.stop_run().await;
         }
         if self.watched.as_deref() == Some(id) {
+            // As `Close`, without handing the video to the background.
             self.watched = None;
+            self.handle.playhead.bump();
+            self.handle.stop();
         }
         self.queue.remove(id);
         self.unsaved.retain(|u| u != id);
@@ -1031,9 +1034,9 @@ impl Actor {
                 wrote = !l.dirty;
             }
         }
-        self.sync();
-        if wrote {
-            self.refresh_views();
+        // Idle: nothing to write, nothing to read.
+        if wrote || !self.unsaved.is_empty() {
+            self.sync();
         }
     }
 

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -89,6 +89,9 @@ struct GateEngine {
     in_flight: AtomicUsize,
     max_in_flight: AtomicUsize,
     started: Mutex<mpsc::Sender<usize>>,
+    /// A folder to look at whenever a request starts (`exists` per request).
+    watch_dir: Mutex<Option<PathBuf>>,
+    dir_seen: Mutex<Vec<bool>>,
 }
 
 struct InFlight<'a>(&'a AtomicUsize);
@@ -106,6 +109,9 @@ impl Engine for GateEngine {
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_in_flight.fetch_max(now, Ordering::SeqCst);
         let _guard = InFlight(&self.in_flight);
+        if let Some(d) = &*self.watch_dir.lock().unwrap() {
+            self.dir_seen.lock().unwrap().push(d.exists());
+        }
         let _ = self.started.lock().unwrap().send(n);
         self.gate.acquire().await.unwrap().forget();
         Ok(echo(prompt))
@@ -222,6 +228,8 @@ fn gate_rig(
         in_flight: AtomicUsize::new(0),
         max_in_flight: AtomicUsize::new(0),
         started: Mutex::new(stx),
+        watch_dir: Mutex::new(None),
+        dir_seen: Mutex::new(Vec::new()),
     });
     let (r, f) = rig_engine(engine.clone(), cues, Some(batch), mpsc::channel().1);
     (r, engine, f, started)
@@ -319,18 +327,26 @@ fn reached(rig: &Rig) -> usize {
 #[test]
 fn open_while_running_stops_previous_run() {
     let (rig, factory) = rig(0);
-    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    let (ctx, wake) = ctx_with_wakeups();
+    let ctx2 = ctx.clone();
+    let s = Session::start(factory, ctx, false);
     s.send(open("vid1"));
     reached(&rig);
     s.send(open("vid2"));
     reached(&rig);
     s.flush();
+    // The forwarder delivers the events a moment after the request.
+    let mut seen = Vec::new();
+    wait_for(&wake, &ctx2, || {
+        seen.extend(s.poll());
+        seen.iter()
+            .any(|e| matches!(e, RunEvent::VideoInfo { video_id, .. } if video_id == "vid2"))
+    });
     // The first run was gone (player dropped) before the second one started.
     assert_eq!(*rig.log.lock().unwrap(), ["new1", "drop1", "new2"]);
     assert_eq!(rig.max_alive.load(Ordering::SeqCst), 1);
     // Nothing of the first run is left after the second one's first event.
-    let ids: Vec<String> = s
-        .poll()
+    let ids: Vec<String> = seen
         .into_iter()
         .filter_map(|e| match e {
             RunEvent::VideoInfo { video_id, .. } => Some(video_id),
@@ -931,6 +947,9 @@ fn close_hands_off_to_background_without_losing_cues() {
         assert!(*start >= src_start && *end <= src_end, "{all:?}");
     }
     assert!(rig.cache.read_meta("vid1").unwrap().job.is_none());
+    // Lines 0-2, the cut-off lines 3-5, and the same lines 3-5 on resume:
+    // a run that ignored the cache would have asked for 0-2 again.
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 3);
 }
 
 #[test]
@@ -1057,6 +1076,7 @@ fn delete_stops_running_job_first() {
     let (rig, engine, factory, started_rx) = gate_rig(6, 100);
     seed(&rig.cache, A, JobState::Running, 0);
     seed(&rig.cache, B, JobState::Queued, 1);
+    *engine.watch_dir.lock().unwrap() = Some(rig.cache.video_dir_of(A));
     let s = Session::start(factory, eframe::egui::Context::default(), false);
     assert_eq!(started(&started_rx), 1);
     s.send(Command::Delete(A.into()));
@@ -1065,6 +1085,9 @@ fn delete_stops_running_job_first() {
     s.flush();
     assert_eq!(s.take_deleted(), [(A.to_string(), true)]);
     assert!(!rig.cache.video_dir_of(A).exists());
+    // A's folder existed when its own request started, and was already
+    // gone when B's started.
+    assert_eq!(*engine.dir_seen.lock().unwrap(), [true, false]);
     assert_eq!(engine.in_flight.load(Ordering::SeqCst), 1);
     assert_eq!(engine.max_in_flight.load(Ordering::SeqCst), 1);
     assert_eq!(s.jobs().len(), 1);
