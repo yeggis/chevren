@@ -63,6 +63,13 @@ pub enum Command {
     Cancel(String),
     /// Stops the video's run, drops its job, then deletes it from the cache.
     Delete(String),
+    /// Deletes some languages of a video (its folder, thumbnail and other
+    /// languages stay). A run on the video stops first; a job translating one
+    /// of those languages is dropped with it.
+    DeleteLangs {
+        id: String,
+        langs: Vec<String>,
+    },
     /// Stops the run, forgets every job, then empties the cache. The result
     /// comes back through [`Session::take_cleared`].
     ClearCache,
@@ -834,6 +841,7 @@ impl Actor {
                 self.advance();
             }
             Command::Delete(id) => self.delete(&id).await,
+            Command::DeleteLangs { id, langs } => self.delete_langs(&id, &langs).await,
             Command::ClearCache => self.clear_cache().await,
         }
         self.sync();
@@ -986,6 +994,34 @@ impl Actor {
                 false
             }
         };
+        self.shared
+            .deleted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id.to_string(), ok));
+        self.handle.ctx.request_repaint();
+        self.advance();
+    }
+
+    /// Library → delete some languages of a video. As [`Self::delete`], the
+    /// run is gone before a file is removed; the video itself stays.
+    async fn delete_langs(&mut self, id: &str, langs: &[String]) {
+        if self.active.as_ref().is_some_and(|a| a.job_id == id) {
+            self.stop_run().await;
+        }
+        if self
+            .queue
+            .get(id)
+            .is_some_and(|j| langs.contains(&j.meta.lang))
+        {
+            self.queue.remove(id);
+            self.unsaved.retain(|u| u != id);
+            self.queue.changed();
+        }
+        let mut ok = true;
+        for lang in langs {
+            ok &= self.deps.cache.rm(id, Some(lang)).is_ok();
+        }
         self.shared
             .deleted
             .lock()

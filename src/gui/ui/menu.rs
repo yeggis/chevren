@@ -42,6 +42,9 @@ pub struct Menu<'a> {
     ui: &'a mut Ui,
     t: &'a Tokens,
     chosen: bool,
+    min_w: f32,
+    /// The widest row asked for so far (next frame's inner width).
+    need: f32,
 }
 
 impl<'a> Menu<'a> {
@@ -56,7 +59,26 @@ impl<'a> Menu<'a> {
         prefer_above: bool,
         build: impl FnOnce(&mut Menu),
     ) -> bool {
+        Menu::open_w(ctx, t, id, anchor, prefer_above, MIN_W, build)
+    }
+
+    /// As [`Menu::open`], at least `min_w` wide (inner width, without the frame).
+    pub fn open_w(
+        ctx: &egui::Context,
+        t: &Tokens,
+        id: Id,
+        anchor: Rect,
+        prefer_above: bool,
+        min_w: f32,
+        build: impl FnOnce(&mut Menu),
+    ) -> bool {
         let size_key = id.with("size");
+        let width_key = id.with("width");
+        let width: f32 = ctx
+            .data(|d| d.get_temp(width_key))
+            .unwrap_or(min_w)
+            .max(min_w);
+        let mut need = min_w;
         let size: Vec2 = ctx
             .data(|d| d.get_temp(size_key))
             .unwrap_or(vec2(MIN_W, 120.0));
@@ -80,18 +102,26 @@ impl<'a> Menu<'a> {
                         color: Color32::from_black_alpha(80),
                     })
                     .show(ui, |ui| {
-                        ui.set_min_width(MIN_W);
-                        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                        // The rows' widest label of the last frame decides the
+                        // width (a menu must not grow into the screen).
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                         let mut m = Menu {
                             ui,
                             t,
                             chosen: false,
+                            min_w,
+                            need: min_w,
                         };
                         build(&mut m);
                         chosen = m.chosen;
+                        need = m.need;
                     });
             });
-        ctx.data_mut(|d| d.insert_temp(size_key, area.response.rect.size()));
+        ctx.data_mut(|d| {
+            d.insert_temp(size_key, area.response.rect.size());
+            d.insert_temp(width_key, need);
+        });
         if appear < 1.0 {
             ctx.request_repaint();
         }
@@ -111,10 +141,51 @@ impl<'a> Menu<'a> {
         tip: Tip,
         shortcut: Option<&str>,
     ) -> bool {
-        let w = self.ui.available_width().max(MIN_W);
+        self.item_with(icon, label, tip, shortcut, false)
+    }
+
+    /// A row in the danger colour (delete).
+    pub fn item_danger(&mut self, icon: Option<&'static str>, label: &str, tip: Tip) -> bool {
+        self.item_with(icon, label, tip, None, true)
+    }
+
+    /// Free-form content (a field, a picker) inside the menu. Choosing
+    /// something in it should end with [`Menu::close`].
+    pub fn custom<R>(&mut self, f: impl FnOnce(&mut Ui, &Tokens) -> R) -> R {
+        f(self.ui, self.t)
+    }
+
+    /// Closes the menu after this frame (an action in custom content ran).
+    pub fn close(&mut self) {
+        self.chosen = true;
+    }
+
+    fn item_with(
+        &mut self,
+        icon: Option<&'static str>,
+        label: &str,
+        tip: Tip,
+        shortcut: Option<&str>,
+        danger: bool,
+    ) -> bool {
+        let t = self.t;
+        let colour = if danger { t.danger } else { t.text };
+        let label_g = self
+            .ui
+            .painter()
+            .layout_no_wrap(label.to_string(), medium(14.0), colour);
+        let short_g = shortcut.map(|s| {
+            self.ui
+                .painter()
+                .layout_no_wrap(s.to_string(), medium(13.0), t.text3)
+        });
+        let lead = 10.0 + if icon.is_some() { 28.0 } else { 0.0 };
+        let need =
+            lead + label_g.size().x + short_g.as_ref().map_or(0.0, |g| 24.0 + g.size().x) + 10.0;
+        self.need = self.need.max(need);
+        let w = self.ui.available_width().max(self.min_w);
         let (rect, resp) = self.ui.allocate_exact_size(vec2(w, ITEM_H), Sense::click());
         let hov = anim(self.ui.ctx(), resp.id, resp.hovered(), T_SELECT);
-        let t = self.t;
         let p = self.ui.painter();
         p.rect_filled(
             rect,
@@ -128,23 +199,22 @@ impl<'a> Menu<'a> {
                 Align2::CENTER_CENTER,
                 ic,
                 icon_font(18.0),
-                t.text2,
+                if danger { t.danger } else { t.text2 },
             );
             x += 28.0;
         }
-        p.text(
-            pos2(x, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            medium(14.0),
-            t.text,
+        p.galley(
+            pos2(x, rect.center().y - label_g.size().y / 2.0),
+            label_g,
+            colour,
         );
-        if let Some(s) = shortcut {
-            p.text(
-                pos2(rect.right() - 10.0, rect.center().y),
-                Align2::RIGHT_CENTER,
-                s,
-                medium(13.0),
+        if let Some(g) = short_g {
+            p.galley(
+                pos2(
+                    rect.right() - 10.0 - g.size().x,
+                    rect.center().y - g.size().y / 2.0,
+                ),
+                g,
                 t.text3,
             );
         }
@@ -156,7 +226,7 @@ impl<'a> Menu<'a> {
     }
 
     pub fn separator(&mut self) {
-        let w = self.ui.available_width().max(MIN_W);
+        let w = self.ui.available_width().max(self.min_w);
         let (rect, _) = self.ui.allocate_exact_size(vec2(w, 9.0), Sense::hover());
         self.ui.painter().hline(
             rect.x_range(),
@@ -179,6 +249,38 @@ mod tests {
         assert_eq!(r.bottom(), 486.);
         let low = Rect::from_min_size(pos2(10., 700.), vec2(32., 32.));
         assert!(screen.contains_rect(menu_rect(low, vec2(300., 440.), screen, false)));
+    }
+
+    #[test]
+    fn menu_width_follows_its_widest_row_and_stays_put() {
+        let ctx = egui::Context::default();
+        let t = Tokens::dark();
+        crate::gui::theme::install(&ctx, &t, true);
+        let id = Id::new("width-test");
+        let anchor = Rect::from_min_size(pos2(900., 300.), vec2(32., 32.));
+        let mut widths = Vec::new();
+        for _ in 0..8 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1100., 760.))),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                Menu::open(ctx, &t, id, anchor, true, |m| {
+                    m.item(None, "Kısa", Tip::new("a", "b".into()), None);
+                    m.item(
+                        Some("x"),
+                        "Konuşma tanımayla yeniden yaz",
+                        Tip::new("a", "b".into()),
+                        None,
+                    );
+                });
+            });
+            let size: Vec2 = ctx.data(|d| d.get_temp(id.with("size"))).unwrap();
+            widths.push(size.x);
+        }
+        let last = *widths.last().unwrap();
+        assert_eq!(widths[widths.len() - 2], last, "{widths:?}");
+        assert!((220.0..330.0).contains(&last), "{widths:?}");
     }
 
     #[test]

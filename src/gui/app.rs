@@ -472,6 +472,9 @@ impl GuiApp {
             for (_, ok) in s.take_deleted() {
                 self.launcher.deleted(ctx, ok);
             }
+            for n in s.take_notices() {
+                self.launcher.notify(n);
+            }
             for r in s.take_cleared() {
                 if let Some(page) = &mut self.settings {
                     page.cleared(r);
@@ -1030,6 +1033,16 @@ impl GuiApp {
         let mut open = None;
         let can_play = self.session.as_ref().is_none_or(|s| s.can_play());
         let langs = self.default_langs.clone();
+        let default_dir = (
+            langs
+                .0
+                .clone()
+                .unwrap_or_else(|| self.cfg.source_lang.clone()),
+            langs
+                .1
+                .clone()
+                .unwrap_or_else(|| self.cfg.target_lang.clone()),
+        );
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg))
             .show(ctx, |ui| {
@@ -1037,6 +1050,7 @@ impl GuiApp {
                     jobs: &jobs,
                     can_play,
                     langs: &langs,
+                    default_dir: &default_dir,
                 };
                 open = library::show(&mut self.launcher, ui, &t, &env);
             });
@@ -1063,6 +1077,11 @@ impl GuiApp {
                 }
             }
             LibraryAction::Menu(item, id) => self.library_menu(item, id),
+            LibraryAction::DeleteLangs { id, langs } => {
+                if let Some(s) = &self.session {
+                    s.send(Command::DeleteLangs { id, langs });
+                }
+            }
             LibraryAction::Open {
                 input,
                 start_secs,
@@ -1080,13 +1099,21 @@ impl GuiApp {
         }
     }
 
-    /// A card menu entry: the row is read from the launcher's list.
+    /// A card menu entry that needs the session: the row is read from the
+    /// launcher's list. (Resume, restart, background translation, export,
+    /// links and the folder are handled by the screen.)
     fn library_menu(&mut self, item: launcher::MenuItem, id: String) {
         use launcher::MenuItem;
         if item == MenuItem::Delete {
             if let Some(s) = &self.session {
                 s.send(Command::Delete(id));
             }
+            return;
+        }
+        if !matches!(
+            item,
+            MenuItem::Retranslate | MenuItem::RewriteWhisper | MenuItem::RestorePrev
+        ) {
             return;
         }
         let Some(row) = self.launcher.row(&id).cloned() else {

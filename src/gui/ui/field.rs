@@ -45,23 +45,7 @@ pub fn field(
         pos2(rect.left() + lead, rect.top()),
         pos2(rect.right() - 12.0, rect.bottom()),
     );
-    let resp = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-            ui.add_sized(
-                inner.size(),
-                TextEdit::singleline(value)
-                    .hint_text(egui::RichText::new(hint).font(medium(14.0)).color(t.text3))
-                    .font(egui::FontId::new(
-                        14.0,
-                        egui::FontFamily::Name(text::FAMILY_REGULAR.into()),
-                    ))
-                    .text_color(t.text)
-                    .frame(false)
-                    .margin(Margin::ZERO)
-                    .vertical_align(Align::Center),
-            )
-        })
-        .inner;
+    let resp = field_edit(ui, t, value, hint, inner);
     let stroke = if resp.has_focus() { t.accent } else { t.line };
     ui.painter().set(
         frame,
@@ -77,6 +61,33 @@ pub fn field(
     );
     tip::attach(ui.ctx(), t, &resp, &tip);
     resp
+}
+
+/// The bare text edit (14/400, no frame) filling `inner`; the caller paints
+/// the frame around it.
+pub(super) fn field_edit(
+    ui: &mut Ui,
+    t: &Tokens,
+    value: &mut String,
+    hint: &str,
+    inner: egui::Rect,
+) -> Response {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        ui.add_sized(
+            inner.size(),
+            TextEdit::singleline(value)
+                .hint_text(egui::RichText::new(hint).font(medium(14.0)).color(t.text3))
+                .font(egui::FontId::new(
+                    14.0,
+                    egui::FontFamily::Name(text::FAMILY_REGULAR.into()),
+                ))
+                .text_color(t.text)
+                .frame(false)
+                .margin(Margin::ZERO)
+                .vertical_align(Align::Center),
+        )
+    })
+    .inner
 }
 
 /// The library's search field (magnifier, "Başlıkta ara", 40 px tall).

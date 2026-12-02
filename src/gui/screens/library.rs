@@ -11,15 +11,17 @@ use egui_phosphor::regular as ph;
 
 use crate::cache::{JobState, Listing};
 use crate::gui::launcher::{
-    self, CardButton, Launcher, ListState, MenuItem, card_status, coverage, fmt_duration,
-    menu_items, open_input, prev_lang, progress_fraction,
+    self, CardButton, DeleteAsk, DeleteWhat, Launcher, ListState, MenuItem, card_status,
+    channel_link, coverage, export_lang, fmt_duration, menu_items, open_input, parse_clock,
+    primary_label, progress_fraction, row_title, youtube_url,
 };
 use crate::gui::session::JobView;
 use crate::gui::shell::{self, Route};
 use crate::gui::theme::Tokens;
 use crate::gui::ui::{
-    Btn, BtnKind, DialogResult, IconBtn, Menu, StatusKind, Tip, avatar, chip, chip_width, dialog,
-    empty_state, field, key_hints, link_text, search_field, status_chip_max, tip,
+    Btn, BtnKind, DialogResult, IconBtn, LinkBar, Menu, SplitBtn, StatusKind, Tip, avatar,
+    check_row, chip, chip_width, dialog, direction_picker, empty_state, field, key_cap, key_hints,
+    link_text, search_field, status_chip_max, tip, toast,
 };
 use crate::gui::{grid, single, text};
 
@@ -29,8 +31,10 @@ const THUMB_RADIUS: f32 = 8.0;
 const SEARCH_FOLD_W: f32 = 640.0;
 /// Width of the search field in the title row.
 const SEARCH_W: f32 = 240.0;
-/// Height of the link bar.
-const BAR_H: f32 = 44.0;
+/// Inner width of the İzle ⌄ menu.
+const WATCH_MENU_W: f32 = 340.0;
+/// Seconds a note stays at the bottom.
+const NOTICE_SECS: f64 = 6.0;
 
 /// What the screen asks the window to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,9 +55,15 @@ pub enum LibraryAction {
     /// A card's Duraklat / Sürdür / İptal.
     Card(CardButton, String),
     /// An entry of a card's `⋯` menu, for the video with this id. `Delete`
-    /// arrives only after the dialog was confirmed; `OpenFolder` is handled
-    /// by the screen itself and never arrives.
+    /// (the whole video) arrives only after the dialog was confirmed. Entries
+    /// the screen handles itself (resume, restart, background translation,
+    /// export, folder, links) arrive as their own actions or not at all.
     Menu(MenuItem, String),
+    /// The delete dialog was confirmed with only some languages ticked.
+    DeleteLangs {
+        id: String,
+        langs: Vec<String>,
+    },
     /// The channel name was clicked (an https YouTube link).
     OpenUrl(String),
     Settings,
@@ -184,12 +194,29 @@ pub struct Env<'a> {
     pub can_play: bool,
     /// The default direction (`None` is the configured language).
     pub langs: &'a (Option<String>, Option<String>),
+    /// The direction in effect: `langs` with the configured codes filled in.
+    pub default_dir: &'a (String, String),
 }
 
 impl Env<'_> {
     fn open(&self, input: String, start_secs: u64) -> LibraryAction {
-        let (from, to) = self.langs.clone();
-        if self.can_play {
+        self.action(input, start_secs, false, None)
+    }
+
+    /// Opens (or, translate-only / without a player, queues) a video;
+    /// `dir` is a one-off direction for this video.
+    fn action(
+        &self,
+        input: String,
+        start_secs: u64,
+        only: bool,
+        dir: Option<&(String, String)>,
+    ) -> LibraryAction {
+        let (from, to) = match dir {
+            Some((a, b)) => (Some(a.clone()), Some(b.clone())),
+            None => self.langs.clone(),
+        };
+        if self.can_play && !only {
             LibraryAction::Open {
                 input,
                 start_secs,
@@ -271,12 +298,15 @@ pub fn show(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Optio
         });
     l.rows = rows;
 
-    if let Some(id) = delete_ask {
-        l.confirm_delete = Some(id);
+    if let Some(id) = delete_ask
+        && let Some(ask) = l.row(&id).map(DeleteAsk::for_row)
+    {
+        l.confirm_delete = Some(ask);
     }
-    if let Some(id) = delete_dialog(l, &ctx, t) {
-        action = Some(LibraryAction::Menu(MenuItem::Delete, id));
+    if let Some(a) = delete_dialog(l, &ctx, t) {
+        action = Some(a);
     }
+    show_notice(l, &ctx, t);
     // A click that closed a menu must not also open the card under it.
     if !ctx.input(|i| i.pointer.any_down()) {
         l.swallow_click = false;
@@ -322,70 +352,237 @@ fn title_row(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, cw: f32) {
     });
 }
 
-/// The link field and İzle. (Task 8 rebuilds this bar with the İzle menu.)
+/// The link bar: field, Ctrl+V hint and the split İzle ⌄ button.
 fn link_bar(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Option<LibraryAction> {
-    let mut action = None;
     let clip_id = l.clipboard_id();
-    let w = ui.available_width();
-    ui.allocate_ui_with_layout(vec2(w, BAR_H), Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let (label, tp) = if env.can_play {
-            (
-                text::OPEN,
-                Tip::new(text::OPEN, text::WATCH_TIP.to_string()).key("Enter"),
-            )
-        } else {
-            (
-                text::TRANSLATE_ONLY,
-                Tip::new(text::TRANSLATE_ONLY, text::TRANSLATE_ONLY_TIP.to_string()).key("Enter"),
-            )
-        };
-        let go = Btn::new(label, tp)
-            .kind(BtnKind::Primary)
-            .icon(if env.can_play {
-                ph::PLAY
-            } else {
-                ph::TRANSLATE
-            })
-            .height(BAR_H)
-            .show(ui, t);
-        ui.add_space(8.0);
-        let edit = field(
-            ui,
-            t,
-            &mut l.input,
-            text::URL_HINT,
-            Some(ph::LINK),
-            vec2(ui.available_width(), BAR_H),
-            Tip::new(text::LINK_TIP_NAME, text::LINK_TIP.to_string()),
+    let label = primary_label(env.can_play);
+    let (icon, what) = if env.can_play {
+        (ph::PLAY, text::WATCH_TIP)
+    } else {
+        (ph::TRANSLATE, text::TRANSLATE_ONLY_TIP)
+    };
+    let split = SplitBtn::new(
+        label,
+        icon,
+        Tip::new(label, what.to_string()).key("Enter"),
+        Tip::new(text::WATCH_OPTIONS, text::WATCH_OPTIONS_TIP.to_string()),
+    )
+    .open(l.watch_open);
+    let out = LinkBar {
+        value: &mut l.input,
+        hint: text::URL_HINT,
+        edit_tip: Tip::new(text::LINK_TIP_NAME, text::LINK_TIP.to_string()),
+        cap: Some("Ctrl+V"),
+        split,
+    }
+    .show(ui, t);
+    if l.want_focus && l.confirm_delete.is_none() {
+        out.edit.request_focus();
+        l.want_focus = false;
+    }
+    if out.edit.changed() {
+        l.error = None;
+    }
+    // Enter is the primary action, Shift+Enter translates only.
+    let (enter, shift) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift));
+    let entered = out.edit.lost_focus() && enter;
+    let mut action = None;
+    if out.main.clicked() || entered {
+        action = submit(l, env, &clip_id, entered && shift, None, None);
+        if action.is_none() {
+            out.edit.request_focus();
+        }
+    }
+    if out.arrow.clicked() {
+        l.watch_open = !l.watch_open;
+    }
+    if l.watch_open {
+        let anchor = egui::Rect::from_min_max(
+            out.arrow.rect.min,
+            pos2(out.arrow.rect.right(), out.rect.bottom()),
         );
-        if l.want_focus && l.confirm_delete.is_none() {
-            edit.request_focus();
-            l.want_focus = false;
+        if let Some(a) = watch_menu(l, ui, t, env, anchor, &clip_id) {
+            action = Some(a);
         }
-        if edit.changed() {
-            l.error = None;
-        }
-        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if go.clicked() || enter {
-            let typed = l.input.trim().to_string();
-            if typed.is_empty() {
-                if let Some(id) = &clip_id {
-                    action = Some(env.open(crate::link::watch_url(id), 0));
-                }
-            } else if let Some(r) = single::parse_line(&typed) {
-                l.input.clear();
-                l.error = None;
-                action = Some(env.open(r.url, r.start_secs));
-            } else {
-                l.error = Some(text::BAD_LINK.to_string());
-            }
-            if action.is_none() {
-                edit.request_focus();
-            }
-        }
-    });
+    }
     action
+}
+
+/// Turns what the bar holds (or the clipboard's video) into an action; a
+/// text that is no YouTube link is reported under the bar. `start` and `dir`
+/// come from the İzle ⌄ menu.
+fn submit(
+    l: &mut Launcher,
+    env: &Env,
+    clip_id: &Option<String>,
+    only: bool,
+    start: Option<u64>,
+    dir: Option<&(String, String)>,
+) -> Option<LibraryAction> {
+    let typed = l.input.trim().to_string();
+    let (url, url_start) = if typed.is_empty() {
+        (crate::link::watch_url(clip_id.as_ref()?), 0)
+    } else if let Some(r) = single::parse_line(&typed) {
+        (r.url, r.start_secs)
+    } else {
+        l.error = Some(text::BAD_LINK.to_string());
+        return None;
+    };
+    l.input.clear();
+    l.error = None;
+    l.watch_open = false;
+    l.watch_dir = None;
+    l.start_text.clear();
+    Some(env.action(url, start.unwrap_or(url_start), only, dir))
+}
+
+/// The İzle ⌄ menu: İzle, Yalnız çevir, Çeviri yönü (bu video), Şuradan başla.
+fn watch_menu(
+    l: &mut Launcher,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    env: &Env,
+    anchor: Rect,
+    clip_id: &Option<String>,
+) -> Option<LibraryAction> {
+    // (translate only, start second) once something was chosen.
+    let mut go: Option<(bool, Option<u64>)> = None;
+    let mut dir = l
+        .watch_dir
+        .clone()
+        .unwrap_or_else(|| env.default_dir.clone());
+    let mut start_text = std::mem::take(&mut l.start_text);
+    let can_play = env.can_play;
+    let keep = Menu::open_w(
+        ui.ctx(),
+        t,
+        egui::Id::new("watch-menu"),
+        anchor,
+        false,
+        WATCH_MENU_W,
+        |m| {
+            let label = primary_label(can_play);
+            let (icon, what) = if can_play {
+                (ph::PLAY, text::WATCH_TIP)
+            } else {
+                (ph::TRANSLATE, text::TRANSLATE_ONLY_TIP)
+            };
+            if m.item(
+                Some(icon),
+                label,
+                Tip::new(label, what.to_string()),
+                Some("Enter"),
+            ) {
+                go = Some((false, None));
+            }
+            if can_play {
+                let tp = Tip::new(
+                    text::WATCH_ONLY_TRANSLATE,
+                    text::WATCH_ONLY_TRANSLATE_TIP.to_string(),
+                );
+                if m.item(
+                    Some(ph::TRANSLATE),
+                    text::WATCH_ONLY_TRANSLATE,
+                    tp,
+                    Some("Shift+Enter"),
+                ) {
+                    go = Some((true, None));
+                }
+            }
+            m.separator();
+            m.custom(|ui, t| {
+                direction_picker(ui, t, &mut dir, egui::Id::new("watch-dir"));
+            });
+            if can_play {
+                m.separator();
+                m.custom(|ui, t| {
+                    if let Some(secs) = start_row(ui, t, &mut start_text) {
+                        go = Some((false, Some(secs)));
+                    }
+                });
+            }
+            if go.is_some() {
+                m.close();
+            }
+        },
+    );
+    l.start_text = start_text;
+    l.watch_dir = (dir != *env.default_dir).then_some(dir);
+    if let Some((only, start)) = go {
+        let dir = l.watch_dir.clone();
+        return submit(l, env, clip_id, only, start, dir.as_ref());
+    }
+    if !keep {
+        l.watch_open = false;
+        l.swallow_click = true;
+    }
+    None
+}
+
+/// "Şuradan başla" with its mm:ss field and the Başlat button; `Some(secs)`
+/// when confirmed (button or Enter in the field). Invalid time: the button is
+/// off and says why.
+fn start_row(ui: &mut egui::Ui, t: &Tokens, text_in: &mut String) -> Option<u64> {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+    let p = ui.painter();
+    p.text(
+        pos2(row.left() + 19.0, row.center().y),
+        egui::Align2::CENTER_CENTER,
+        ph::SKIP_FORWARD,
+        crate::gui::ui::icon_font(18.0),
+        t.text2,
+    );
+    p.text(
+        pos2(row.left() + 38.0, row.center().y),
+        egui::Align2::LEFT_CENTER,
+        text::START_AT,
+        crate::gui::ui::medium(14.0),
+        t.text,
+    );
+    let secs = parse_clock(text_in);
+    let mut out = None;
+    let btn_w = 76.0;
+    let field_r = Rect::from_min_size(
+        pos2(
+            row.right() - 10.0 - btn_w - 8.0 - 84.0,
+            row.center().y - 16.0,
+        ),
+        vec2(84.0, 32.0),
+    );
+    let edit = ui
+        .scope_builder(UiBuilder::new().max_rect(field_r), |ui| {
+            field(
+                ui,
+                t,
+                text_in,
+                text::START_FIELD_HINT,
+                None,
+                vec2(84.0, 32.0),
+                Tip::new(text::START_FIELD_NAME, text::START_FIELD_TIP.to_string()),
+            )
+        })
+        .inner;
+    let btn_r = Rect::from_min_size(
+        pos2(row.right() - 10.0 - btn_w, row.center().y - 18.0),
+        vec2(btn_w, 36.0),
+    );
+    let mut tp = Tip::new(text::START_GO, text::START_GO_TIP.to_string());
+    if secs.is_none() {
+        tp = tp.disabled(text::START_BAD.to_string());
+    }
+    let go = ui
+        .scope_builder(UiBuilder::new().max_rect(btn_r), |ui| {
+            Btn::new(text::START_GO, tp)
+                .kind(BtnKind::Primary)
+                .enabled(secs.is_some())
+                .show(ui, t)
+        })
+        .inner;
+    let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if (go.clicked() || entered) && secs.is_some() {
+        out = secs;
+    }
+    out
 }
 
 /// The error or clipboard line under the bar.
@@ -405,15 +602,24 @@ fn note(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Option<Li
         }
     } else if let Some(id) = clip_id.filter(|_| l.input.trim().is_empty()) {
         ui.add_space(8.0);
-        let line = format!(
-            "{}: youtube.com/watch?v={id} · {}",
-            text::CLIPBOARD_OFFER,
-            text::CLIPBOARD_ENTER
-        );
+        let line = format!("{}: youtube.com/watch?v={id}", text::CLIPBOARD_OFFER);
         let tp = Tip::new(text::CLIPBOARD_OFFER, text::CLIPBOARD_TIP.to_string());
-        if link_text(ui, t, &line, ui.available_width(), tp).clicked() {
-            action = Some(env.open(crate::link::watch_url(&id), 0));
-        }
+        let w = ui.available_width();
+        ui.allocate_ui_with_layout(vec2(w, 28.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(
+                RichText::new(ph::CLIPBOARD)
+                    .font(crate::gui::ui::icon_font(16.0))
+                    .color(t.text3),
+            );
+            // The cap keeps its room; the line gives way (it is a link).
+            let cap_w = 110.0;
+            let max = (ui.available_width() - cap_w - 8.0).max(60.0);
+            if link_text(ui, t, &line, max, tp).clicked() {
+                action = Some(env.open(crate::link::watch_url(&id), 0));
+            }
+            key_cap(ui, t, text::CLIPBOARD_ENTER);
+        });
     }
     action
 }
@@ -630,7 +836,7 @@ fn card(
         };
     }
     if l.menu_for.as_deref() == Some(row.id.as_str()) {
-        card_menu(l, ui, t, row, menu_rect, action, delete_ask);
+        card_menu(l, ui, t, row, menu_rect, env, action, delete_ask);
     }
 
     if let Some(b) = clicked {
@@ -685,35 +891,58 @@ fn channel_row(
     );
 }
 
+fn menu_icon(item: MenuItem) -> &'static str {
+    match item {
+        MenuItem::Resume => ph::PLAY,
+        MenuItem::Restart => ph::SKIP_BACK,
+        MenuItem::BackgroundTranslate => ph::LIST,
+        MenuItem::Retranslate => ph::ARROWS_CLOCKWISE,
+        MenuItem::RewriteWhisper => ph::MICROPHONE,
+        MenuItem::RestorePrev => ph::ARROW_COUNTER_CLOCKWISE,
+        MenuItem::Export => ph::EXPORT,
+        MenuItem::OpenFolder => ph::FOLDER_OPEN,
+        MenuItem::OpenYouTube | MenuItem::OpenChannel => ph::ARROW_SQUARE_OUT,
+        MenuItem::Delete => ph::TRASH,
+    }
+}
+
+/// The `⋯` menu, above its button (right edges aligned): entries by group,
+/// separators between groups, descriptions in the tooltips.
+#[allow(clippy::too_many_arguments)]
 fn card_menu(
     l: &mut Launcher,
     ui: &mut egui::Ui,
     t: &Tokens,
     row: &Listing,
     anchor: Rect,
+    env: &Env,
     action: &mut Option<LibraryAction>,
     delete_ask: &mut Option<String>,
 ) {
-    let prev = prev_lang(row);
+    let items = menu_items(row, env.can_play);
     let mut chosen = None;
     let keep = Menu::open(
         ui.ctx(),
         t,
         egui::Id::new(("card-menu", &row.id)),
         anchor,
-        false,
+        true,
         |m| {
-            for item in menu_items(prev.is_some()) {
-                let icon = match item {
-                    MenuItem::RestorePrev => ph::ARROW_COUNTER_CLOCKWISE,
-                    MenuItem::Retranslate => ph::ARROWS_CLOCKWISE,
-                    MenuItem::RewriteWhisper => ph::MICROPHONE,
-                    MenuItem::Delete => ph::TRASH,
-                    MenuItem::OpenFolder => ph::FOLDER_OPEN,
+            let mut group = None;
+            for item in &items {
+                if group.is_some_and(|g| g != item.group()) {
+                    m.separator();
+                }
+                group = Some(item.group());
+                let tp = Tip::new(item.name(), item.tip().to_string());
+                let label = item.label(row);
+                let hit = if *item == MenuItem::Delete {
+                    m.item_danger(Some(menu_icon(*item)), &label, tp)
+                } else {
+                    m.item(Some(menu_icon(*item)), &label, tp, None)
                 };
-                let tp = Tip::new(item.label(), text::MENU_ITEM_TIP.to_string());
-                if m.item(Some(icon), item.label(), tp, None) {
-                    chosen = Some(item);
+                if hit {
+                    chosen = Some(*item);
                 }
             }
         },
@@ -722,34 +951,85 @@ fn card_menu(
         l.menu_for = None;
         l.swallow_click = true;
     }
-    match chosen {
-        Some(MenuItem::Delete) => *delete_ask = Some(row.id.clone()),
-        Some(MenuItem::OpenFolder) => {
+    let Some(item) = chosen else { return };
+    let input = open_input(row);
+    match item {
+        MenuItem::Delete => *delete_ask = Some(row.id.clone()),
+        MenuItem::OpenFolder => {
             if launcher::open_folder(&l.cache.video_dir_of(&row.id)).is_err() {
                 l.error = Some(text::ACTION_FAILED.to_string());
             }
         }
-        Some(item) => *action = Some(LibraryAction::Menu(item, row.id.clone())),
-        None => {}
+        MenuItem::Export => {
+            if let Some(lang) = export_lang(row) {
+                l.export(ui.ctx(), &row.id, &lang, &row_title(row));
+            }
+        }
+        MenuItem::OpenYouTube => {
+            *action = youtube_url(row).map(LibraryAction::OpenUrl);
+        }
+        MenuItem::OpenChannel => {
+            *action = channel_link(row).map(LibraryAction::OpenUrl);
+        }
+        MenuItem::Resume => {
+            *action = input.map(|i| env.open(i, row.position_secs));
+        }
+        MenuItem::Restart => {
+            *action = input.map(|i| env.open(i, 0));
+        }
+        MenuItem::BackgroundTranslate => {
+            let (from, to) = env.langs.clone();
+            *action = input.map(|input| LibraryAction::Enqueue { input, from, to });
+        }
+        MenuItem::Retranslate | MenuItem::RewriteWhisper | MenuItem::RestorePrev => {
+            *action = Some(LibraryAction::Menu(item, row.id.clone()));
+        }
     }
 }
 
-fn delete_dialog(l: &mut Launcher, ctx: &egui::Context, t: &Tokens) -> Option<String> {
-    let id = l.confirm_delete.clone()?;
+/// The delete dialog: one tick row per cached language. Confirming deletes
+/// what is ticked (everything ticked is the whole video).
+fn delete_dialog(l: &mut Launcher, ctx: &egui::Context, t: &Tokens) -> Option<LibraryAction> {
+    let mut ask = l.confirm_delete.take()?;
     let res = dialog(
         ctx,
         t,
         egui::Id::new("confirm-delete"),
         text::DELETE_TITLE,
         |ui| {
-            ui.label(RichText::new(text::DELETE_BODY).color(t.text2));
+            ui.label(RichText::new(text::delete_lead(&ask.title)).color(t.text));
+            ui.add_space(4.0);
+            let body = match (ask.langs.is_empty(), ask.outcome()) {
+                (true, _) => text::DELETE_BODY_RECORD,
+                (false, Some(DeleteWhat::Video)) => text::DELETE_BODY_ALL,
+                (false, _) => text::DELETE_BODY_SOME,
+            };
+            ui.label(RichText::new(body).color(t.text2));
+            if !ask.langs.is_empty() {
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(text::DELETE_WHAT)
+                        .font(crate::gui::ui::medium(13.0))
+                        .color(t.text3),
+                );
+                ui.add_space(4.0);
+                for (code, complete, on) in &mut ask.langs {
+                    let tp = Tip::new(text::DELETE_WHAT, text::DELETE_LANG_TIP.to_string());
+                    check_row(ui, t, on, &text::delete_lang_row(code, *complete), tp);
+                }
+            }
             ui.add_space(20.0);
+            let can = ask.outcome().is_some();
             let mut out = None;
-            ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let del = Tip::new(text::DELETE_DIALOG_TIP, text::DELETE_BODY.to_string());
+                let mut del = Tip::new(text::DELETE_DIALOG_TIP, text::DELETE_BODY.to_string());
+                if !can {
+                    del = del.disabled(text::DELETE_NONE_TIP.to_string());
+                }
                 if Btn::new(text::DELETE_CONFIRM, del)
                     .kind(BtnKind::Danger)
+                    .enabled(can)
                     .show(ui, t)
                     .clicked()
                 {
@@ -767,9 +1047,48 @@ fn delete_dialog(l: &mut Launcher, ctx: &egui::Context, t: &Tokens) -> Option<St
             out
         },
     );
-    res?;
-    l.confirm_delete = None;
-    (res == Some(DialogResult::Confirm)).then_some(id)
+    match res {
+        None => {
+            l.confirm_delete = Some(ask);
+            None
+        }
+        Some(DialogResult::Cancel) => None,
+        Some(DialogResult::Confirm) => ask.outcome().map(|what| match what {
+            DeleteWhat::Video => LibraryAction::Menu(MenuItem::Delete, ask.id.clone()),
+            DeleteWhat::Langs(langs) => LibraryAction::DeleteLangs {
+                id: ask.id.clone(),
+                langs,
+            },
+        }),
+    }
+}
+
+/// A short note at the bottom (an export's result, a message from the
+/// session); "Klasörü aç" when it names a folder. It ends by itself.
+fn show_notice(l: &mut Launcher, ctx: &egui::Context, t: &Tokens) {
+    let Some(n) = &mut l.notice else { return };
+    let now = ctx.input(|i| i.time);
+    let shown = *n.shown_at.get_or_insert(now);
+    if now - shown > NOTICE_SECS {
+        l.notice = None;
+        return;
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    let (message, folder) = (n.text.clone(), n.folder.clone());
+    let act = folder.as_ref().map(|_| {
+        (
+            text::EXPORT_FOLDER,
+            Tip::new(text::EXPORT_FOLDER, text::EXPORT_FOLDER_TIP.to_string()),
+        )
+    });
+    if toast(ctx, t, &message, act) {
+        if let Some(f) = folder
+            && launcher::open_folder(&f).is_err()
+        {
+            l.error = Some(text::ACTION_FAILED.to_string());
+        }
+        l.notice = None;
+    }
 }
 
 /// The "…'ten sürdür" chip over a hovered card's thumbnail, play disc, bars.

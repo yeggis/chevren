@@ -1096,6 +1096,44 @@ fn delete_stops_running_job_first() {
 }
 
 #[test]
+fn delete_langs_drops_the_language_but_not_the_video() {
+    let (rig, engine, factory, started_rx) = gate_rig(6, 100);
+    seed(&rig.cache, A, JobState::Running, 0);
+    std::fs::write(
+        rig.cache.srt_path(A, "tr"),
+        "1\n00:00:00,000 --> 00:00:01,000\nx\n",
+    )
+    .unwrap();
+    std::fs::write(
+        rig.cache.srt_path(A, "de"),
+        "1\n00:00:00,000 --> 00:00:01,000\ny\n",
+    )
+    .unwrap();
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    assert_eq!(started(&started_rx), 1);
+    s.send(Command::DeleteLangs {
+        id: A.into(),
+        langs: vec!["tr".into()],
+    });
+    s.flush();
+    assert_eq!(s.take_deleted(), [(A.to_string(), true)]);
+    // The run stopped, the job (it translated "tr") went with its language;
+    // the folder and the other language stay.
+    assert!(rig.cache.video_dir_of(A).is_dir());
+    assert!(!rig.cache.srt_path(A, "tr").exists());
+    assert!(rig.cache.srt_path(A, "de").exists());
+    assert!(s.jobs().is_empty());
+    // A language that is not there is reported, not ignored.
+    s.send(Command::DeleteLangs {
+        id: A.into(),
+        langs: vec!["tr".into()],
+    });
+    s.flush();
+    assert_eq!(s.take_deleted(), [(A.to_string(), false)]);
+    drop(engine);
+}
+
+#[test]
 fn background_whisper_missing_fails_job() {
     let (rig, factory) = rig(0);
     let (answered_tx, answered) = mpsc::channel();

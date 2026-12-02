@@ -76,15 +76,15 @@ pub const RECENT_LOADING: &str = "Yükleniyor…";
 pub const RECENT_EMPTY: &str =
     "Henüz video yok. Bir bağlantı yapıştır ya da YouTube'daki TR düğmesine bas.";
 pub const RECENT_FAILED: &str = "Önbellek okunamadı.";
-pub const CLIPBOARD_OFFER: &str = "Panodaki video";
+pub const CLIPBOARD_OFFER: &str = "Panoda";
 pub const CLIPBOARD_ENTER: &str = "Enter ile aç";
 pub const MENU_RESTORE_PREV: &str = "Önceki çeviriye dön";
 pub const MENU_RETRANSLATE: &str = "Yeniden çevir";
 pub const MENU_REWRITE_WHISPER: &str = "Konuşma tanımayla yeniden yaz";
-pub const MENU_DELETE: &str = "Önbellekten sil";
+pub const MENU_DELETE: &str = "Önbellekten sil…";
 pub const MENU_OPEN_FOLDER: &str = "Klasörü aç";
 pub const MENU_MORE: &str = "Diğer işlemler";
-pub const DELETE_TITLE: &str = "Bu videonun önbelleği silinsin mi?";
+pub const DELETE_TITLE: &str = "Önbellekten silinsin mi?";
 pub const DELETE_BODY: &str = "Çeviriler ve küçük resim silinir. Geri alınamaz.";
 pub const DELETE_CONFIRM: &str = "Sil";
 pub const CANCEL: &str = "Vazgeç";
@@ -158,6 +158,87 @@ pub const MENU_ITEM_TIP: &str = "Bu videoya uygula";
 pub const MENU_MORE_TIP: &str = "Videonun diğer işlemleri";
 pub const DELETE_DIALOG_TIP: &str = "Önbellekten sil";
 pub const CANCEL_TIP: &str = "Silmeden kapat";
+
+// Watch options (the İzle ⌄ menu).
+pub const WATCH_OPTIONS: &str = "İzleme seçenekleri";
+pub const WATCH_OPTIONS_TIP: &str = "Yalnız çevir, çeviri yönü, şuradan başla";
+pub const WATCH_ONLY_TRANSLATE: &str = "Yalnız çevir";
+pub const WATCH_ONLY_TRANSLATE_TIP: &str = "Açmadan arka planda çevir";
+pub const DIR_CAPTION: &str = "Çeviri yönü (bu video)";
+pub const DIR_FROM_NAME: &str = "Kaynak dil";
+pub const DIR_FROM_TIP: &str = "Videonun konuşulan dili; yalnız bu video için";
+pub const DIR_TO_NAME: &str = "Hedef dil";
+pub const DIR_TO_TIP: &str = "Altyazının dili; yalnız bu video için";
+pub const DIR_SWAP_NAME: &str = "Yönü değiştir";
+pub const DIR_SWAP_TIP: &str = "Kaynak ve hedef dili yer değiştir";
+pub const DIR_PICK_TIP_NAME: &str = "Dil";
+pub const DIR_PICK_TIP: &str = "Bu dili seç";
+/// Language codes the direction picker offers, in this order.
+pub const DIR_LANGS: [&str; 12] = [
+    "en", "tr", "de", "fr", "es", "it", "pt", "ru", "ja", "ko", "zh", "ar",
+];
+pub const START_AT: &str = "Şuradan başla";
+pub const START_AT_TIP: &str = "Videoyu belli bir saniyeden açar";
+pub const START_FIELD_NAME: &str = "Başlangıç";
+pub const START_FIELD_TIP: &str = "dakika:saniye yaz (ör. 12:40)";
+pub const START_FIELD_HINT: &str = "0:00";
+pub const START_GO: &str = "Başlat";
+pub const START_GO_TIP: &str = "Videoyu bu andan aç";
+pub const START_BAD: &str = "dakika:saniye biçiminde yaz (ör. 12:40)";
+
+// Card menu.
+pub const MENU_RESUME_TIP: &str = "Kaldığın yerden aç";
+pub const MENU_RESTART: &str = "Baştan izle";
+pub const MENU_RESTART_TIP: &str = "Videoyu en baştan aç";
+pub const MENU_BACKGROUND: &str = "Arka planda çevir";
+pub const MENU_BACKGROUND_TIP: &str = "Açmadan çeviriyi sıraya koy";
+pub const MENU_RETRANSLATE_TIP: &str = "Seçili modelle baştan. Eski çeviri saklanır.";
+pub const MENU_REWRITE_TIP: &str = "Konuşmayı yeniden tanır, sonra yeniden çevirir";
+pub const MENU_RESTORE_TIP: &str = "Eski çeviriyle şimdikini yer değiştirir";
+pub const MENU_EXPORT: &str = "Altyazıyı dışa aktar (.srt)";
+pub const MENU_EXPORT_TIP: &str = "İndirilenler klasörüne .srt olarak kaydeder";
+pub const MENU_OPEN_FOLDER_TIP: &str = "Videonun önbellek klasörünü göster";
+pub const MENU_YOUTUBE: &str = "YouTube'da aç";
+pub const MENU_YOUTUBE_TIP: &str = "Videoyu tarayıcıda aç";
+pub const MENU_CHANNEL: &str = "Kanalı aç";
+pub const MENU_CHANNEL_TIP: &str = "Kanalı tarayıcıda aç";
+pub const MENU_DELETE_TIP: &str = "Çevirileri ve küçük resmi sil; seçim sorulur";
+
+// Export.
+pub const EXPORT_NO_DOWNLOADS: &str = "İndirilenler klasörü bulunamadı.";
+pub const EXPORT_FOLDER: &str = "Klasörü aç";
+pub const EXPORT_FOLDER_TIP: &str = "Kaydedilen dosyanın klasörünü göster";
+/// "Kaydedildi · dosya.tr.srt".
+pub fn export_saved(name: &str) -> String {
+    format!("Kaydedildi · {name}")
+}
+/// "Dışa aktarılamadı: neden".
+pub fn export_failed(why: &str) -> String {
+    format!("Dışa aktarılamadı: {why}")
+}
+
+// Delete dialog (per language).
+pub const DELETE_WHAT: &str = "Silinecek";
+pub const DELETE_NONE_TIP: &str = "Silmek için en az bir çeviri seç";
+pub const DELETE_LANG_TIP: &str = "Bu çeviriyi sil";
+pub const DELETE_LANG_PARTIAL: &str = "tamamlanmamış";
+pub const DELETE_BODY_RECORD: &str =
+    "Videonun kaydı ve küçük resmi silinir. Video YouTube'da kalır.";
+pub const DELETE_BODY_SOME: &str = "Yalnız seçilen çeviriler silinir; video ve küçük resim kalır.";
+pub const DELETE_BODY_ALL: &str =
+    "Seçilen çeviriler ve küçük resim silinir. Video YouTube'da kalır; istersen yeniden çevrilir.";
+/// "“Başlık” için:" lead line of the delete dialog.
+pub fn delete_lead(title: &str) -> String {
+    format!("“{title}”")
+}
+/// "Türkçe (tamamlanmamış)" or just "Türkçe".
+pub fn delete_lang_row(code: &str, complete: bool) -> String {
+    if complete {
+        lang_name(code)
+    } else {
+        format!("{} ({DELETE_LANG_PARTIAL})", lang_name(code))
+    }
+}
 
 /// "n. sırada".
 pub fn queued_at(n: usize) -> String {

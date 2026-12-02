@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use eframe::egui::{self, Color32, ColorImage};
 use egui_kittest::Harness;
 
-use super::launcher::{Launcher, ListState};
+use super::launcher::{DeleteAsk, Launcher, ListState};
 use super::screens::library::{self, Env};
 use super::session::JobView;
 use super::shell::{self, QuotaSummary, ShellState};
@@ -20,9 +20,20 @@ enum Mode {
     Full,
     Empty,
     Loading,
+    /// A card's `⋯` menu open (Task 8).
+    CardMenu,
+    /// The İzle ⌄ menu open, with a clipboard offer.
+    WatchMenu,
+    /// The per-language delete dialog.
+    DeleteDialog,
 }
 
-const SIZES: [(u32, u32, &str, Mode); 5] = [
+const SIZES: [(u32, u32, &str, Mode); 10] = [
+    (1100, 760, "menu-card-1100.png", Mode::CardMenu),
+    (1100, 760, "watch-menu-1100.png", Mode::WatchMenu),
+    (700, 760, "watch-menu-700.png", Mode::WatchMenu),
+    (1100, 760, "delete-dialog-1100.png", Mode::DeleteDialog),
+    (700, 760, "delete-dialog-700.png", Mode::DeleteDialog),
     (1900, 1100, "library-1900.png", Mode::Full),
     (1100, 900, "library-1100.png", Mode::Full),
     (700, 900, "library-700.png", Mode::Full),
@@ -145,6 +156,8 @@ fn rows() -> (Vec<Listing>, Vec<JobView>) {
         r.channel_url = id.map(|i| format!("https://www.youtube.com/channel/{i}"));
     }
     rows[1].position_secs = 760;
+    rows[1].prev_langs = vec!["tr".to_string()];
+    rows[1].langs = vec![("de".to_string(), true), ("tr".to_string(), false)];
     rows[2].meta.as_mut().unwrap().title =
         "Bir sekiz bitlik işlemciyi sıfırdan yapmak: üçüncü bölüm, aritmetik mantık birimi ve kayıtçıklar".into();
     let jobs = vec![
@@ -211,7 +224,19 @@ fn ui_snapshots() {
                     } else {
                         ListState::Ready
                     };
-                    Launcher::for_snapshot(rows.clone(), thumbs, HashMap::new(), state)
+                    let mut l = Launcher::for_snapshot(rows.clone(), thumbs, HashMap::new(), state);
+                    match mode {
+                        Mode::CardMenu => l.menu_for = Some("bbbbbbbbbbb".to_string()),
+                        Mode::WatchMenu => {
+                            l.watch_open = true;
+                            l.set_clipboard_for_snapshot("rWqTvYb1mZk");
+                        }
+                        Mode::DeleteDialog => {
+                            l.confirm_delete = Some(DeleteAsk::for_row(&rows[1]));
+                        }
+                        _ => {}
+                    }
+                    l
                 });
                 // Like app.rs: the shell's sidebar, then a CentralPanel with
                 // the bg fill and no margin.
@@ -226,15 +251,21 @@ fn ui_snapshots() {
                     .frame(egui::Frame::new().fill(tokens.bg))
                     .show(&ctx, |ui| {
                         let langs = (None, None);
+                        let default_dir = ("en".to_string(), "tr".to_string());
                         let env = Env {
                             jobs: &jobs,
                             can_play: true,
                             langs: &langs,
+                            default_dir: &default_dir,
                         };
                         library::show(l, ui, &tokens, &env);
                     });
             });
-        harness.run();
+        if matches!(mode, Mode::CardMenu | Mode::WatchMenu | Mode::DeleteDialog) {
+            harness.run_steps(8);
+        } else {
+            harness.run();
+        }
         let img = harness.render().expect("render");
         img.save(dir.join(name)).expect("save png");
     }

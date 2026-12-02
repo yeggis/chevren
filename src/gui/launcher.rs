@@ -3,7 +3,7 @@
 //! their own threads; drawing only ever looks at finished results.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -69,38 +69,334 @@ pub struct CardStatus {
 /// Entries of a row's `⋯` menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuItem {
-    RestorePrev,
+    Resume,
+    Restart,
+    BackgroundTranslate,
     Retranslate,
     RewriteWhisper,
-    Delete,
+    RestorePrev,
+    Export,
     OpenFolder,
+    OpenYouTube,
+    OpenChannel,
+    Delete,
 }
 
 impl MenuItem {
-    pub(super) fn label(self) -> &'static str {
+    /// The label; `Resume` names the place ("12:40'tan sürdür").
+    pub(super) fn label(self, l: &Listing) -> String {
         match self {
-            MenuItem::RestorePrev => text::MENU_RESTORE_PREV,
+            MenuItem::Resume => text::resume_from(l.position_secs),
+            MenuItem::Restart => text::MENU_RESTART.into(),
+            MenuItem::BackgroundTranslate => text::MENU_BACKGROUND.into(),
+            MenuItem::Retranslate => text::MENU_RETRANSLATE.into(),
+            MenuItem::RewriteWhisper => text::MENU_REWRITE_WHISPER.into(),
+            MenuItem::RestorePrev => text::MENU_RESTORE_PREV.into(),
+            MenuItem::Export => text::MENU_EXPORT.into(),
+            MenuItem::OpenFolder => text::MENU_OPEN_FOLDER.into(),
+            MenuItem::OpenYouTube => text::MENU_YOUTUBE.into(),
+            MenuItem::OpenChannel => text::MENU_CHANNEL.into(),
+            MenuItem::Delete => text::MENU_DELETE.into(),
+        }
+    }
+
+    /// The fixed name used in the tooltip (`Resume` has a dynamic label).
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            MenuItem::Resume => text::CARD_RESUME,
+            MenuItem::Restart => text::MENU_RESTART,
+            MenuItem::BackgroundTranslate => text::MENU_BACKGROUND,
             MenuItem::Retranslate => text::MENU_RETRANSLATE,
             MenuItem::RewriteWhisper => text::MENU_REWRITE_WHISPER,
-            MenuItem::Delete => text::MENU_DELETE,
+            MenuItem::RestorePrev => text::MENU_RESTORE_PREV,
+            MenuItem::Export => text::MENU_EXPORT,
             MenuItem::OpenFolder => text::MENU_OPEN_FOLDER,
+            MenuItem::OpenYouTube => text::MENU_YOUTUBE,
+            MenuItem::OpenChannel => text::MENU_CHANNEL,
+            MenuItem::Delete => text::MENU_DELETE,
+        }
+    }
+
+    /// What the entry does (its tooltip).
+    pub(super) fn tip(self) -> &'static str {
+        match self {
+            MenuItem::Resume => text::MENU_RESUME_TIP,
+            MenuItem::Restart => text::MENU_RESTART_TIP,
+            MenuItem::BackgroundTranslate => text::MENU_BACKGROUND_TIP,
+            MenuItem::Retranslate => text::MENU_RETRANSLATE_TIP,
+            MenuItem::RewriteWhisper => text::MENU_REWRITE_TIP,
+            MenuItem::RestorePrev => text::MENU_RESTORE_TIP,
+            MenuItem::Export => text::MENU_EXPORT_TIP,
+            MenuItem::OpenFolder => text::MENU_OPEN_FOLDER_TIP,
+            MenuItem::OpenYouTube => text::MENU_YOUTUBE_TIP,
+            MenuItem::OpenChannel => text::MENU_CHANNEL_TIP,
+            MenuItem::Delete => text::MENU_DELETE_TIP,
+        }
+    }
+
+    /// Entries of different groups have a separator between them.
+    pub(super) fn group(self) -> u8 {
+        match self {
+            MenuItem::Resume
+            | MenuItem::Restart
+            | MenuItem::BackgroundTranslate
+            | MenuItem::Retranslate
+            | MenuItem::RewriteWhisper
+            | MenuItem::RestorePrev => 0,
+            MenuItem::Export | MenuItem::OpenFolder => 1,
+            MenuItem::OpenYouTube | MenuItem::OpenChannel => 2,
+            MenuItem::Delete => 3,
         }
     }
 }
 
-/// Which entries a row's menu offers: going back needs an earlier version.
-pub fn menu_items(has_prev: bool) -> Vec<MenuItem> {
-    let mut v = Vec::new();
-    if has_prev {
-        v.push(MenuItem::RestorePrev);
+/// Is every cached language complete (and is there one)?
+fn all_complete(l: &Listing) -> bool {
+    !l.langs.is_empty() && l.langs.iter().all(|(_, complete)| *complete)
+}
+
+/// The YouTube page of the row: the watch URL for a video id, the stored
+/// source when it is an https YouTube link; never a local file.
+pub fn youtube_url(l: &Listing) -> Option<String> {
+    if link::is_video_id(&l.id) {
+        return Some(link::watch_url(&l.id));
     }
-    v.extend([
-        MenuItem::Retranslate,
-        MenuItem::RewriteWhisper,
-        MenuItem::Delete,
-        MenuItem::OpenFolder,
-    ]);
+    l.meta
+        .as_ref()
+        .map(|m| m.source.clone())
+        .filter(|s| crate::cache::is_youtube_https(s))
+}
+
+/// The row's channel page, when it is an https YouTube link.
+pub fn channel_link(l: &Listing) -> Option<String> {
+    l.channel_url
+        .clone()
+        .filter(|u| crate::cache::is_youtube_https(u))
+}
+
+/// Which entries a row's menu offers, in the order they are drawn. Entries
+/// that start the player need one (`can_play`) and something to open;
+/// export needs a subtitle file; the links need to be known.
+pub fn menu_items(l: &Listing, can_play: bool) -> Vec<MenuItem> {
+    let openable = open_input(l).is_some();
+    let play = can_play && openable;
+    let mut v = Vec::new();
+    if play && l.position_secs > 0 {
+        v.push(MenuItem::Resume);
+    }
+    if play {
+        v.push(MenuItem::Restart);
+    }
+    if openable && !all_complete(l) {
+        v.push(MenuItem::BackgroundTranslate);
+    }
+    if play {
+        v.extend([MenuItem::Retranslate, MenuItem::RewriteWhisper]);
+        if prev_lang(l).is_some() {
+            v.push(MenuItem::RestorePrev);
+        }
+    }
+    if !l.langs.is_empty() {
+        v.push(MenuItem::Export);
+    }
+    v.push(MenuItem::OpenFolder);
+    if youtube_url(l).is_some() {
+        v.push(MenuItem::OpenYouTube);
+    }
+    if channel_link(l).is_some() {
+        v.push(MenuItem::OpenChannel);
+    }
+    v.push(MenuItem::Delete);
     v
+}
+
+/// The primary button of the link bar: playing is not possible everywhere.
+pub fn primary_label(can_play: bool) -> &'static str {
+    if can_play {
+        text::OPEN
+    } else {
+        text::TRANSLATE_ONLY
+    }
+}
+
+/// Seconds out of `m:ss`, `h:mm:ss` or plain seconds; `None` for anything
+/// else (empty, letters, minutes or seconds of 60 and over, over 100 hours).
+pub fn parse_clock(s: &str) -> Option<u64> {
+    const MAX: u64 = 100 * 3600 - 1;
+    let num = |p: &str, max_digits: usize| -> Option<u64> {
+        (!p.is_empty() && p.len() <= max_digits && p.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| p.parse().ok())
+            .flatten()
+    };
+    let parts: Vec<&str> = s.trim().split(':').collect();
+    let secs = match parts.as_slice() {
+        [s] => num(s, 6)?,
+        [m, s] => {
+            let (m, s) = (num(m, 4)?, num(s, 2)?);
+            (s < 60).then_some(m * 60 + s)?
+        }
+        [h, m, s] => {
+            let (h, m, s) = (num(h, 2)?, num(m, 2)?, num(s, 2)?);
+            (m < 60 && s < 60).then_some(h * 3600 + m * 60 + s)?
+        }
+        _ => return None,
+    };
+    (secs <= MAX).then_some(secs)
+}
+
+/// What a video's title becomes as a file name: characters no file system
+/// likes (`/ \ : * ? " < > |`, control characters) turn into spaces, runs of
+/// spaces collapse, dots and spaces at the ends go, at most 120 characters
+/// (and 200 bytes). Never empty, never a Windows device name.
+pub fn export_file_stem(title: &str) -> String {
+    let spaced: String = title
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut stem = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    stem = stem.trim_matches(|c| c == '.' || c == ' ').to_string();
+    let mut out = String::new();
+    for c in stem.chars().take(120) {
+        if out.len() + c.len_utf8() > 200 {
+            break;
+        }
+        out.push(c);
+    }
+    let out = out.trim_matches(|c| c == '.' || c == ' ').to_string();
+    if out.is_empty() {
+        return "video".into();
+    }
+    let device = out.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|p| {
+            device.len() == 4
+                && device.starts_with(p)
+                && device.as_bytes()[3].is_ascii_digit()
+                && device.as_bytes()[3] != b'0'
+        });
+    if reserved { format!("{out}_") } else { out }
+}
+
+/// Where an exported subtitle goes: inside the Downloads folder, named after
+/// the title (`<title>.<lang>.srt`), with " (2)", " (3)"… when the name is
+/// taken. Without a Downloads folder it is an error: the home directory is
+/// never a fallback (`_home` stays in the signature to make that explicit).
+pub fn export_target(
+    downloads: Option<PathBuf>,
+    _home: Option<PathBuf>,
+    title: &str,
+    lang: &str,
+) -> Result<PathBuf, String> {
+    let dir = downloads.ok_or_else(|| text::EXPORT_NO_DOWNLOADS.to_string())?;
+    let stem = export_file_stem(title);
+    let lang: String = lang
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let lang = if lang.is_empty() { "x".into() } else { lang };
+    let mut n = 1;
+    loop {
+        let name = if n == 1 {
+            format!("{stem}.{lang}.srt")
+        } else {
+            format!("{stem} ({n}).{lang}.srt")
+        };
+        let path = dir.join(name);
+        if !path.exists() {
+            return Ok(path);
+        }
+        n += 1;
+        if n > 999 {
+            return Err(text::export_failed(text::ACTION_FAILED));
+        }
+    }
+}
+
+/// The Downloads folder, when the system has one that exists.
+pub fn downloads_dir() -> Option<PathBuf> {
+    directories::UserDirs::new()
+        .and_then(|u| u.download_dir().map(Path::to_path_buf))
+        .filter(|d| d.is_dir())
+}
+
+/// The language whose subtitles an export takes: a complete one first.
+pub fn export_lang(l: &Listing) -> Option<String> {
+    l.langs
+        .iter()
+        .find(|(_, complete)| *complete)
+        .or_else(|| l.langs.first())
+        .map(|(lang, _)| lang.clone())
+}
+
+/// The delete dialog: which video, and which languages are ticked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteAsk {
+    pub id: String,
+    pub title: String,
+    /// `(code, complete, ticked)`: all ticked at first.
+    pub langs: Vec<(String, bool, bool)>,
+}
+
+/// The title a row is shown and exported under.
+pub fn row_title(l: &Listing) -> String {
+    l.meta
+        .as_ref()
+        .map(|m| m.title.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(text::UNTITLED)
+        .to_string()
+}
+
+impl DeleteAsk {
+    pub fn for_row(l: &Listing) -> DeleteAsk {
+        DeleteAsk {
+            id: l.id.clone(),
+            title: row_title(l),
+            langs: l
+                .langs
+                .iter()
+                .map(|(lang, complete)| (lang.clone(), *complete, true))
+                .collect(),
+        }
+    }
+
+    /// What confirming does: the whole video when nothing is cached or every
+    /// language is ticked, else just the ticked languages; `None` when
+    /// nothing is ticked.
+    pub fn outcome(&self) -> Option<DeleteWhat> {
+        if self.langs.iter().all(|(_, _, on)| *on) {
+            return Some(DeleteWhat::Video);
+        }
+        let ticked: Vec<String> = self
+            .langs
+            .iter()
+            .filter(|(_, _, on)| *on)
+            .map(|(l, _, _)| l.clone())
+            .collect();
+        (!ticked.is_empty()).then_some(DeleteWhat::Langs(ticked))
+    }
+}
+
+/// The outcome of a confirmed delete dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteWhat {
+    Video,
+    Langs(Vec<String>),
+}
+
+/// A line shown at the bottom of the library for a few seconds, with an
+/// optional "Klasörü aç" button.
+pub(super) struct Notice {
+    pub text: String,
+    pub folder: Option<PathBuf>,
+    /// Frame time of the first draw; the notice ends a few seconds later.
+    pub shown_at: Option<f64>,
 }
 
 fn with_percent(label: &str, pct: Option<u8>) -> String {
@@ -245,6 +541,8 @@ enum Msg {
     List(u64, Result<Vec<Listing>, ()>),
     Thumb(String, Option<egui::ColorImage>),
     Avatar(String, Option<egui::ColorImage>),
+    /// An export finished: the file written, or why not.
+    Exported(Result<PathBuf, String>),
 }
 
 #[derive(PartialEq)]
@@ -396,7 +694,7 @@ pub struct Launcher {
     pub(super) job_ids: Vec<String>,
     clip: Arc<Clip>,
     pub(super) error: Option<String>,
-    pub(super) confirm_delete: Option<String>,
+    pub(super) confirm_delete: Option<DeleteAsk>,
     pub(super) cache: Cache,
     pub(super) want_focus: bool,
     pub(super) filter: Filter,
@@ -409,6 +707,13 @@ pub struct Launcher {
     pub(super) swallow_click: bool,
     /// Focus the search field on its next frame.
     pub(super) want_search_focus: bool,
+    /// The İzle ⌄ menu is open.
+    pub(super) watch_open: bool,
+    /// The direction chosen in that menu for the next video (`None`: default).
+    pub(super) watch_dir: Option<(String, String)>,
+    /// The "Şuradan başla" field.
+    pub(super) start_text: String,
+    pub(super) notice: Option<Notice>,
 }
 
 impl Launcher {
@@ -437,6 +742,10 @@ impl Launcher {
             menu_for: None,
             swallow_click: false,
             want_search_focus: false,
+            watch_open: false,
+            watch_dir: None,
+            start_text: String::new(),
+            notice: None,
         };
         l.reload(ctx);
         l
@@ -476,8 +785,18 @@ impl Launcher {
             menu_for: None,
             swallow_click: false,
             want_search_focus: false,
+            watch_open: false,
+            watch_dir: None,
+            start_text: String::new(),
+            notice: None,
             avatars,
         }
+    }
+
+    /// Pretends the clipboard holds this video (headless snapshots only).
+    #[cfg(all(test, feature = "ui-snapshots"))]
+    pub(super) fn set_clipboard_for_snapshot(&self, id: &str) {
+        *self.clip.id.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.to_string());
     }
 
     /// The thumbnail worker is asked for a card's picture once.
@@ -543,6 +862,24 @@ impl Launcher {
                     self.avatars.insert(id, tex);
                 }
                 Msg::Avatar(_, None) => {}
+                Msg::Exported(Ok(path)) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.notice = Some(Notice {
+                        text: text::export_saved(&name),
+                        folder: path.parent().map(Path::to_path_buf),
+                        shown_at: None,
+                    });
+                }
+                Msg::Exported(Err(why)) => {
+                    self.notice = Some(Notice {
+                        text: text::export_failed(&why),
+                        folder: None,
+                        shown_at: None,
+                    });
+                }
                 Msg::Thumb(id, img) => {
                     let tex =
                         img.map(|i| ctx.load_texture(format!("thumb-{id}"), i, Default::default()));
@@ -558,6 +895,35 @@ impl Launcher {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Shows a line from the session (a translate-only request that named no
+    /// video, …) as a short note.
+    pub fn notify(&mut self, message: String) {
+        self.notice = Some(Notice {
+            text: message,
+            folder: None,
+            shown_at: None,
+        });
+    }
+
+    /// Saves a video's subtitles to the Downloads folder, off the UI thread;
+    /// the answer comes back as a note (`Kaydedildi · …` or the reason).
+    pub(super) fn export(&self, ctx: &egui::Context, id: &str, lang: &str, title: &str) {
+        let (tx, ctx, cache) = (self.tx.clone(), ctx.clone(), self.cache.clone());
+        let (id, lang, title) = (id.to_string(), lang.to_string(), title.to_string());
+        std::thread::spawn(move || {
+            let home = directories::UserDirs::new().map(|u| u.home_dir().to_path_buf());
+            let res = export_target(downloads_dir(), home, &title, &lang).and_then(|out| {
+                cache
+                    .export(&id, &lang, &out)
+                    .map(|()| out)
+                    .map_err(|e| e.to_string())
+            });
+            if tx.send(Msg::Exported(res)).is_ok() {
+                ctx.request_repaint();
+            }
+        });
     }
 
     /// The session's answer to a delete request.
@@ -777,21 +1143,194 @@ mod tests {
         }
     }
 
+    fn watched_row() -> Listing {
+        let mut l = listing(&[("tr", false)], None);
+        l.position_secs = 760;
+        l
+    }
+
     #[test]
-    fn menu_offers_going_back_only_with_an_earlier_version() {
-        assert!(!menu_items(false).contains(&MenuItem::RestorePrev));
-        assert_eq!(menu_items(true)[0], MenuItem::RestorePrev);
-        for has in [false, true] {
-            let m = menu_items(has);
-            for i in [
-                MenuItem::Retranslate,
-                MenuItem::RewriteWhisper,
-                MenuItem::Delete,
-                MenuItem::OpenFolder,
-            ] {
-                assert!(m.contains(&i));
-            }
+    fn menu_hides_play_items_without_player() {
+        let mut l = watched_row();
+        l.prev_langs = vec!["tr".into()];
+        let m = menu_items(&l, false);
+        for gone in [
+            MenuItem::Resume,
+            MenuItem::Restart,
+            MenuItem::Retranslate,
+            MenuItem::RewriteWhisper,
+            MenuItem::RestorePrev,
+        ] {
+            assert!(!m.contains(&gone), "{gone:?}");
         }
+        assert!(m.contains(&MenuItem::BackgroundTranslate));
+        assert!(m.contains(&MenuItem::Delete));
+        assert!(menu_items(&l, true).contains(&MenuItem::Resume));
+    }
+
+    #[test]
+    fn menu_order_and_conditions() {
+        use MenuItem::*;
+        // Watched, unfinished, with an earlier version, channel known.
+        let mut l = watched_row();
+        l.prev_langs = vec!["tr".into()];
+        l.channel_url = Some("https://www.youtube.com/channel/UCabc".into());
+        assert_eq!(
+            menu_items(&l, true),
+            [
+                Resume,
+                Restart,
+                BackgroundTranslate,
+                Retranslate,
+                RewriteWhisper,
+                RestorePrev,
+                Export,
+                OpenFolder,
+                OpenYouTube,
+                OpenChannel,
+                Delete
+            ]
+        );
+        // Finished, never played: no resume, nothing to translate in the
+        // background, no earlier version.
+        let done = listing(&[("tr", true)], None);
+        assert_eq!(
+            menu_items(&done, true),
+            [
+                Restart,
+                Retranslate,
+                RewriteWhisper,
+                Export,
+                OpenFolder,
+                OpenYouTube,
+                Delete
+            ]
+        );
+        // Nothing cached: no export.
+        assert!(!menu_items(&listing(&[], None), true).contains(&Export));
+    }
+
+    #[test]
+    fn menu_offers_channel_and_youtube_only_when_known() {
+        // A local file: no YouTube page, no channel.
+        let mut local = listing(&[("tr", true)], None);
+        local.id = "local-1234".into();
+        local.meta.as_mut().unwrap().source = "/tmp/a.mp4".into();
+        let m = menu_items(&local, true);
+        assert!(!m.contains(&MenuItem::OpenYouTube));
+        assert!(!m.contains(&MenuItem::OpenChannel));
+        // A YouTube video with a channel: both.
+        let mut yt = listing(&[("tr", true)], None);
+        yt.channel_url = Some("https://www.youtube.com/channel/UCabc".into());
+        let m = menu_items(&yt, true);
+        assert!(m.contains(&MenuItem::OpenYouTube) && m.contains(&MenuItem::OpenChannel));
+        // A channel link that is not https YouTube is not offered.
+        yt.channel_url = Some("http://evil.example/channel/x".into());
+        assert!(!menu_items(&yt, true).contains(&MenuItem::OpenChannel));
+        // A local row whose stored source is a YouTube link still opens it.
+        local.meta.as_mut().unwrap().source = "https://www.youtube.com/watch?v=abc".into();
+        assert!(menu_items(&local, true).contains(&MenuItem::OpenYouTube));
+    }
+
+    #[test]
+    fn export_target_falls_back_and_reports() {
+        let tmp = std::env::temp_dir().join(format!("chevren-export-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        // No Downloads folder is an error, never the home directory.
+        assert_eq!(
+            export_target(None, Some("/home/u".into()), "t", "tr"),
+            Err(text::EXPORT_NO_DOWNLOADS.to_string())
+        );
+        let p = export_target(Some(tmp.clone()), None, "a/b:c", "tr").unwrap();
+        assert_eq!(p.file_name().unwrap(), "a b c.tr.srt");
+        // A taken name gets " (2)", then " (3)".
+        std::fs::write(&p, b"x").unwrap();
+        let p2 = export_target(Some(tmp.clone()), None, "a/b:c", "tr").unwrap();
+        assert_eq!(p2.file_name().unwrap(), "a b c (2).tr.srt");
+        std::fs::write(&p2, b"x").unwrap();
+        let p3 = export_target(Some(tmp.clone()), None, "a/b:c", "tr").unwrap();
+        assert_eq!(p3.file_name().unwrap(), "a b c (3).tr.srt");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn export_target_stays_inside_downloads() {
+        let dir = std::env::temp_dir().join("chevren-dl-inside");
+        for title in [
+            "../../x",
+            "..",
+            "/etc/passwd",
+            "..\\..\\win",
+            "a\0b",
+            "C:\\Windows\\x",
+            "",
+            "   ",
+        ] {
+            let p = export_target(Some(dir.clone()), None, title, "tr").unwrap();
+            assert_eq!(p.parent(), Some(dir.as_path()), "{title:?}");
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(
+                !name.contains(['/', '\\']) && !name.starts_with('.'),
+                "{name}"
+            );
+        }
+        // The language code cannot climb out either.
+        let p = export_target(Some(dir.clone()), None, "t", "../x").unwrap();
+        assert_eq!(p.parent(), Some(dir.as_path()));
+    }
+
+    #[test]
+    fn export_file_stem_is_safe_and_short() {
+        assert_eq!(export_file_stem("a/b:c"), "a b c");
+        assert_eq!(export_file_stem("  many   spaces  "), "many spaces");
+        assert_eq!(export_file_stem("q?\"x\"<y>|z*"), "q x y z");
+        assert_eq!(export_file_stem("tab\there\nnl"), "tab here nl");
+        assert_eq!(export_file_stem(""), "video");
+        assert_eq!(export_file_stem("..."), "video");
+        assert_eq!(export_file_stem("CON"), "CON_");
+        assert_eq!(export_file_stem("com1"), "com1_");
+        assert_eq!(export_file_stem("com0"), "com0");
+        let long = "ş".repeat(300);
+        let s = export_file_stem(&long);
+        assert!(s.chars().count() <= 120 && s.len() <= 200);
+        // The name with its suffix fits a 255-byte file name.
+        assert!(s.len() + ".tr.srt".len() + " (999)".len() <= 255);
+    }
+
+    #[test]
+    fn primary_label_on_windows_is_cevir() {
+        assert_eq!(primary_label(false), "Çevir");
+        assert_eq!(primary_label(true), "İzle");
+    }
+
+    #[test]
+    fn clock_field_parses_minutes_and_seconds() {
+        assert_eq!(parse_clock("12:40"), Some(760));
+        assert_eq!(parse_clock("0:00"), Some(0));
+        assert_eq!(parse_clock(" 1:02:03 "), Some(3723));
+        assert_eq!(parse_clock("90"), Some(90));
+        assert_eq!(parse_clock("75:00"), Some(4500));
+        for bad in [
+            "", " ", "a", "1:60", "1:2:3:4", "1:-5", "1:", ":30", "1:2:70", "-1", "1.5",
+        ] {
+            assert_eq!(parse_clock(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn delete_outcome_follows_the_ticks() {
+        let l = listing(&[("en", true), ("tr", true)], None);
+        let mut ask = DeleteAsk::for_row(&l);
+        assert_eq!(ask.outcome(), Some(DeleteWhat::Video));
+        ask.langs[0].2 = false;
+        assert_eq!(ask.outcome(), Some(DeleteWhat::Langs(vec!["tr".into()])));
+        ask.langs[1].2 = false;
+        assert_eq!(ask.outcome(), None);
+        // Nothing cached: the video record goes.
+        assert_eq!(
+            DeleteAsk::for_row(&listing(&[], None)).outcome(),
+            Some(DeleteWhat::Video)
+        );
     }
 
     #[test]
