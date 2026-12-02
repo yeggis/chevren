@@ -18,7 +18,6 @@ use crate::cache::{Cache, JobState, Listing};
 use crate::events::percent;
 use crate::link;
 
-const COLUMN_W: f32 = 720.0;
 /// Corner of a card's thumbnail (5a: 4/6/10/12).
 const THUMB_RADIUS: f32 = 6.0;
 
@@ -64,6 +63,15 @@ impl CardButton {
             CardButton::Cancel => text::CARD_CANCEL,
         }
     }
+
+    fn icon(self) -> &'static str {
+        use egui_phosphor::regular as ph;
+        match self {
+            CardButton::Pause => ph::PAUSE,
+            CardButton::Resume => ph::PLAY,
+            CardButton::Cancel => ph::X,
+        }
+    }
 }
 
 /// A card's status line and the buttons beside it.
@@ -71,6 +79,10 @@ impl CardButton {
 pub struct CardStatus {
     pub text: String,
     pub buttons: &'static [CardButton],
+    /// The video is being translated right now (the one live accent).
+    pub live: bool,
+    /// The text is `Hata: <reason>`.
+    pub failed: bool,
 }
 
 /// Entries of a row's `⋯` menu.
@@ -159,7 +171,14 @@ pub fn card_status(l: &Listing, job: Option<&JobView>) -> CardStatus {
             None => (text::CARD_READY.to_string(), &[]),
         },
     };
-    CardStatus { text, buttons }
+    let live = matches!(job, Some(j) if j.state == JobState::Running);
+    let failed = matches!(job, Some(j) if j.state == JobState::Failed);
+    CardStatus {
+        text,
+        buttons,
+        live,
+        failed,
+    }
 }
 
 /// Translated fraction of the thumbnail line, and whether it is still being
@@ -489,43 +508,25 @@ impl Launcher {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let full_w = ui.available_width();
-                let side = ((full_w - COLUMN_W) / 2.0).max(24.0);
-                ui.horizontal_top(|ui| {
-                    ui.add_space(side);
-                    ui.vertical(|ui| {
-                        ui.set_width(COLUMN_W.min(ui.available_width() - side));
-                        ui.add_space(16.0);
-                        // Right-top: the model in use, quietly.
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(text::SETTINGS)
-                                            .text_style(TextStyle::Small)
-                                            .color(t.text2),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
-                            {
-                                action = Some(Action::Settings);
-                            }
-                            let label = model.unwrap_or(text::NO_MODEL);
-                            ui.label(
-                                RichText::new(label)
-                                    .text_style(TextStyle::Small)
-                                    .color(t.text2),
-                            );
-                        });
-                        ui.add_space(16.0);
-                        if let Some(a) = self.link_field(ui, &ctx, t) {
-                            action = Some(a);
-                        }
-                    });
+                let (left, w) = grid::column(full_w);
+                let origin = ui.cursor().min;
+                let col = egui::Rect::from_min_size(
+                    pos2(origin.x + left, origin.y),
+                    vec2(w, f32::INFINITY),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(col), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add_space(24.0);
+                    if let Some(a) = self.header(ui, t, model) {
+                        action = Some(a);
+                    }
+                    if let Some(a) = self.header_note(ui, t) {
+                        action = Some(a);
+                    }
+                    ui.add_space(32.0);
+                    self.grid(ui, t, w, &rows, jobs, &mut action, &mut delete_ask);
+                    ui.add_space(32.0);
                 });
-                ui.add_space(32.0);
-                self.grid(ui, t, full_w, &rows, jobs, &mut action, &mut delete_ask);
-                ui.add_space(32.0);
             });
         self.rows = rows;
 
@@ -547,48 +548,92 @@ impl Launcher {
         }
     }
 
-    fn link_field(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens) -> Option<Action> {
+    /// One row of 40 px: link field, İzle, model, Ayarlar. The field's left
+    /// edge is the column's left edge, Ayarlar' right edge its right edge.
+    fn header(&mut self, ui: &mut egui::Ui, t: &Tokens, model: Option<&str>) -> Option<Action> {
         let mut action = None;
         let clip_id = self.clipboard_id();
-        ui.horizontal(|ui| {
-            let w = ui.available_width() - 72.0 - ui.spacing().item_spacing.x;
-            let edit = ui.add_sized(
-                [w, 40.0],
-                egui::TextEdit::singleline(&mut self.input)
-                    .hint_text(text::URL_HINT)
-                    .vertical_align(egui::Align::Center)
-                    .margin(egui::Margin::symmetric(12, 10)),
-            );
-            if self.want_focus && self.confirm_delete.is_none() {
-                edit.request_focus();
-                self.want_focus = false;
-            }
-            if edit.changed() {
-                self.error = None;
-            }
-            let go = ui.add_sized(
-                [72.0, 40.0],
-                egui::Button::new(RichText::new(text::OPEN).color(t.bg)).fill(t.text),
-            );
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if go.clicked() || enter {
-                let typed = self.input.trim().to_string();
-                if typed.is_empty() {
-                    if let Some(id) = &clip_id {
-                        action = Some(open(link::watch_url(id), 0));
+        let w = ui.available_width();
+        ui.allocate_ui_with_layout(
+            vec2(w, 40.0),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                // Settings: no frame, no padding, so its edge is the column's.
+                ui.scope(|ui| {
+                    ui.spacing_mut().button_padding = vec2(0.0, 0.0);
+                    let v = ui.visuals_mut();
+                    v.override_text_color = None;
+                    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, t.text2);
+                    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, t.text);
+                    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, t.text);
+                    let btn = egui::Button::new(
+                        RichText::new(text::SETTINGS).text_style(TextStyle::Small),
+                    )
+                    .frame(false);
+                    if ui.add(btn).clicked() {
+                        action = Some(Action::Settings);
                     }
-                } else if let Some(r) = single::parse_line(&typed) {
-                    self.input.clear();
-                    self.error = None;
-                    action = Some(open(r.url, r.start_secs));
-                } else {
-                    self.error = Some(text::BAD_LINK.to_string());
-                }
-                if action.is_none() {
+                });
+                ui.add_space(12.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(200.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(model.unwrap_or(text::NO_MODEL))
+                                .text_style(TextStyle::Small)
+                                .color(t.text2),
+                        )
+                        .truncate(),
+                    );
+                });
+                ui.add_space(24.0);
+                let go = ui.add_sized(
+                    [72.0, 40.0],
+                    egui::Button::new(RichText::new(text::OPEN).color(t.bg)).fill(t.text),
+                );
+                ui.add_space(8.0);
+                let edit = ui.add_sized(
+                    [ui.available_width(), 40.0],
+                    egui::TextEdit::singleline(&mut self.input)
+                        .hint_text(text::URL_HINT)
+                        .vertical_align(egui::Align::Center)
+                        .margin(egui::Margin::symmetric(12, 10)),
+                );
+                if self.want_focus && self.confirm_delete.is_none() {
                     edit.request_focus();
+                    self.want_focus = false;
                 }
-            }
-        });
+                if edit.changed() {
+                    self.error = None;
+                }
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if go.clicked() || enter {
+                    let typed = self.input.trim().to_string();
+                    if typed.is_empty() {
+                        if let Some(id) = &clip_id {
+                            action = Some(open(link::watch_url(id), 0));
+                        }
+                    } else if let Some(r) = single::parse_line(&typed) {
+                        self.input.clear();
+                        self.error = None;
+                        action = Some(open(r.url, r.start_secs));
+                    } else {
+                        self.error = Some(text::BAD_LINK.to_string());
+                    }
+                    if action.is_none() {
+                        edit.request_focus();
+                    }
+                }
+            },
+        );
+        action
+    }
+
+    /// The error or clipboard line, 4 px under the header.
+    fn header_note(&mut self, ui: &mut egui::Ui, t: &Tokens) -> Option<Action> {
+        let mut action = None;
+        let clip_id = self.clipboard_id();
         if let Some(e) = &self.error {
             ui.add_space(4.0);
             ui.label(RichText::new(e).color(t.danger));
@@ -610,53 +655,55 @@ impl Launcher {
                 action = Some(open(link::watch_url(&id), 0));
             }
         }
-        let _ = ctx;
         action
     }
 
+    /// The "Son izlenenler" block. `w` is the content column's width; every
+    /// edge starts at the column's left.
     #[allow(clippy::too_many_arguments)]
     fn grid(
         &mut self,
         ui: &mut egui::Ui,
         t: &Tokens,
-        full_w: f32,
+        w: f32,
         rows: &[Listing],
         jobs: &[JobView],
         action: &mut Option<Action>,
         delete_ask: &mut Option<String>,
     ) {
-        ui.horizontal(|ui| {
-            ui.add_space(grid::MARGIN);
-            ui.label(text::section(text::RECENT));
-        });
-        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.label(text::section(text::RECENT));
+        ui.add_space(12.0);
+        let (cols, card_w) = grid::layout(w);
         if rows.is_empty() {
-            let (msg, color) = match self.state {
-                ListState::Loading => (text::RECENT_LOADING, t.text2),
-                ListState::Failed => (text::RECENT_FAILED, t.danger),
-                ListState::Ready => (text::RECENT_EMPTY, t.text2),
-            };
-            // Placeholder cards under the message while the list is read.
-            ui.horizontal(|ui| {
-                ui.add_space(grid::MARGIN);
-                ui.label(RichText::new(msg).color(color));
-            });
+            match self.state {
+                ListState::Loading => {
+                    ui.label(RichText::new(text::RECENT_LOADING).color(t.text2));
+                    ui.add_space(12.0);
+                    skeleton_row(ui, t, cols, card_w);
+                }
+                ListState::Failed => {
+                    ui.label(RichText::new(text::RECENT_FAILED).color(t.danger));
+                }
+                ListState::Ready => {
+                    ui.scope(|ui| {
+                        ui.set_max_width(560.0_f32.min(w));
+                        ui.label(RichText::new(text::RECENT_EMPTY).color(t.text2));
+                    });
+                }
+            }
             return;
         }
-        let (cols, card_w) = grid::layout(full_w);
-        let title_h = 2.0 * ui.fonts(|f| f.row_height(&TextStyle::Button.resolve(ui.style())));
-        let thumb_h = card_w * 9.0 / 16.0;
-        let card_h = thumb_h + 6.0 + title_h + 4.0 + grid::BTN_H;
-        ui.spacing_mut().item_spacing.y = 0.0;
+        let card_h = grid::card_height(card_w);
         for chunk in rows.chunks(cols) {
-            let (row, _) = ui.allocate_exact_size(vec2(full_w, card_h), Sense::hover());
+            let (row, _) = ui.allocate_exact_size(vec2(w, card_h), Sense::hover());
             ui.add_space(grid::GAP_Y);
             // Off screen rows cost nothing: no drawing, no thumbnail.
             if !ui.is_rect_visible(row) {
                 continue;
             }
             for (i, l) in chunk.iter().enumerate() {
-                let x = row.left() + grid::MARGIN + i as f32 * (card_w + grid::GAP_X);
+                let x = row.left() + i as f32 * (card_w + grid::GAP_X);
                 let rect = egui::Rect::from_min_size(pos2(x, row.top()), vec2(card_w, card_h));
                 let job = jobs.iter().find(|j| j.video_id == l.id);
                 self.card(ui, t, l, job, rect, action, delete_ask);
@@ -695,55 +742,72 @@ impl Launcher {
             egui::Rect::from_min_size(rect.min, vec2(rect.width(), rect.width() * 9.0 / 16.0));
         self.paint_thumb(ui, t, l, job, thumb, resp.hovered());
 
+        // Title: two lines at most, the room for both is always kept.
         let body = TextStyle::Button.resolve(ui.style());
-        let small = TextStyle::Small.resolve(ui.style());
-        let mut lj = egui::text::LayoutJob::simple(title, body, t.text, rect.width());
+        let mut lj = egui::text::LayoutJob::simple(title.clone(), body, t.text, rect.width());
         lj.wrap.max_rows = 2;
         lj.wrap.overflow_character = Some('…');
         let g = ui.fonts(|f| f.layout_job(lj));
-        ui.painter()
-            .galley(pos2(rect.left(), thumb.bottom() + 6.0), g, t.text);
+        let title_rect = egui::Rect::from_min_size(
+            pos2(rect.left(), thumb.bottom() + grid::CARD_GAP),
+            vec2(rect.width(), grid::TITLE_H),
+        );
+        let cut = g.elided;
+        ui.painter().galley(title_rect.min, g, t.text);
+        if cut {
+            ui.interact(title_rect, ui.id().with(("title", &l.id)), Sense::hover())
+                .on_hover_text(title);
+        }
 
-        // Status row: text left, buttons right, `⋯` last.
+        // Status row: text left, icon buttons right, `⋯` last.
         let status = card_status(l, job);
-        let y = rect.bottom() - grid::BTN_H;
-        let probe = one_line(ui, &status.text, small.clone(), t.text2, f32::INFINITY);
-        let (text_max, _) = grid::status_row(rect.width(), probe.size().x, status.buttons);
-        if text_max > 0.0 {
-            let g = one_line(ui, &status.text, small.clone(), t.text2, text_max);
-            let ty = y + (grid::BTN_H - g.size().y) / 2.0;
-            ui.painter().galley(pos2(rect.left(), ty), g, t.text2);
-        }
-        let mut x = rect.right() - grid::MENU_W;
-        let menu_rect = egui::Rect::from_min_size(pos2(x, y), vec2(grid::MENU_W, grid::BTN_H));
-        // A fixed-size button: `menu_button` sizes itself to its padding and
-        // spilled past the card's right edge.
-        let menu_btn = egui::Button::new(
-            RichText::new(egui_phosphor::regular::DOTS_THREE)
-                .family(egui::FontFamily::Name(super::theme::ICON_FAMILY.into()))
-                .size(20.0),
-        )
-        .min_size(menu_rect.size());
-        // Tight padding so the fixed sizes hold; restored after the buttons.
-        let padding = ui.spacing().button_padding;
-        ui.spacing_mut().button_padding = vec2(6.0, 4.0);
-        let menu_resp = ui.put(menu_rect, menu_btn);
-        menu_resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text::MENU_MORE)
-        });
-        egui::Popup::menu(&menu_resp).show(|ui| self.menu(ui, l, action, delete_ask));
+        let y = rect.bottom() - grid::ROW_H;
+        let (text_max, _) = grid::status_row(rect.width(), status.buttons.len());
+        self.status_text(ui, t, &status, pos2(rect.left(), y), text_max, &l.id);
+
         let mut clicked = None;
-        for b in status.buttons.iter().rev() {
-            x -= grid::BTN_GAP + grid::BTN_W;
-            let r = egui::Rect::from_min_size(pos2(x, y), vec2(grid::BTN_W, grid::BTN_H));
-            let btn = egui::Button::new(RichText::new(b.label()).text_style(TextStyle::Small))
-                .wrap_mode(egui::TextWrapMode::Truncate)
-                .min_size(r.size());
-            if ui.put(r, btn).clicked() {
-                clicked = Some(*b);
-            }
-        }
-        ui.spacing_mut().button_padding = padding;
+        let menu_resp = ui
+            .scope(|ui| {
+                let v = ui.visuals_mut();
+                v.override_text_color = None;
+                for (wv, fg) in [
+                    (&mut v.widgets.inactive, t.text2),
+                    (&mut v.widgets.hovered, t.text),
+                    (&mut v.widgets.active, t.text),
+                ] {
+                    wv.fg_stroke = Stroke::new(1.0_f32, fg);
+                    wv.corner_radius = egui::CornerRadius::same(6);
+                }
+                v.widgets.hovered.bg_fill = t.hover;
+                v.widgets.hovered.weak_bg_fill = t.hover;
+                v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, t.line);
+                v.widgets.active.bg_stroke = Stroke::new(1.0_f32, t.line);
+                ui.spacing_mut().button_padding = vec2(6.0, 6.0);
+                let mut x = rect.right() - grid::ICON_BTN;
+                let menu_rect =
+                    egui::Rect::from_min_size(pos2(x, y), vec2(grid::ICON_BTN, grid::ICON_BTN));
+                let menu_resp = ui
+                    .put(menu_rect, icon_button(egui_phosphor::regular::DOTS_THREE))
+                    .on_hover_text(text::MENU_MORE);
+                menu_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text::MENU_MORE)
+                });
+                for b in status.buttons.iter().rev() {
+                    x -= grid::ICON_GAP + grid::ICON_BTN;
+                    let r =
+                        egui::Rect::from_min_size(pos2(x, y), vec2(grid::ICON_BTN, grid::ICON_BTN));
+                    let resp = ui.put(r, icon_button(b.icon())).on_hover_text(b.label());
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, b.label())
+                    });
+                    if resp.clicked() {
+                        clicked = Some(*b);
+                    }
+                }
+                menu_resp
+            })
+            .inner;
+        egui::Popup::menu(&menu_resp).show(|ui| self.menu(ui, l, action, delete_ask));
         if let Some(b) = clicked {
             *action = Some(Action::Card(b, l.id.clone()));
         } else if resp.clicked()
@@ -756,6 +820,52 @@ impl Launcher {
                 refresh: false,
                 refresh_whisper: false,
             });
+        }
+    }
+
+    /// The status text, vertically centred in its 28 px row. Only an error's
+    /// reason may be cut (the full text is then in its tooltip).
+    fn status_text(
+        &self,
+        ui: &egui::Ui,
+        t: &Tokens,
+        status: &CardStatus,
+        at: egui::Pos2,
+        max_w: f32,
+        id: &str,
+    ) {
+        let font = text::label_style().resolve(ui.style());
+        let mut job = egui::text::LayoutJob::default();
+        let fmt = |color| egui::text::TextFormat::simple(font.clone(), color);
+        let mut x = at.x;
+        let mut max_w = max_w;
+        if status.failed {
+            let head = format!("{}:", text::CARD_ERROR);
+            let rest = status.text[head.len()..].to_string();
+            job.append(&head, 0.0, fmt(t.danger));
+            job.append(&rest, 0.0, fmt(t.text2));
+            // A small filled dot in front.
+            let c = pos2(at.x + 3.0, at.y + grid::ROW_H / 2.0);
+            ui.painter().circle_filled(c, 3.0, t.danger);
+            x += 12.0;
+            max_w = (max_w - 12.0).max(0.0);
+        } else {
+            let color = if status.live { t.text } else { t.text2 };
+            job.append(&status.text, 0.0, fmt(color));
+        }
+        job.wrap = egui::text::TextWrapping {
+            max_width: max_w,
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        let g = ui.fonts(|f| f.layout_job(job));
+        let pos = pos2(x, at.y + (grid::ROW_H - g.size().y) / 2.0);
+        let rect = egui::Rect::from_min_size(pos, g.size());
+        ui.painter().galley(pos, g, t.text2);
+        if status.failed {
+            ui.interact(rect, ui.id().with(("status", id)), Sense::hover())
+                .on_hover_text(&status.text);
         }
     }
 
@@ -784,13 +894,13 @@ impl Launcher {
             let g = p.layout_no_wrap(fmt_duration(d), font, Color32::WHITE);
             let chip = egui::Rect::from_min_size(
                 pos2(
-                    r.right() - 6.0 - g.size().x - 8.0,
-                    r.bottom() - 12.0 - g.size().y - 4.0,
+                    r.right() - 8.0 - g.size().x - 12.0,
+                    r.bottom() - 10.0 - g.size().y - 4.0,
                 ),
-                g.size() + vec2(8.0, 4.0),
+                g.size() + vec2(12.0, 4.0),
             );
             p.rect_filled(chip, 4.0, Color32::from_black_alpha(190));
-            p.galley(chip.min + vec2(4.0, 2.0), g, Color32::WHITE);
+            p.galley(chip.min + vec2(6.0, 2.0), g, Color32::WHITE);
         }
         // Translated part: a plain 2 px line; still translating: dashed.
         let (f, translating) = coverage(l, job);
@@ -897,6 +1007,36 @@ impl Launcher {
     }
 }
 
+/// A card's square icon button: bare until hovered.
+fn icon_button(icon: &str) -> egui::Button<'_> {
+    egui::Button::new(
+        RichText::new(icon)
+            .family(egui::FontFamily::Name(super::theme::ICON_FAMILY.into()))
+            .size(16.0),
+    )
+    .frame_when_inactive(false)
+    .min_size(vec2(grid::ICON_BTN, grid::ICON_BTN))
+}
+
+/// One row of grey placeholder cards while the list is read.
+fn skeleton_row(ui: &mut egui::Ui, t: &Tokens, cols: usize, card_w: f32) {
+    let h = grid::card_height(card_w);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    let p = ui.painter();
+    for i in 0..cols {
+        let x = row.left() + i as f32 * (card_w + grid::GAP_X);
+        let thumb =
+            egui::Rect::from_min_size(pos2(x, row.top()), vec2(card_w, card_w * 9.0 / 16.0));
+        p.rect_filled(thumb, THUMB_RADIUS, t.surface);
+        let ty = thumb.bottom() + grid::CARD_GAP;
+        let title = egui::Rect::from_min_size(pos2(x, ty), vec2(card_w * 0.7, 14.0));
+        p.rect_filled(title, 4.0, t.surface);
+        let sy = row.bottom() - grid::ROW_H + (grid::ROW_H - 13.0) / 2.0;
+        let status = egui::Rect::from_min_size(pos2(x, sy), vec2(96.0, 13.0));
+        p.rect_filled(status, 4.0, t.surface);
+    }
+}
+
 fn open(url: String, start_secs: u64) -> Action {
     Action::Open {
         input: url,
@@ -904,24 +1044,6 @@ fn open(url: String, start_secs: u64) -> Action {
         refresh: false,
         refresh_whisper: false,
     }
-}
-
-/// One line, cut with an ellipsis instead of wrapping.
-fn one_line(
-    ui: &egui::Ui,
-    s: &str,
-    font: egui::FontId,
-    color: Color32,
-    max_w: f32,
-) -> Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(s.to_string(), font, color);
-    job.wrap = egui::text::TextWrapping {
-        max_width: max_w,
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('…'),
-    };
-    ui.fonts(|f| f.layout_job(job))
 }
 
 fn decode_thumbnail(path: &Path) -> Option<egui::ColorImage> {
@@ -1054,6 +1176,45 @@ mod tests {
         );
         part.duration_secs = None;
         assert_eq!(card_status(&part, None).text, "Duraklatıldı");
+    }
+
+    /// Every status label, with the widest percent, fits the text room a 240 px
+    /// card leaves beside its icon buttons: no label is ever cut.
+    #[test]
+    fn status_labels_fit_the_smallest_card() {
+        let ctx = egui::Context::default();
+        super::super::theme::install(&ctx, true);
+        let mut checked = 0;
+        let _ = ctx.run(Default::default(), |ctx| {
+            let font = text::label_style().resolve(&ctx.style());
+            let l = listing(&[("tr", false)], None);
+            let mut all: Vec<CardStatus> = Vec::new();
+            for state in [
+                JobState::Running,
+                JobState::Queued,
+                JobState::Paused,
+                JobState::Cancelled,
+            ] {
+                all.push(card_status(&l, Some(&jv(state, Some(100), None))));
+            }
+            all.push(card_status(&listing(&[("tr", true)], None), None));
+            all.push(card_status(&listing(&[], None), None));
+            let mut part = listing(&[("tr", false)], None);
+            part.duration_secs = Some(100);
+            part.covered_secs.insert("tr".into(), 100);
+            all.push(card_status(&part, None));
+            for st in all {
+                let room = grid::status_row(grid::MIN_CARD_W, st.buttons.len()).0;
+                let w = ctx.fonts(|f| {
+                    f.layout_no_wrap(st.text.clone(), font.clone(), Color32::WHITE)
+                        .size()
+                        .x
+                });
+                assert!(w <= room, "{:?}: {w} > {room}", st.text);
+                checked += 1;
+            }
+        });
+        assert_eq!(checked, 7);
     }
 
     #[test]
