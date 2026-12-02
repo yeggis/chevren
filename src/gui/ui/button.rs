@@ -37,7 +37,7 @@ fn colours(
         BtnKind::Primary => (t.accent, mix(t.accent, t.text, 0.12), t.on_accent, None),
         BtnKind::Secondary => (t.raised, t.hover, t.text, Some(t.line)),
         BtnKind::Ghost => (egui::Color32::TRANSPARENT, t.hover, t.text2, None),
-        BtnKind::Danger => (t.danger_c, mix(t.danger_c, t.danger, 0.18), t.danger, None),
+        BtnKind::Danger => (t.danger, mix(t.danger, t.text, 0.12), t.on_accent, None),
     }
 }
 

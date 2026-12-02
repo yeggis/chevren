@@ -28,6 +28,8 @@ const COMPACT_W: f32 = 640.0;
 const MAX_W: f32 = 1200.0;
 const PAD: f32 = 16.0;
 const ACTION_W: f32 = 216.0;
+/// A failed row with "Oturumu ayarla" + "Yeniden dene" needs a wider column.
+const ACTION_W_WIDE: f32 = 316.0;
 const THUMB_W: f32 = 112.0;
 const THUMB_H: f32 = 63.0;
 const ROW_GAP: f32 = 8.0;
@@ -184,7 +186,9 @@ pub fn show(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Optio
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let full_w = ui.available_width();
-            let left = ((full_w - cw) / 2.0).max(0.0);
+            // The 1200 cap is left-aligned with the other screens' column.
+            let left =
+                ((full_w - shell::content_width(window_w, Route::Jobs).max(cw)) / 2.0).max(0.0);
             let col = Rect::from_min_size(
                 pos2(ui.cursor().min.x + left, ui.cursor().min.y),
                 vec2(cw, f32::INFINITY),
@@ -332,8 +336,13 @@ fn job_row(
         );
         (rect.left() + PAD, btn.left() - PAD, btn)
     } else {
+        let action_w = if failed && r.error.as_deref().is_some_and(is_sign_in_error) {
+            ACTION_W_WIDE
+        } else {
+            ACTION_W
+        };
         let col = Rect::from_min_max(
-            pos2(rect.right() - PAD - ACTION_W, rect.top()),
+            pos2(rect.right() - PAD - action_w, rect.top()),
             pos2(rect.right() - PAD, rect.bottom()),
         );
         (rect.left() + PAD + THUMB_W + PAD, col.left() - PAD, col)
@@ -537,9 +546,7 @@ fn buttons(
         }
         return out;
     }
-    // Wide: right-aligned in the fixed column. Long failure rows show the
-    // second button as an icon so both fit in 216 px.
-    let two_long = r.state == JobState::Failed && list.len() == 2;
+    // Wide: right-aligned in the column; every action is a text button.
     {
         let mut ui = ui.new_child(
             UiBuilder::new()
@@ -549,22 +556,17 @@ fn buttons(
         let ui = &mut ui;
         {
             ui.spacing_mut().item_spacing.x = BTN_GAP;
-            let n = list.len();
-            for (i, (label, icon, what, primary, act)) in list.into_iter().enumerate().rev() {
-                let clicked = if two_long && i == n - 1 {
-                    IconBtn::new(icon, tp(label, what)).show(ui, t).clicked()
+            for (label, icon, what, primary, act) in list.into_iter().rev() {
+                let kind = if primary {
+                    BtnKind::Primary
                 } else {
-                    let kind = if primary {
-                        BtnKind::Primary
-                    } else {
-                        BtnKind::Secondary
-                    };
-                    Btn::new(label, tp(label, what))
-                        .icon(icon)
-                        .kind(kind)
-                        .show(ui, t)
-                        .clicked()
+                    BtnKind::Secondary
                 };
+                let clicked = Btn::new(label, tp(label, what))
+                    .icon(icon)
+                    .kind(kind)
+                    .show(ui, t)
+                    .clicked();
                 if clicked {
                     out = Some(act);
                 }

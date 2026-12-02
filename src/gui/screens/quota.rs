@@ -209,7 +209,14 @@ pub fn show(ui: &mut egui::Ui, t: &Tokens, report: Option<&UsageReport>) {
             ui.scope_builder(UiBuilder::new().max_rect(col), |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 ui.add_space(if window_w >= 900.0 { 32.0 } else { 24.0 });
-                ui.label(text::title(text::QUOTA_TITLE).color(t.text));
+                // Same 40 px title row as the other screens, so titles line up.
+                ui.allocate_ui_with_layout(
+                    vec2(cw, 40.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(text::title(text::QUOTA_TITLE).color(t.text));
+                    },
+                );
                 ui.add_space(4.0);
                 ui.label(text::help(text::QUOTA_HELP).color(t.text2));
                 let pair = report.map_or("", |r| r.quality_pair.as_str());
