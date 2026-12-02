@@ -524,8 +524,90 @@ pub const NAV_JOBS_TIP: &str = "arka plandaki çeviriler";
 pub const NAV_QUOTA_TIP: &str = "modellerin bugünkü kalan hakkı";
 pub const NAV_SETTINGS_TIP: &str = "model, görünüm ve YouTube oturumu";
 pub const QUOTA_TIP_NAME: &str = "Kota";
-pub const JOBS_PLACEHOLDER: &str = "Arka plandaki çeviriler burada listelenecek.";
-pub const QUOTA_PLACEHOLDER: &str = "Modellerin bugünkü kalan hakkı burada görünecek.";
+// Jobs screen.
+pub const JOBS_SECTION_NOW: &str = "Şimdi";
+pub const JOBS_SECTION_NEXT: &str = "Sırada";
+pub const JOBS_SECTION_WAITING: &str = "Bekleyenler";
+pub const JOBS_HELP_TAIL: &str = "Pencereyi kapatsan da kaldığı yerden sürer.";
+pub fn jobs_help(running: usize, queued: usize) -> String {
+    match (running, queued) {
+        (0, 0) => JOBS_HELP_TAIL.to_string(),
+        (r, 0) => format!("Arka planda {r} video çevriliyor. {JOBS_HELP_TAIL}"),
+        (0, q) => format!("{q} video sırada. {JOBS_HELP_TAIL}"),
+        (r, q) => format!("Arka planda {r} video çevriliyor, {q} sırada. {JOBS_HELP_TAIL}"),
+    }
+}
+pub const JOBS_PAUSE_ALL: &str = "Tümünü duraklat";
+pub const JOBS_PAUSE_ALL_TIP: &str = "çeviriler kaldığı yerden sürer";
+pub const JOBS_EMPTY_TITLE: &str = "Arka planda çeviri yok";
+pub const JOBS_EMPTY_BODY: &str =
+    "Kütüphaneden bir videoyu arka planda çevirmeye başlayınca burada görünür.";
+pub const JOBS_NEXT_STARTS: &str = "bu bittiğinde başlar";
+pub const JOBS_PAUSED_KEPT: &str = "duraklatıldı, çevrilen kısım saklandı";
+pub fn jobs_stopped_at(percent: u8) -> String {
+    format!("%{percent}'da durdu")
+}
+pub const JOBS_PERCENT_UNKNOWN: &str = "—";
+pub const JOBS_PAUSE_TIP: &str = "Çeviri bekler; sonra sürdürebilirsin";
+pub const JOBS_SETUP_SESSION: &str = "Oturumu ayarla";
+pub const JOBS_SETUP_SESSION_TIP: &str = "YouTube oturumunu Ayarlar'da seç";
+pub const JOBS_RETRY: &str = "Yeniden dene";
+pub const JOBS_RETRY_TIP: &str = "Çeviriye kaldığı yerden yeniden başla";
+pub const JOBS_TITLE_TIP_NAME: &str = "Başlık";
+pub const JOBS_ERROR_TIP_NAME: &str = "Hata";
+pub fn percent(p: u8) -> String {
+    format!("%{p}")
+}
+
+// Quota screen.
+pub const QUOTA_TITLE: &str = "Kota";
+pub const QUOTA_HELP: &str = "Bugünkü istek hakların. Sayaç yalnız chevren'in kendi isteklerini bilir; aynı anahtarı başka yerde kullanıyorsan gerçek kalan daha az olabilir.";
+pub const QUOTA_NOW: &str = "Şu an bununla çevriliyor";
+pub const QUOTA_CLOUD: &str = "Bulut";
+pub const QUOTA_LOCAL_CHIP: &str = "Bu bilgisayarda";
+pub const QUOTA_UNLIMITED: &str = "Sınırsız";
+pub const QUOTA_UNLIMITED_NOTE: &str = "bu bilgisayarda çalışır";
+pub const QUOTA_UNKNOWN: &str = "—";
+pub const QUOTA_UNKNOWN_NOTE: &str = "hak sınırı bilinmiyor";
+pub fn quota_of_left(total: u32) -> String {
+    format!("/ {total} kaldı")
+}
+pub const QUOTA_ROW_USED: &str = "Bugün kullanılan";
+pub const QUOTA_ROW_RPM: &str = "Dakikalık sınır";
+pub const QUOTA_ROW_RESETS: &str = "Yenilenme";
+pub const QUOTA_ROW_QUALITY: &str = "Kalite";
+pub fn quota_requests(n: u32) -> String {
+    format!("{n} istek")
+}
+pub fn quota_per_min(n: u32) -> String {
+    format!("{n} / dk")
+}
+pub fn quota_exhausted(clock: &str) -> String {
+    format!("Bugünkü hak bitti. Sıradaki model devralır; hak {clock} saatinde yenilenir.")
+}
+pub const QUOTA_EXHAUSTED_NO_CLOCK: &str = "Bugünkü hak bitti. Sıradaki model devralır.";
+pub fn quota_quality(overall: f64, ranked: usize, rank: u32) -> String {
+    format!(
+        "{} · {ranked} model içinde {rank}.",
+        format!("{overall:.1}").replace('.', ",")
+    )
+}
+/// "11.00 · 7 sa 12 dk sonra" (hours are left out under an hour).
+pub fn quota_resets(clock: &str, hours: i64, mins: i64) -> String {
+    if hours > 0 {
+        format!("{clock} · {hours} sa {mins} dk sonra")
+    } else {
+        format!("{clock} · {mins} dk sonra")
+    }
+}
+pub fn quota_note(pair: &str) -> String {
+    let p = pair.to_uppercase().replace('-', "→");
+    if p.is_empty() {
+        "Sıra Ayarlar → Model sırası'ndan değişir.".to_string()
+    } else {
+        format!("Sıra Ayarlar → Model sırası'ndan değişir. Kalite puanı {p} ölçümüdür.")
+    }
+}
 /// "Bugün 412 / 500 hak kaldı", or without the total when it is not known.
 pub fn quota_line(left: u32, total: Option<u32>) -> String {
     match total {

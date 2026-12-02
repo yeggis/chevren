@@ -13,7 +13,9 @@ use super::keymap::{self, Action};
 use super::launcher::{self, Launcher};
 use super::mpv_ffi::MpvLib;
 use super::player_ui::{Cmd, Env, Media, PlayerUi, models_from_config, overlay_ass};
+use super::screens::jobs as jobs_screen;
 use super::screens::library::{self, LibraryAction};
+use super::screens::quota as quota_screen;
 use super::session::{Command, PlayerCommand, Session, embedded_deps, gui_socket_path};
 use super::settings::{self, Settings};
 use super::shell::{self, QuotaSummary, Route, ShellState};
@@ -81,16 +83,22 @@ fn model_rows(cfg: &Config, from: &str, to: &str) -> Vec<super::player_ui::Model
     models_from_config(cfg, from, to, Some(&usage))
 }
 
-/// The first model's quota for the sidebar footer; `None` when unknown.
-fn quota_summary(cfg: &Config) -> Option<QuotaSummary> {
+/// Today's usage of every model, with the measured quality for the pair.
+fn usage_report(cfg: &Config) -> crate::usage::UsageReport {
     use crate::translate::limit::{Ledger, now_unix};
     let ledger = Ledger::new(Some(
         Cache::default_root().join(crate::translate::chain::USAGE_FILE),
     ));
-    let usage = crate::usage::build_report(&cfg.engines, &ledger, now_unix());
-    let m = usage.models.into_iter().next()?;
+    let mut usage = crate::usage::build_report(&cfg.engines, &ledger, now_unix());
+    crate::usage::attach_quality(&mut usage, &cfg.source_lang, &cfg.target_lang);
+    usage
+}
+
+/// The first model's quota for the sidebar footer; `None` when unknown.
+fn quota_summary(usage: &crate::usage::UsageReport) -> Option<QuotaSummary> {
+    let m = usage.models.first()?;
     Some(QuotaSummary {
-        model: m.model,
+        model: m.model.clone(),
         left: m.remaining,
         total: m.rpd,
     })
@@ -123,6 +131,8 @@ struct GuiApp {
     shell: ShellState,
     /// The sidebar footer's numbers, read now and then.
     quota: Option<QuotaSummary>,
+    /// The Kota page's full report, read on the same schedule.
+    usage: Option<crate::usage::UsageReport>,
     quota_at: Option<Instant>,
     /// Speech model download; it keeps running when the settings page closes.
     downloads: settings::Downloads,
@@ -341,6 +351,7 @@ impl GuiApp {
             settings: None,
             shell: ShellState::default(),
             quota: None,
+            usage: None,
             quota_at: None,
             downloads: settings::Downloads::default(),
             default_langs: (settings.default_from.clone(), settings.default_to.clone()),
@@ -975,7 +986,9 @@ impl GuiApp {
             .is_none_or(|a| a.elapsed() >= MODEL_ROWS_EVERY)
         {
             self.quota_at = Some(Instant::now());
-            self.quota = quota_summary(&self.cfg);
+            let usage = usage_report(&self.cfg);
+            self.quota = quota_summary(&usage);
+            self.usage = Some(usage);
         }
         let jobs = self.session.as_ref().map(|s| s.jobs()).unwrap_or_default();
         let active = jobs
@@ -1002,30 +1015,25 @@ impl GuiApp {
                 self.settings_screen(ctx);
                 return;
             }
-            Route::Jobs | Route::Quota => {
-                let msg = if out.route == Route::Jobs {
-                    text::JOBS_PLACEHOLDER
-                } else {
-                    text::QUOTA_PLACEHOLDER
-                };
-                let title = if out.route == Route::Jobs {
-                    text::NAV_JOBS
-                } else {
-                    text::NAV_QUOTA
-                };
-                let m = shell::side_margin(ctx.screen_rect().width()) as i8;
+            Route::Jobs => {
+                let model = self.model.clone();
+                let mut act = None;
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(t.bg).inner_margin(egui::Margin {
-                        left: m,
-                        right: m,
-                        top: 24,
-                        bottom: 0,
-                    }))
+                    .frame(egui::Frame::new().fill(t.bg))
                     .show(ctx, |ui| {
-                        ui.label(text::title(title).color(t.text));
-                        ui.add_space(8.0);
-                        ui.label(text::help(msg).color(t.text2));
+                        let env = jobs_screen::Env {
+                            jobs: &jobs,
+                            model: model.as_deref(),
+                        };
+                        act = jobs_screen::show(&mut self.launcher, ui, &t, &env);
                     });
+                self.jobs_action(act);
+                return;
+            }
+            Route::Quota => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(t.bg))
+                    .show(ctx, |ui| quota_screen::show(ui, &t, self.usage.as_ref()));
                 return;
             }
             Route::Library => {}
@@ -1097,6 +1105,24 @@ impl GuiApp {
                 start_secs,
             }),
         }
+    }
+
+    /// What the Jobs page asked for.
+    fn jobs_action(&mut self, act: Option<jobs_screen::JobsAction>) {
+        use jobs_screen::JobsAction;
+        let Some(act) = act else { return };
+        if act == JobsAction::Settings {
+            self.shell.route = Route::Settings;
+            return;
+        }
+        let Some(s) = &self.session else { return };
+        s.send(match act {
+            JobsAction::Pause(id) => Command::Pause(id),
+            JobsAction::Resume(id) => Command::Resume(id),
+            JobsAction::Cancel(id) => Command::Cancel(id),
+            JobsAction::PauseAll => Command::PauseAll,
+            JobsAction::Settings => return,
+        });
     }
 
     /// A card menu entry that needs the session: the row is read from the

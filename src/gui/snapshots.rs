@@ -10,6 +10,7 @@ use egui_kittest::Harness;
 
 use super::launcher::{DeleteAsk, Launcher, ListState};
 use super::screens::library::{self, Env};
+use super::screens::{jobs, quota};
 use super::session::JobView;
 use super::shell::{self, QuotaSummary, ShellState};
 use super::theme;
@@ -26,9 +27,19 @@ enum Mode {
     WatchMenu,
     /// The per-language delete dialog.
     DeleteDialog,
+    /// The İşler page with fake jobs.
+    Jobs,
+    /// The Kota page with fake usage.
+    Quota,
 }
 
-const SIZES: [(u32, u32, &str, Mode); 10] = [
+const SIZES: [(u32, u32, &str, Mode); 16] = [
+    (1900, 1080, "jobs-1900.png", Mode::Jobs),
+    (1100, 900, "jobs-1100.png", Mode::Jobs),
+    (700, 900, "jobs-700.png", Mode::Jobs),
+    (1900, 1080, "quota-1900.png", Mode::Quota),
+    (1100, 760, "quota-1100.png", Mode::Quota),
+    (700, 1100, "quota-700.png", Mode::Quota),
     (1100, 760, "menu-card-1100.png", Mode::CardMenu),
     (1100, 760, "watch-menu-1100.png", Mode::WatchMenu),
     (700, 760, "watch-menu-700.png", Mode::WatchMenu),
@@ -96,6 +107,133 @@ fn placeholder(seed: u8) -> ColorImage {
         }
     }
     ColorImage::new([w, h], px)
+}
+
+/// Fake jobs for the İşler page: one running, two queued, one paused, one
+/// failed on the YouTube session.
+fn job_rows() -> (Vec<Listing>, Vec<JobView>) {
+    let mut rows = vec![
+        row(
+            "jjjjjjjjjj1",
+            "How quantum computers break encryption | Shor's algorithm explained",
+            1200,
+            0,
+            false,
+        ),
+        row(
+            "jjjjjjjjjj2",
+            "Building an 8-bit CPU from scratch — Part 3: The arithmetic logic unit",
+            3000,
+            0,
+            false,
+        ),
+        row("jjjjjjjjjj3", "Rust async in depth", 3000, 0, false),
+        row(
+            "jjjjjjjjjj4",
+            "Why the Roman Empire actually fell",
+            2000,
+            800,
+            false,
+        ),
+        row(
+            "jjjjjjjjjj5",
+            "Live coding a tiny text editor in C, members-only stream archive",
+            5000,
+            0,
+            false,
+        ),
+    ];
+    for (r, c) in rows.iter_mut().zip([
+        "Veritasium",
+        "Ben Eater",
+        "Tsoding Daily",
+        "Kings and Generals",
+        "Tsoding Daily",
+    ]) {
+        r.channel_name = Some(c.to_string());
+    }
+    let jobs = vec![
+        job("jjjjjjjjjj1", JobState::Running, Some(58), None),
+        job("jjjjjjjjjj2", JobState::Queued, None, None),
+        job("jjjjjjjjjj3", JobState::Queued, None, None),
+        job("jjjjjjjjjj4", JobState::Paused, Some(40), None),
+        job(
+            "jjjjjjjjjj5",
+            JobState::Failed,
+            Some(10),
+            Some(crate::messages::ERR_YT_SIGN_IN),
+        ),
+    ];
+    (rows, jobs)
+}
+
+/// Fake usage: a cloud model with limits (translating now), an exhausted
+/// one, and a local one.
+fn fake_usage() -> crate::usage::UsageReport {
+    use crate::usage::{ModelUsage, Quality, UsageReport};
+    let q = |overall: f64, rank: u32| {
+        Some(Quality {
+            overall: Some(overall),
+            rank: Some(rank),
+            ranked: 4,
+            measured: String::new(),
+            tooltip: String::new(),
+        })
+    };
+    let m =
+        |profile: &str, model: &str, used, rpd, rpm, remaining, exhausted, quality| ModelUsage {
+            engine: "gemini".into(),
+            profile: profile.into(),
+            model: model.into(),
+            key: String::new(),
+            used,
+            rpd,
+            rpm,
+            remaining,
+            exhausted,
+            quality,
+        };
+    UsageReport {
+        schema: 1,
+        day: "2026-12-02".into(),
+        now_unix: 1_796_000_000,
+        resets_at_unix: 1_796_000_000 + 7 * 3600 + 12 * 60,
+        resets_in_secs: 7 * 3600 + 12 * 60,
+        local_counter_only: true,
+        models: vec![
+            m(
+                "cloud",
+                "Gemini 2.5 Flash-Lite",
+                Some(88),
+                Some(500),
+                Some(15),
+                Some(412),
+                false,
+                q(7.9, 2),
+            ),
+            m(
+                "cloud",
+                "Gemini 2.5 Flash",
+                None,
+                Some(250),
+                Some(10),
+                Some(0),
+                true,
+                q(8.1, 1),
+            ),
+            m(
+                "local",
+                "Gemma 4 (e4b)",
+                Some(41),
+                None,
+                None,
+                None,
+                false,
+                q(6.4, 3),
+            ),
+        ],
+        quality_pair: "en-tr".into(),
+    }
 }
 
 fn rows() -> (Vec<Listing>, Vec<JobView>) {
@@ -185,7 +323,11 @@ fn ui_snapshots() {
     std::fs::create_dir_all(&dir).expect("create snapshot dir");
     let tokens = theme::Tokens::for_mode(true);
     for (w, h, name, mode) in SIZES {
-        let (mut rows, mut jobs) = rows();
+        let (mut rows, mut jobs) = if mode == Mode::Jobs {
+            job_rows()
+        } else {
+            rows()
+        };
         if mode == Mode::Empty || mode == Mode::Loading {
             rows.clear();
             jobs.clear();
@@ -246,7 +388,31 @@ fn ui_snapshots() {
                     left: Some(412),
                     total: Some(500),
                 });
+                shell_state.route = match mode {
+                    Mode::Jobs => shell::Route::Jobs,
+                    Mode::Quota => shell::Route::Quota,
+                    _ => shell::Route::Library,
+                };
                 shell::show(&ctx, &tokens, &mut shell_state, 2, quota);
+                if mode == Mode::Jobs {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::new().fill(tokens.bg))
+                        .show(&ctx, |ui| {
+                            let env = jobs::Env {
+                                jobs: &jobs,
+                                model: Some("Gemini 2.5 Flash-Lite"),
+                            };
+                            jobs::show(l, ui, &tokens, &env);
+                        });
+                    return;
+                }
+                if mode == Mode::Quota {
+                    let usage = fake_usage();
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::new().fill(tokens.bg))
+                        .show(&ctx, |ui| quota::show(ui, &tokens, Some(&usage)));
+                    return;
+                }
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(tokens.bg))
                     .show(&ctx, |ui| {

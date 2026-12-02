@@ -1,6 +1,8 @@
 //! Screens of GUI v3. Built only from `gui::ui` controls.
 
+pub mod jobs;
 pub mod library;
+pub mod quota;
 
 #[cfg(test)]
 mod tests {
