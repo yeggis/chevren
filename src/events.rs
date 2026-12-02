@@ -140,9 +140,67 @@ pub fn merge_ranges(cues: &[(u64, u64)]) -> Vec<(u64, u64)> {
     out
 }
 
+/// Largest gap (ms) that still joins ranges for the library's coverage.
+const COVERAGE_GAP_MS: u64 = 10_000;
+
+/// Seconds of video covered by `ranges` (ms): ranges at most 10 s apart join,
+/// and a first range starting within 10 s counts from 0. Rounded down.
+pub fn coverage_secs(ranges: &[(u64, u64)]) -> u64 {
+    let mut sorted = ranges.to_vec();
+    sorted.sort_unstable();
+    let mut total = 0u64;
+    let mut cur: Option<(u64, u64)> = None;
+    for (i, (s, e)) in sorted.into_iter().enumerate() {
+        let s = if i == 0 && s <= COVERAGE_GAP_MS { 0 } else { s };
+        match &mut cur {
+            Some(c) if s <= c.1.saturating_add(COVERAGE_GAP_MS) => c.1 = c.1.max(e),
+            _ => {
+                if let Some(c) = cur.take() {
+                    total += c.1 - c.0;
+                }
+                cur = Some((s, e));
+            }
+        }
+    }
+    if let Some(c) = cur {
+        total += c.1 - c.0;
+    }
+    total / 1000
+}
+
+/// Percent done for a card: 100 when complete, none without a duration,
+/// otherwise at most 99.
+pub fn percent(covered: u64, duration: Option<u64>, complete: bool) -> Option<u8> {
+    if complete {
+        return Some(100);
+    }
+    let d = duration.filter(|d| *d > 0)?;
+    Some((covered.saturating_mul(100) / d).min(99) as u8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coverage_joins_small_gaps() {
+        // (0..5000 from the start) + (9000..12000 joined) = 12 s, plus 1 s.
+        assert_eq!(
+            coverage_secs(&[(2000, 5000), (9000, 12000), (40000, 41000)]),
+            13
+        );
+        assert_eq!(coverage_secs(&[]), 0);
+    }
+
+    #[test]
+    fn percent_caps_at_99_until_complete() {
+        assert_eq!(percent(50, Some(100), false), Some(50));
+        assert_eq!(percent(500, Some(100), false), Some(99));
+        assert_eq!(percent(5, Some(100), true), Some(100));
+        assert_eq!(percent(5, None, false), None);
+        assert_eq!(percent(5, Some(0), false), None);
+        assert_eq!(percent(0, None, true), Some(100));
+    }
 
     #[test]
     fn merge_ranges_joins_adjacent() {

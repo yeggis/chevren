@@ -108,7 +108,38 @@ pub struct Meta {
     /// Video length in seconds, when known.
     #[serde(default)]
     pub duration_secs: Option<u64>,
+    /// Seconds of translated text per target language.
+    #[serde(default)]
+    pub covered_secs: BTreeMap<String, u64>,
+    /// The translation job this video is part of (none once finished).
+    #[serde(default)]
+    pub job: Option<JobMeta>,
 }
+
+/// Where a video's translation job stands (`Done` is not kept: a finished
+/// job is `None`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Running,
+    Queued,
+    Paused,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobMeta {
+    pub state: JobState,
+    pub lang: String,
+    pub from: Option<String>,
+    pub pin_model: Option<String>,
+    pub seq: i64,
+    pub error: Option<String>,
+}
+
+/// Serialises every read-modify-write of a `meta.json` in this process.
+static META_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Thumbnail size cap in bytes.
 pub const THUMB_MAX_BYTES: usize = 512 * 1024;
@@ -170,6 +201,8 @@ pub struct Listing {
     /// Full path of the thumbnail, when the meta names one that exists.
     pub thumbnail: Option<PathBuf>,
     pub duration_secs: Option<u64>,
+    pub covered_secs: BTreeMap<String, u64>,
+    pub job: Option<JobMeta>,
 }
 
 /// What `cache rm` deleted.
@@ -344,8 +377,37 @@ impl Cache {
         serde_json::from_slice(&fs::read(self.meta_path(video_id)).ok()?).ok()
     }
 
+    /// Reads `meta.json` (or starts a new one when `create`), applies `f` and
+    /// writes it back atomically, all under [`META_LOCK`].
+    fn modify_meta(
+        &self,
+        video_id: &str,
+        create: bool,
+        f: impl FnOnce(&mut Meta),
+    ) -> io::Result<()> {
+        let _guard = META_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = match self.read_meta(video_id) {
+            Some(m) => m,
+            None if create => Meta {
+                created: now_secs(),
+                ..Meta::default()
+            },
+            None => return Err(not_found(messages::err_cache_not_found(video_id))),
+        };
+        f(&mut m);
+        let json = serde_json::to_vec_pretty(&m).map_err(io::Error::other)?;
+        write_atomic(&self.meta_path(video_id), &json)
+    }
+
+    /// Read-modify-write of an existing `meta.json` under a process-wide
+    /// lock, so concurrent writers never lose each other's fields. A video
+    /// without `meta.json` is `NotFound`.
+    pub fn update_meta(&self, video_id: &str, f: impl FnOnce(&mut Meta)) -> io::Result<()> {
+        self.modify_meta(video_id, false, f)
+    }
+
     /// Records the title/source and, when given, how `lang` was produced.
-    /// Keeps `created` and the other languages' kinds.
+    /// Keeps `created`, the other languages' kinds, the job and coverage.
     pub fn write_meta(
         &self,
         video_id: &str,
@@ -354,43 +416,37 @@ impl Cache {
         lang: &str,
         kind: Option<&str>,
     ) -> io::Result<()> {
-        let now = now_secs();
-        let mut m = self.read_meta(video_id).unwrap_or_else(|| Meta {
-            created: now,
-            ..Meta::default()
-        });
-        m.title = title.to_string();
-        m.source = source.to_string();
-        m.updated = now;
-        if let Some(k) = kind {
-            m.kinds.insert(lang.to_string(), k.to_string());
-        }
-        let json = serde_json::to_vec_pretty(&m).map_err(io::Error::other)?;
-        write_atomic(&self.meta_path(video_id), &json)
+        self.modify_meta(video_id, true, |m| {
+            m.title = title.to_string();
+            m.source = source.to_string();
+            m.updated = now_secs();
+            if let Some(k) = kind {
+                m.kinds.insert(lang.to_string(), k.to_string());
+            }
+        })
     }
 
     /// Saves the playback position and keeps every other meta field. A video
     /// without `meta.json` is an error.
     pub fn set_position(&self, video_id: &str, secs: u64) -> io::Result<()> {
-        let Some(mut m) = self.read_meta(video_id) else {
-            return Err(not_found(messages::err_cache_not_found(video_id)));
-        };
-        m.position_secs = secs;
-        let json = serde_json::to_vec_pretty(&m).map_err(io::Error::other)?;
-        write_atomic(&self.meta_path(video_id), &json)
+        self.update_meta(video_id, |m| m.position_secs = secs)
     }
 
     /// Saves the video length in seconds (meta must exist).
     pub fn set_duration(&self, video_id: &str, secs: u64) -> io::Result<()> {
-        let Some(mut m) = self.read_meta(video_id) else {
-            return Err(not_found(messages::err_cache_not_found(video_id)));
-        };
-        if m.duration_secs == Some(secs) {
-            return Ok(());
-        }
-        m.duration_secs = Some(secs);
-        let json = serde_json::to_vec_pretty(&m).map_err(io::Error::other)?;
-        write_atomic(&self.meta_path(video_id), &json)
+        self.update_meta(video_id, |m| m.duration_secs = Some(secs))
+    }
+
+    /// Saves how many seconds of `lang` are translated (meta must exist).
+    pub fn set_coverage(&self, video_id: &str, lang: &str, secs: u64) -> io::Result<()> {
+        self.update_meta(video_id, |m| {
+            m.covered_secs.insert(lang.to_string(), secs);
+        })
+    }
+
+    /// Sets or clears the video's translation job (meta must exist).
+    pub fn set_job(&self, video_id: &str, job: Option<JobMeta>) -> io::Result<()> {
+        self.update_meta(video_id, |m| m.job = job)
     }
 
     /// Whether `<lang>.prev.srt` exists (a restorable earlier version).
@@ -447,6 +503,11 @@ impl Cache {
             let legacy = meta.is_none() && id.starts_with("local-");
             let position_secs = meta.as_ref().map_or(0, |m| m.position_secs);
             let duration_secs = meta.as_ref().and_then(|m| m.duration_secs);
+            let covered_secs = meta
+                .as_ref()
+                .map(|m| m.covered_secs.clone())
+                .unwrap_or_default();
+            let job = meta.as_ref().and_then(|m| m.job.clone());
             let thumbnail = meta
                 .as_ref()
                 .and_then(|m| m.thumbnail.as_deref())
@@ -464,6 +525,8 @@ impl Cache {
                 position_secs,
                 thumbnail,
                 duration_secs,
+                covered_secs,
+                job,
             });
         }
         out.sort_by(|a, b| {
@@ -1354,5 +1417,106 @@ mod gui_fields_tests {
                 .await
                 .is_err()
         );
+    }
+
+    fn job(seq: i64) -> JobMeta {
+        JobMeta {
+            state: JobState::Queued,
+            lang: "tr".into(),
+            from: None,
+            pin_model: None,
+            seq,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn old_meta_without_job_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path().to_path_buf());
+        let p = cache.meta_path("abcdefghijk");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(
+            &p,
+            r#"{"title":"t","source":"s","created":1,"updated":2,"kinds":{"tr":"auto"},"position_secs":7}"#,
+        )
+        .unwrap();
+        let m = cache.read_meta("abcdefghijk").unwrap();
+        assert!(m.job.is_none());
+        assert!(m.covered_secs.is_empty());
+        assert_eq!(m.position_secs, 7);
+    }
+
+    #[test]
+    fn update_meta_missing_is_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path().to_path_buf());
+        let e = cache.update_meta("abcdefghijk", |_| {}).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn meta_updates_do_not_lose_fields() {
+        use std::sync::{Arc, Barrier};
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Arc::new(Cache::new(dir.path().to_path_buf()));
+        cache
+            .write_meta("abcdefghijk", "t", "s", "tr", None)
+            .unwrap();
+        let barrier = Arc::new(Barrier::new(3));
+        let mut hs = Vec::new();
+        for who in 0..3u64 {
+            let (c, b) = (cache.clone(), barrier.clone());
+            hs.push(std::thread::spawn(move || {
+                for i in 1..=50u64 {
+                    b.wait();
+                    match who {
+                        0 => c.set_position("abcdefghijk", i).unwrap(),
+                        1 => c.set_coverage("abcdefghijk", "tr", i).unwrap(),
+                        _ => c.set_job("abcdefghijk", Some(job(i as i64))).unwrap(),
+                    }
+                }
+            }));
+        }
+        for h in hs {
+            h.join().unwrap();
+        }
+        let m = cache.read_meta("abcdefghijk").unwrap();
+        assert_eq!(m.position_secs, 50);
+        assert_eq!(m.covered_secs.get("tr"), Some(&50));
+        assert_eq!(m.job.unwrap().seq, 50);
+    }
+
+    #[test]
+    fn write_meta_keeps_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path().to_path_buf());
+        cache
+            .write_meta("abcdefghijk", "t", "s", "tr", None)
+            .unwrap();
+        cache.set_job("abcdefghijk", Some(job(3))).unwrap();
+        cache.set_coverage("abcdefghijk", "tr", 42).unwrap();
+        cache
+            .write_meta("abcdefghijk", "t2", "s2", "tr", Some("auto"))
+            .unwrap();
+        let m = cache.read_meta("abcdefghijk").unwrap();
+        assert_eq!(m.title, "t2");
+        assert_eq!(m.job.unwrap().seq, 3);
+        assert_eq!(m.covered_secs.get("tr"), Some(&42));
+    }
+
+    #[test]
+    fn listing_exposes_job_and_coverage() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path().to_path_buf());
+        cache
+            .write_meta("abcdefghijk", "t", "s", "tr", None)
+            .unwrap();
+        cache.set_job("abcdefghijk", Some(job(1))).unwrap();
+        cache.set_coverage("abcdefghijk", "tr", 9).unwrap();
+        let l = cache.listing().unwrap();
+        let l = l.iter().find(|l| l.id == "abcdefghijk").unwrap();
+        assert_eq!(l.job.as_ref().unwrap().state, JobState::Queued);
+        assert_eq!(l.covered_secs.get("tr"), Some(&9));
     }
 }

@@ -738,6 +738,8 @@ mod tests {
             position_secs: 0,
             thumbnail: None,
             duration_secs: None,
+            covered_secs: Default::default(),
+            job: None,
         }
     }
 
