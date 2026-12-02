@@ -425,6 +425,9 @@ pub const USAGE_QUALITY_UNMEASURED: &str = "ölçülemedi";
 pub const PROBE_TIMEOUT: &str = "Deneme zaman aşımına uğradı.";
 /// YouTube session test: yt-dlp could not be started.
 pub const PROBE_START_FAILED: &str = "yt-dlp başlatılamadı.";
+/// YouTube session test: yt-dlp found no playable format.
+pub const PROBE_NO_FORMATS: &str =
+    "yt-dlp bu oturumla video bulamadı; yt-dlp güncellemesi gerekebilir.";
 /// YouTube session test: yt-dlp failed without an error text.
 pub const PROBE_FAILED: &str = "yt-dlp hata verdi (ayrıntı yok).";
 

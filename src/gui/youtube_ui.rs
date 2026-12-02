@@ -383,16 +383,24 @@ impl YoutubeForm {
             {
                 to_save = usable.cloned();
             }
-            match &self.probe {
-                Probe::Running(_) => {
-                    ui.label(RichText::new(text::SET_YT_TESTING).color(t.text2));
-                }
-                Probe::Done(line, ok) => {
-                    ui.label(RichText::new(line).color(if *ok { t.text } else { t.danger }));
-                }
-                Probe::Idle => {}
-            }
         });
+        // Own line: long texts wrap inside the card instead of widening it.
+        match &self.probe {
+            Probe::Running(_) => {
+                ui.label(RichText::new(text::SET_YT_TESTING).color(t.text2));
+            }
+            Probe::Done(line, ok) => {
+                ui.add(
+                    egui::Label::new(RichText::new(line).color(if *ok {
+                        t.text
+                    } else {
+                        t.danger
+                    }))
+                    .wrap(),
+                );
+            }
+            Probe::Idle => {}
+        }
         to_save
     }
 }

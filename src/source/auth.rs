@@ -230,12 +230,52 @@ async fn probe_with(
     if is_sign_in_block(&stderr) {
         return ProbeResult::SignInRequired;
     }
-    let text = scrub(&stderr, a);
+    if stderr.contains("No video formats found") {
+        return ProbeResult::Failed(crate::messages::PROBE_NO_FORMATS.into());
+    }
+    let text = short_failure(&scrub(&stderr, a));
     ProbeResult::Failed(if text.is_empty() {
         crate::messages::PROBE_FAILED.into()
     } else {
         text
     })
+}
+
+/// One short line out of yt-dlp's stderr: the first `ERROR:` line (else the
+/// first line) without the `ERROR: ` and `[youtube] <id>: ` prefixes, cut at
+/// "; please report", at most 120 characters.
+pub fn short_failure(stderr: &str) -> String {
+    let line = stderr
+        .lines()
+        .find(|l| l.contains("ERROR:"))
+        .or_else(|| stderr.lines().find(|l| !l.trim().is_empty()))
+        .unwrap_or("");
+    let mut t = match line.split_once("ERROR:") {
+        Some((_, rest)) => rest,
+        None => line,
+    }
+    .trim();
+    if let Some(rest) = t.strip_prefix('[')
+        && let Some((_, after)) = rest.split_once("] ")
+    {
+        t = after;
+        // `<id>: ` follows the extractor tag.
+        if let Some((id, after)) = t.split_once(": ")
+            && !id.contains(' ')
+        {
+            t = after;
+        }
+    }
+    if let Some(i) = t.to_lowercase().find("; please report") {
+        t = &t[..i];
+    }
+    let t = t.trim();
+    if t.chars().count() > 120 {
+        let cut: String = t.chars().take(119).collect();
+        format!("{}…", cut.trim_end())
+    } else {
+        t.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +389,23 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod short_tests {
+    use super::short_failure;
+
+    #[test]
+    fn a_real_failure_becomes_one_short_line() {
+        let raw = "WARNING: x\nERROR: [youtube] jNQXAC9IVRw: No video formats found!; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the issue template";
+        assert_eq!(short_failure(raw), "No video formats found!");
+        assert_eq!(short_failure("ERROR: real"), "real");
+        assert_eq!(short_failure(""), "");
+        let long = format!("ERROR: {}", "a".repeat(300));
+        let s = short_failure(&long);
+        assert_eq!(s.chars().count(), 120);
+        assert!(s.ends_with('…'));
+    }
+}
+
 #[cfg(all(test, unix))]
 mod probe_tests {
     use super::*;
@@ -387,10 +444,7 @@ mod probe_tests {
             "bad",
             "echo '[Cookies] reading /h/.config/zen/p1/cookies.sqlite' >&2; echo 'ERROR: boom /h/.config/zen/p1' >&2; echo 'ERROR: real' >&2; exit 1",
         );
-        assert_eq!(
-            run(&bad, &a).await,
-            ProbeResult::Failed("ERROR: real".into())
-        );
+        assert_eq!(run(&bad, &a).await, ProbeResult::Failed("real".into()));
 
         let silent = fake(dir.path(), "s2", "exit 2");
         assert_eq!(
@@ -402,6 +456,20 @@ mod probe_tests {
         assert_eq!(
             probe_with(&missing, &[], &a, Duration::from_secs(10)).await,
             ProbeResult::YtDlpMissing
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_names_the_no_formats_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = fake(
+            dir.path(),
+            "nf",
+            "echo 'ERROR: [youtube] jNQXAC9IVRw: No video formats found!; please report this issue' >&2; exit 1",
+        );
+        assert_eq!(
+            run(&s, &YoutubeAuth::Off).await,
+            ProbeResult::Failed(crate::messages::PROBE_NO_FORMATS.into())
         );
     }
 
