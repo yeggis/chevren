@@ -261,7 +261,7 @@ Everything lands in `app.toml` (owner-only permissions, written atomically, next
 
 ## YouTube session
 
-YouTube sometimes answers "Sign in to confirm you're not a bot". chevren can hand yt-dlp and mpv your browser session so the video opens. It never reads, copies or logs cookies or the browser profile; it only passes the browser name (or a `cookies.txt` path) to yt-dlp and mpv. Add this to `app.toml` (next to `config.toml`; `chevren config path` shows the folder):
+YouTube sometimes answers "Sign in to confirm you're not a bot". chevren can hand yt-dlp and mpv your browser session so the video opens. It never reads, copies or logs cookies or the browser profile. Only the browser name appears in output; the profile folder (or a `cookies.txt` path) is passed to yt-dlp and mpv as an argument and never shown. Add this to `app.toml` (next to `config.toml`; `chevren config path` shows the folder):
 
 ```toml
 [youtube]

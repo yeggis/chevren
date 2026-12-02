@@ -143,18 +143,55 @@ pub fn is_sign_in_block(stderr: &str) -> bool {
     s.contains("sign in to confirm you're not a bot")
 }
 
-/// `stderr` without cookie-related lines and without the profile or cookies
-/// file path in any remaining line.
+/// Lower-cased text with `\\` and `\` turned into `/` (runs collapsed), so a
+/// Windows path matches however Python escaped it.
+fn norm(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars().flat_map(char::to_lowercase) {
+        let c = if c == '\\' { '/' } else { c };
+        if !(c == '/' && out.ends_with('/')) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The user's home directory, normalised (empty when unknown).
+fn home_norm() -> Vec<String> {
+    let mut v = Vec::new();
+    if let Some(b) = directories::BaseDirs::new() {
+        v.push(b.home_dir().display().to_string());
+    }
+    for k in ["HOME", "USERPROFILE"] {
+        if let Ok(h) = std::env::var(k) {
+            v.push(h);
+        }
+    }
+    v.iter()
+        .map(|h| norm(h).trim_end_matches('/').to_string())
+        .filter(|h| h.len() > 1)
+        .collect()
+}
+
+/// An allow-list: only yt-dlp `ERROR:` lines survive, and not those that
+/// mention cookies, keyrings, browser databases, the home directory, the
+/// profile or the cookies file (also its bare file name).
 pub fn scrub(stderr: &str, a: &YoutubeAuth) -> String {
-    let secrets = a.secrets();
+    let mut secrets: Vec<String> = a.secrets().iter().map(|s| norm(s)).collect();
+    if let YoutubeAuth::CookiesFile { path } = a
+        && let Some(n) = path.file_name()
+    {
+        secrets.push(norm(&n.to_string_lossy()));
+    }
+    secrets.retain(|s| !s.is_empty());
+    secrets.extend(home_norm());
+    const BANNED: [&str; 5] = ["cookie", "keyring", "local state", "cookiejar", "netscape"];
     stderr
         .lines()
+        .filter(|l| l.trim_start().starts_with("ERROR:"))
         .filter(|l| {
-            let low = l.to_lowercase();
-            !(low.contains("[cookies]")
-                || low.contains("cookies.sqlite")
-                || low.contains("cookies-from-browser")
-                || secrets.iter().any(|s| l.contains(s.as_str())))
+            let n = norm(l);
+            !(BANNED.iter().any(|b| n.contains(b)) || secrets.iter().any(|s| n.contains(s)))
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -373,6 +410,35 @@ mod tests {
             path: "/h/c.txt".into(),
         };
         assert_eq!(scrub("bad /h/c.txt\nERROR: y", &file), "ERROR: y");
+    }
+
+    #[test]
+    fn scrub_drops_cookie_warning_lines_and_unlisted_paths() {
+        let warn = "WARNING: skipping cookie file entry due to invalid length 3: 'a\tb\tc'\nERROR: [youtube] xyz: Video unavailable";
+        assert_eq!(
+            scrub(warn, &YoutubeAuth::Off),
+            "ERROR: [youtube] xyz: Video unavailable"
+        );
+        let plain = YoutubeAuth::Browser {
+            browser: "firefox".into(),
+            profile: None,
+            label: String::new(),
+        };
+        let db =
+            "ERROR: could not find firefox cookies database in \"/home/alice/.mozilla/firefox\"";
+        assert_eq!(scrub(db, &plain), "");
+        let other = "ERROR: Permission denied: '/home/alice/.mozilla/x'";
+        assert!(scrub(other, &plain).contains("Permission"));
+    }
+
+    #[test]
+    fn scrub_matches_windows_escaped_paths() {
+        let a = YoutubeAuth::CookiesFile {
+            path: r"C:\Users\alice\cookies.txt".into(),
+        };
+        let err = "ERROR: bad 'C:\\\\Users\\\\alice\\\\cookies.txt'\nERROR: [youtube] xyz: Video unavailable";
+        assert_eq!(scrub(err, &a), "ERROR: [youtube] xyz: Video unavailable");
+        assert_eq!(scrub("ERROR: c:/users/ALICE/Cookies.TXT", &a), "");
     }
 
     #[test]

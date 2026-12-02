@@ -261,7 +261,7 @@ Hepsi `app.toml`'a yazılır (yalnız sahibi okur, atomik yazılır, `config.tom
 
 ## YouTube oturumu
 
-YouTube bazen "Sign in to confirm you're not a bot" diye giriş ister. chevren, yt-dlp ve mpv'ye tarayıcı oturumunu verebilir; böylece video açılır. Çerezleri ve tarayıcı profilini asla okumaz, kopyalamaz, loglamaz; yalnız tarayıcı adını (ya da bir `cookies.txt` yolunu) yt-dlp ve mpv'ye argüman olarak geçirir. `app.toml` dosyasına ekle (`config.toml`'un yanında; klasörü `chevren config path` gösterir):
+YouTube bazen "Sign in to confirm you're not a bot" diye giriş ister. chevren, yt-dlp ve mpv'ye tarayıcı oturumunu verebilir; böylece video açılır. Çerezleri ve tarayıcı profilini asla okumaz, kopyalamaz, loglamaz. Çıktıda yalnız tarayıcı adı görünür; profil klasörü (ya da bir `cookies.txt` yolu) yt-dlp ve mpv'ye argüman olarak geçirilir, hiçbir yerde gösterilmez. `app.toml` dosyasına ekle (`config.toml`'un yanında; klasörü `chevren config path` gösterir):
 
 ```toml
 [youtube]

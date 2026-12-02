@@ -706,11 +706,14 @@ mod tests {
             candidate(Kind::Browser, &[], 0, ""),
             Err(text::SET_YT_NO_PROFILES)
         );
+        let abs = if cfg!(windows) {
+            r"C:\u\cookies.txt"
+        } else {
+            "/u/cookies.txt"
+        };
         assert_eq!(
-            candidate(Kind::File, &[], 0, "/home/u/cookies.txt"),
-            Ok(YoutubeAuth::CookiesFile {
-                path: "/home/u/cookies.txt".into()
-            })
+            candidate(Kind::File, &[], 0, abs),
+            Ok(YoutubeAuth::CookiesFile { path: abs.into() })
         );
         for bad in ["cookies.txt", "", "/a/../b"] {
             assert_eq!(
