@@ -1,6 +1,7 @@
 //! Desktop window: egui front end with an embedded libmpv video surface.
 
 mod app;
+pub mod brand;
 pub mod connect;
 pub mod first_run;
 pub mod grid;

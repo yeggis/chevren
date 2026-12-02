@@ -1264,6 +1264,8 @@ pub fn run_gui_dev(start: Option<String>, dev_play: Option<String>) -> ExitCode 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("chevren")
+            .with_app_id("chevren")
+            .with_icon(Arc::new(super::brand::window_icon()))
             .with_transparent(true)
             .with_inner_size([960.0, 540.0]),
         vsync: waits_for_vsync(on_wayland()),

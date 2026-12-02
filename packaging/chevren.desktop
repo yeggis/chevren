@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=chevren
+Comment=Watch YouTube videos with Turkish subtitles
+Exec=/usr/bin/chevren gui %u
+Icon=chevren
+Categories=AudioVideo;Video;
+StartupWMClass=chevren
+Terminal=false

@@ -259,6 +259,8 @@ Başlatıcının sağ üstündeki **Ayarlar** düğmesiyle ya da Ctrl+, ile aç�
 
 Hepsi `app.toml`'a yazılır (yalnız sahibi okur, atomik yazılır, `config.toml`'un yanındadır; klasörü `chevren config path` gösterir). Anahtarlar: `[[engines]]` (anahtarlı bağlantılar; varsa hem pencere hem CLI için `config.toml`'un `engines`'inin yerine geçer), `external_player`, `clipboard_watch`, `theme` (`System`, `Dark`, `Light`), `reduce_motion`, `default_from`, `default_to`, `[youtube]`, `youtube_asked`. Okunamayan dosya bildirilir, sessizce yok sayılmaz. Ağ denemeleri, indirmeler, silmeler ve hizmet kurulumu arka planda çalışır; pencere beklemez.
 
+Uygulamanın kendi simgesi var: kurulumdan sonra başlatıcıda (`chevren.desktop`, Video kategorisi) ve pencere simgesi olarak görünür; simge boyları `assets/icon/` altındadır ve hicolor temasına kurulur.
+
 ## YouTube oturumu
 
 YouTube bazen "Sign in to confirm you're not a bot" diye giriş ister. chevren, yt-dlp ve mpv'ye tarayıcı oturumunu verebilir; böylece video açılır. Çerezleri ve tarayıcı profilini asla okumaz, kopyalamaz, loglamaz. Çıktıda yalnız tarayıcı adı görünür; profil klasörü (ya da bir `cookies.txt` yolu) yt-dlp ve mpv'ye argüman olarak geçirilir, hiçbir yerde gösterilmez. `app.toml` dosyasına ekle (`config.toml`'un yanında; klasörü `chevren config path` gösterir):

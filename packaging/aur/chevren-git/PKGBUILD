@@ -51,6 +51,10 @@ package() {
   cd "$_pkgname"
   install -Dm755 target/release/chevren "$pkgdir/usr/bin/chevren"
   install -Dm644 packaging/chevren-url.desktop "$pkgdir/usr/share/applications/chevren-url.desktop"
+  install -Dm644 packaging/chevren.desktop "$pkgdir/usr/share/applications/chevren.desktop"
+  for n in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "assets/icon/hicolor/${n}x${n}/apps/chevren.png" "$pkgdir/usr/share/icons/hicolor/${n}x${n}/apps/chevren.png"
+  done
   install -Dm644 userscript/chevren.user.js "$pkgdir/usr/share/chevren/chevren.user.js"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"

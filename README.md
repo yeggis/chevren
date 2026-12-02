@@ -259,6 +259,8 @@ Open with the **Settings** button at the top right of the launcher, or Ctrl+, ; 
 
 Everything lands in `app.toml` (owner-only permissions, written atomically, next to `config.toml`; `chevren config path` shows the folder). Its keys: `[[engines]]` (connections with keys; when present they replace the `engines` of `config.toml` for both the window and the CLI), `external_player`, `clipboard_watch`, `theme` (`System`, `Dark`, `Light`), `reduce_motion`, `default_from`, `default_to`, `[youtube]`, `youtube_asked`. A file that cannot be read is reported, never silently ignored. Network tests, downloads, deletes and the service setup run in the background; the window never waits for them.
 
+The app has its own icon: after install it appears in the launcher (`chevren.desktop`, category Video) and as the window icon; the icon sizes ship under `assets/icon/` and install into the hicolor theme.
+
 ## YouTube session
 
 YouTube sometimes answers "Sign in to confirm you're not a bot". chevren can hand yt-dlp and mpv your browser session so the video opens. It never reads, copies or logs cookies or the browser profile. Only the browser name appears in output; the profile folder (or a `cookies.txt` path) is passed to yt-dlp and mpv as an argument and never shown. Add this to `app.toml` (next to `config.toml`; `chevren config path` shows the folder):
