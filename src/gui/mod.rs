@@ -11,6 +11,7 @@ pub mod mpv_ffi;
 pub mod player_ui;
 pub mod props;
 pub mod queue;
+pub mod screens;
 pub mod session;
 pub mod settings;
 pub mod single;
@@ -20,6 +21,7 @@ mod socket;
 pub mod strips;
 pub mod text;
 pub mod theme;
+pub mod ui;
 pub mod video;
 pub mod youtube_ui;
 

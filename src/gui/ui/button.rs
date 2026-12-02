@@ -1,0 +1,195 @@
+//! Buttons. The tooltip is a constructor argument: no button without a tip.
+
+use eframe::egui::{self, Align2, CornerRadius, Response, Sense, Stroke, StrokeKind, Ui, vec2};
+
+use super::tip::{self, Tip};
+use super::{T_SELECT, anim, icon_font, medium, mix};
+use crate::gui::theme::Tokens;
+
+pub const BTN_H: f32 = 36.0;
+const RADIUS: u8 = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BtnKind {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+}
+
+fn colours(
+    t: &Tokens,
+    kind: BtnKind,
+    enabled: bool,
+) -> (
+    egui::Color32,
+    egui::Color32,
+    egui::Color32,
+    Option<egui::Color32>,
+) {
+    // (fill, hover fill, text, stroke)
+    if !enabled {
+        return (t.raised, t.raised, t.text3, None);
+    }
+    match kind {
+        BtnKind::Primary => (t.accent, mix(t.accent, t.text, 0.12), t.on_accent, None),
+        BtnKind::Secondary => (t.raised, t.hover, t.text, Some(t.line)),
+        BtnKind::Ghost => (egui::Color32::TRANSPARENT, t.hover, t.text2, None),
+        BtnKind::Danger => (t.danger_c, mix(t.danger_c, t.danger, 0.18), t.danger, None),
+    }
+}
+
+pub struct Btn {
+    label: String,
+    tip: Tip,
+    icon: Option<&'static str>,
+    kind: BtnKind,
+    enabled: bool,
+    height: f32,
+}
+
+impl Btn {
+    pub fn new(label: &str, tip: Tip) -> Btn {
+        Btn {
+            label: label.to_string(),
+            tip,
+            icon: None,
+            kind: BtnKind::Secondary,
+            enabled: true,
+            height: BTN_H,
+        }
+    }
+    pub fn icon(mut self, icon: &'static str) -> Btn {
+        self.icon = Some(icon);
+        self
+    }
+    pub fn kind(mut self, kind: BtnKind) -> Btn {
+        self.kind = kind;
+        self
+    }
+    pub fn enabled(mut self, enabled: bool) -> Btn {
+        self.enabled = enabled;
+        self
+    }
+    /// Primary buttons are 40-44 px tall (spec §5.2).
+    pub fn height(mut self, h: f32) -> Btn {
+        self.height = h;
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui, t: &Tokens) -> Response {
+        let font = medium(14.0);
+        let (_, _, fg0, _) = colours(t, self.kind, self.enabled);
+        let galley = ui.painter().layout_no_wrap(self.label.clone(), font, fg0);
+        let icon_w = if self.icon.is_some() { 18.0 + 8.0 } else { 0.0 };
+        let size = vec2(galley.size().x + icon_w + 28.0, self.height);
+        let sense = if self.enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, resp) = ui.allocate_exact_size(size, sense);
+        let hov = anim(ui.ctx(), resp.id, resp.hovered() && self.enabled, T_SELECT);
+        let (fill, hover, fg, stroke) = colours(t, self.kind, self.enabled);
+        let p = ui.painter();
+        let r = CornerRadius::same(RADIUS);
+        p.rect_filled(rect, r, mix(fill, hover, hov));
+        if let Some(s) = stroke {
+            p.rect_stroke(rect, r, Stroke::new(1.0_f32, s), StrokeKind::Inside);
+        }
+        let mut x = rect.left() + 14.0;
+        if let Some(ic) = self.icon {
+            p.text(
+                egui::pos2(x + 9.0, rect.center().y),
+                Align2::CENTER_CENTER,
+                ic,
+                icon_font(18.0),
+                fg,
+            );
+            x += icon_w;
+        }
+        p.galley(
+            egui::pos2(x, rect.center().y - galley.size().y / 2.0),
+            galley,
+            fg,
+        );
+        tip::attach(ui.ctx(), t, &resp, &self.tip);
+        resp
+    }
+}
+
+pub struct IconBtn {
+    icon: &'static str,
+    tip: Tip,
+    enabled: bool,
+    selected: bool,
+}
+
+impl IconBtn {
+    pub fn new(icon: &'static str, tip: Tip) -> IconBtn {
+        IconBtn {
+            icon,
+            tip,
+            enabled: true,
+            selected: false,
+        }
+    }
+    pub fn enabled(mut self, enabled: bool) -> IconBtn {
+        self.enabled = enabled;
+        self
+    }
+    pub fn selected(mut self, selected: bool) -> IconBtn {
+        self.selected = selected;
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui, t: &Tokens) -> Response {
+        let sense = if self.enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, resp) = ui.allocate_exact_size(vec2(BTN_H, BTN_H), sense);
+        let hov = anim(ui.ctx(), resp.id, resp.hovered() && self.enabled, T_SELECT);
+        let base = if self.selected {
+            t.accent_c
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        let fg = if !self.enabled {
+            t.text3
+        } else if self.selected {
+            t.accent
+        } else {
+            t.text2
+        };
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(RADIUS), mix(base, t.hover, hov));
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            self.icon,
+            icon_font(18.0),
+            fg,
+        );
+        tip::attach(ui.ctx(), t, &resp, &self.tip);
+        resp
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gui::ui::run_ui;
+
+    #[test]
+    fn button_is_36_and_icon_button_is_square_36() {
+        let (b, i) = run_ui(|ui, t| {
+            let b = Btn::new("Tamam", Tip::new("Tamam", "onayla".into())).show(ui, t);
+            let i = IconBtn::new("x", Tip::new("Kapat", "kapat".into())).show(ui, t);
+            (b.rect, i.rect)
+        });
+        assert_eq!(b.height(), 36.0);
+        assert_eq!((i.width(), i.height()), (36.0, 36.0));
+    }
+}
