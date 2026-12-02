@@ -685,26 +685,34 @@ impl Launcher {
         }
         let mut x = rect.right() - grid::MENU_W;
         let menu_rect = egui::Rect::from_min_size(pos2(x, y), vec2(grid::MENU_W, grid::BTN_H));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(menu_rect));
-        let inner = child.menu_button(
+        // A fixed-size button: `menu_button` sizes itself to its padding and
+        // spilled past the card's right edge.
+        let menu_btn = egui::Button::new(
             RichText::new(egui_phosphor::regular::DOTS_THREE)
                 .family(egui::FontFamily::Name(super::theme::ICON_FAMILY.into()))
                 .size(20.0),
-            |ui| self.menu(ui, l, action, delete_ask),
-        );
-        inner.response.widget_info(|| {
+        )
+        .min_size(menu_rect.size());
+        // Tight padding so the fixed sizes hold; restored after the buttons.
+        let padding = ui.spacing().button_padding;
+        ui.spacing_mut().button_padding = vec2(6.0, 4.0);
+        let menu_resp = ui.put(menu_rect, menu_btn);
+        menu_resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text::MENU_MORE)
         });
+        egui::Popup::menu(&menu_resp).show(|ui| self.menu(ui, l, action, delete_ask));
         let mut clicked = None;
         for b in status.buttons.iter().rev() {
             x -= grid::BTN_GAP + grid::BTN_W;
             let r = egui::Rect::from_min_size(pos2(x, y), vec2(grid::BTN_W, grid::BTN_H));
             let btn = egui::Button::new(RichText::new(b.label()).text_style(TextStyle::Small))
+                .wrap_mode(egui::TextWrapMode::Truncate)
                 .min_size(r.size());
             if ui.put(r, btn).clicked() {
                 clicked = Some(*b);
             }
         }
+        ui.spacing_mut().button_padding = padding;
         if let Some(b) = clicked {
             *action = Some(Action::Card(b, l.id.clone()));
         } else if resp.clicked()

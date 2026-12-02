@@ -612,6 +612,16 @@ async fn actor_main(
     // Jobs the last session left behind continue, one at a time.
     if let Ok(listing) = actor.deps.cache.listing() {
         actor.queue = Queue::from_cache(&listing);
+        // A job left behind for a video that is already complete is done.
+        let done: Vec<String> = actor
+            .queue
+            .iter()
+            .filter(|j| actor.deps.cache.is_complete(&j.video_id, &j.meta.lang))
+            .map(|j| j.video_id.clone())
+            .collect();
+        for id in done {
+            actor.queue.finished(&id);
+        }
     }
     actor.advance();
     actor.sync();

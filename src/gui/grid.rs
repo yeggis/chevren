@@ -14,7 +14,7 @@ pub const MIN_CARD_W: f32 = 260.0;
 pub const MAX_COLS: usize = 5;
 
 /// A card button's width and height; the buttons never shrink.
-pub const BTN_W: f32 = 62.0;
+pub const BTN_W: f32 = 84.0;
 pub const BTN_H: f32 = 28.0;
 /// The `⋯` menu button's width.
 pub const MENU_W: f32 = 28.0;

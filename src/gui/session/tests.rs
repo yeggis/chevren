@@ -1172,6 +1172,23 @@ fn startup_resumes_in_order_one_at_a_time() {
 }
 
 #[test]
+fn startup_drops_jobs_of_complete_videos() {
+    let (rig, engine, factory, started_rx) = gate_rig(4, 100);
+    seed(&rig.cache, A, JobState::Queued, 1);
+    rig.cache.mark_complete(A, "tr").unwrap();
+    seed(&rig.cache, B, JobState::Running, 2);
+    let (ctx, _wake) = ctx_with_wakeups();
+    let s = Session::start(factory, ctx, false);
+    assert_eq!(started(&started_rx), 1);
+    s.flush();
+    // The complete one neither runs nor waits; its meta job is cleared.
+    assert_eq!(*rig.infos.lock().unwrap(), [B]);
+    assert_eq!(state_of(&s, A), None);
+    assert!(rig.cache.read_meta(A).unwrap().job.is_none());
+    engine.gate.add_permits(100);
+}
+
+#[test]
 fn background_events_do_not_reach_player_sink() {
     let (rig, engine, factory, _started) = gate_rig(6, 3);
     engine.gate.add_permits(100);
