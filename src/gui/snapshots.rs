@@ -10,6 +10,7 @@ use egui_kittest::Harness;
 
 use super::launcher::Launcher;
 use super::session::JobView;
+use super::shell::{self, QuotaSummary, ShellState};
 use super::theme;
 use crate::cache::{JobState, Listing, Meta};
 
@@ -138,6 +139,7 @@ fn ui_snapshots() {
         let (rows, jobs) = rows();
         let mut launcher: Option<Launcher> = None;
         let mut installed = false;
+        let mut shell_state = ShellState::default();
         let mut harness = Harness::builder()
             .with_size(egui::vec2(w as f32, h as f32))
             .with_pixels_per_point(1.0)
@@ -166,10 +168,18 @@ fn ui_snapshots() {
                         .collect();
                     Launcher::for_snapshot(rows.clone(), thumbs)
                 });
-                // Like app.rs: a CentralPanel with the bg fill and no margin.
+                // Like app.rs: the shell's sidebar, then a CentralPanel with
+                // the bg fill and no margin.
+                let ctx = ui.ctx().clone();
+                let quota = Some(QuotaSummary {
+                    model: "Gemini 2.5 Flash-Lite".to_string(),
+                    left: Some(412),
+                    total: Some(500),
+                });
+                shell::show(&ctx, &tokens, &mut shell_state, 2, quota);
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(tokens.bg))
-                    .show_inside(ui, |ui| {
+                    .show(&ctx, |ui| {
                         l.show(ui, &tokens, Some("gemma4:e4b"), &jobs);
                     });
             });

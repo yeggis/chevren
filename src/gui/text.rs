@@ -353,3 +353,31 @@ pub fn yt_ask_body(label: &str) -> String {
 pub const YT_ASK_YES: &str = "Kullan";
 pub const YT_ASK_NO: &str = "Hayır";
 pub const YT_SESSION_FAILED: &str = "YouTube oturumu işe yaramadı. Ayarlar'dan başka profil dene.";
+
+// Shell (sidebar and rail).
+pub const BRAND_NAME: &str = "chevren";
+pub const NAV_LIBRARY: &str = "Kütüphane";
+pub const NAV_JOBS: &str = "İşler";
+pub const NAV_QUOTA: &str = "Kota";
+pub const NAV_SETTINGS: &str = "Ayarlar";
+pub const NAV_LIBRARY_TIP: &str = "videoların ve yeni çeviri başlatma";
+pub const NAV_JOBS_TIP: &str = "arka plandaki çeviriler";
+pub const NAV_QUOTA_TIP: &str = "modellerin bugünkü kalan hakkı";
+pub const NAV_SETTINGS_TIP: &str = "model, görünüm ve YouTube oturumu";
+pub const QUOTA_TIP_NAME: &str = "Kota";
+pub const JOBS_PLACEHOLDER: &str = "Arka plandaki çeviriler burada listelenecek.";
+pub const QUOTA_PLACEHOLDER: &str = "Modellerin bugünkü kalan hakkı burada görünecek.";
+/// "Bugün 412 / 500 hak kaldı", or without the total when it is not known.
+pub fn quota_line(left: u32, total: Option<u32>) -> String {
+    match total {
+        Some(t) => format!("Bugün {left} / {t} hak kaldı"),
+        None => format!("Bugün {left} hak kaldı"),
+    }
+}
+/// Tooltip text of the rail's ring: "bugün 412/500 kaldı".
+pub fn quota_tip(left: u32, total: Option<u32>) -> String {
+    match total {
+        Some(t) => format!("bugün {left}/{t} kaldı"),
+        None => format!("bugün {left} kaldı"),
+    }
+}

@@ -15,6 +15,7 @@ use super::mpv_ffi::MpvLib;
 use super::player_ui::{Cmd, Env, Media, PlayerUi, models_from_config, overlay_ass};
 use super::session::{Command, PlayerCommand, Session, embedded_deps, gui_socket_path};
 use super::settings::{self, Settings};
+use super::shell::{self, QuotaSummary, Route, ShellState};
 use super::single::{self, Forwarded, Listen};
 use super::video::EmbeddedMpv;
 use super::youtube_ui::{Answer, SignInFlow, accept_sign_in, decline_sign_in, save_in_background};
@@ -79,6 +80,21 @@ fn model_rows(cfg: &Config, from: &str, to: &str) -> Vec<super::player_ui::Model
     models_from_config(cfg, from, to, Some(&usage))
 }
 
+/// The first model's quota for the sidebar footer; `None` when unknown.
+fn quota_summary(cfg: &Config) -> Option<QuotaSummary> {
+    use crate::translate::limit::{Ledger, now_unix};
+    let ledger = Ledger::new(Some(
+        Cache::default_root().join(crate::translate::chain::USAGE_FILE),
+    ));
+    let usage = crate::usage::build_report(&cfg.engines, &ledger, now_unix());
+    let m = usage.models.into_iter().next()?;
+    Some(QuotaSummary {
+        model: m.model,
+        left: m.remaining,
+        total: m.rpd,
+    })
+}
+
 /// How the video is shown.
 enum Playback {
     /// libmpv inside this window.
@@ -102,6 +118,11 @@ struct GuiApp {
     first_run: Option<FirstRun>,
     /// The settings page, while it is open.
     settings: Option<Settings>,
+    /// Sidebar route (library, jobs, quota, settings).
+    shell: ShellState,
+    /// The sidebar footer's numbers, read now and then.
+    quota: Option<QuotaSummary>,
+    quota_at: Option<Instant>,
     /// Speech model download; it keeps running when the settings page closes.
     downloads: settings::Downloads,
     /// Direction new videos open with (the settings' default, when set).
@@ -317,6 +338,9 @@ impl GuiApp {
             launcher,
             first_run,
             settings: None,
+            shell: ShellState::default(),
+            quota: None,
+            quota_at: None,
             downloads: settings::Downloads::default(),
             default_langs: (settings.default_from.clone(), settings.default_to.clone()),
             config_path,
@@ -915,22 +939,17 @@ impl GuiApp {
 }
 
 impl GuiApp {
-    /// The first-run screen or the launcher, whichever applies.
+    /// The first-run screen, or the shell with the route's page.
     fn launcher_screen(&mut self, ctx: &egui::Context) {
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
-            self.open_settings();
-        }
-        if self.settings.is_some() {
-            self.settings_screen(ctx);
-            return;
-        }
         let t = self.tokens;
-        let settings_path = AppSettings::path_beside(&self.config_path);
-        let mut open = None;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(t.bg))
-            .show(ctx, |ui| {
-                if let Some(fr) = &mut self.first_run {
+        if self.first_run.is_some() {
+            let settings_path = AppSettings::path_beside(&self.config_path);
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(t.bg))
+                .show(ctx, |ui| {
+                    let Some(fr) = &mut self.first_run else {
+                        return;
+                    };
                     match fr.show(ui, &t, &settings_path) {
                         Outcome::Stay => {}
                         Outcome::Skipped => self.first_run = None,
@@ -941,13 +960,80 @@ impl GuiApp {
                             }
                         }
                     }
+                });
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.shell.route = Route::Settings;
+        }
+        if self
+            .quota_at
+            .is_none_or(|a| a.elapsed() >= MODEL_ROWS_EVERY)
+        {
+            self.quota_at = Some(Instant::now());
+            self.quota = quota_summary(&self.cfg);
+        }
+        let jobs = self.session.as_ref().map(|s| s.jobs()).unwrap_or_default();
+        let active = jobs
+            .iter()
+            .filter(|j| {
+                matches!(
+                    j.state,
+                    crate::cache::JobState::Running
+                        | crate::cache::JobState::Queued
+                        | crate::cache::JobState::Paused
+                )
+            })
+            .count();
+        let before = self.shell.route;
+        let out = shell::show(ctx, &t, &mut self.shell, active, self.quota.clone());
+        if before == Route::Settings && out.route != Route::Settings {
+            self.apply_settings(ctx);
+            self.settings = None;
+            self.launcher.entered(ctx);
+        }
+        match out.route {
+            Route::Settings => {
+                self.open_settings();
+                self.settings_screen(ctx);
+                return;
+            }
+            Route::Jobs | Route::Quota => {
+                let msg = if out.route == Route::Jobs {
+                    text::JOBS_PLACEHOLDER
                 } else {
-                    let jobs = self.session.as_ref().map(|s| s.jobs()).unwrap_or_default();
-                    open = self.launcher.show(ui, &t, self.model.as_deref(), &jobs);
-                }
+                    text::QUOTA_PLACEHOLDER
+                };
+                let title = if out.route == Route::Jobs {
+                    text::NAV_JOBS
+                } else {
+                    text::NAV_QUOTA
+                };
+                let m = shell::side_margin(ctx.screen_rect().width()) as i8;
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(t.bg).inner_margin(egui::Margin {
+                        left: m,
+                        right: m,
+                        top: 24,
+                        bottom: 0,
+                    }))
+                    .show(ctx, |ui| {
+                        ui.label(text::title(title).color(t.text));
+                        ui.add_space(8.0);
+                        ui.label(text::help(msg).color(t.text2));
+                    });
+                return;
+            }
+            Route::Library => {}
+        }
+        let mut open = None;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(t.bg))
+            .show(ctx, |ui| {
+                open = self.launcher.show(ui, &t, self.model.as_deref(), &jobs);
             });
         if open == Some(launcher::Action::Settings) {
-            self.open_settings();
+            self.shell.route = Route::Settings;
             return;
         }
         if let Some(launcher::Action::Card(b, id)) = open {
@@ -1093,6 +1179,7 @@ impl GuiApp {
                 // before leaving) still counts.
                 self.apply_settings(ctx);
                 self.settings = None;
+                self.shell.route = Route::Library;
                 self.launcher.entered(ctx);
             }
         }
