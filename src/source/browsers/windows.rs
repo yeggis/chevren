@@ -3,17 +3,10 @@
 //! on every OS.
 
 use super::BrowserProfile;
-use super::scan::{discover_entries, windows_roots};
+use super::scan::{discover_entries, windows_roots_present};
 
 pub fn discover() -> Vec<BrowserProfile> {
-    let (Some(local), Some(roaming)) = (
-        std::env::var_os("LOCALAPPDATA"),
-        std::env::var_os("APPDATA"),
-    ) else {
-        return Vec::new();
-    };
-    discover_entries(&windows_roots(
-        std::path::Path::new(&local),
-        std::path::Path::new(&roaming),
-    ))
+    let local = std::env::var_os("LOCALAPPDATA");
+    let roaming = std::env::var_os("APPDATA");
+    discover_entries(&windows_roots_present(local.as_deref(), roaming.as_deref()))
 }

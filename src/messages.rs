@@ -841,6 +841,18 @@ pub fn custom_folder_label() -> &'static str {
         Lang::En => "Custom folder",
     }
 }
+pub fn err_auth_profile_comma() -> &'static str {
+    match crate::i18n::lang() {
+        Lang::Tr => "profil yolunda virgül olamaz",
+        Lang::En => "the profile path must not contain a comma",
+    }
+}
+pub fn err_profile_dir_bad_chars() -> &'static str {
+    match crate::i18n::lang() {
+        Lang::Tr => "klasör yolunda virgül, `::` ya da denetim karakteri olamaz",
+        Lang::En => "the folder path must not contain a comma, `::` or control characters",
+    }
+}
 pub fn err_auth_cookies_path() -> &'static str {
     match crate::i18n::lang() {
         Lang::Tr => "çerez dosyası yolu mutlak olmalı ve `..` içermemeli",

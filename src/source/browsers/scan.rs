@@ -83,19 +83,21 @@ fn firefox_entry(name: &'static str, roots: Vec<Root>) -> Entry {
     }
 }
 
-/// Linux browsers under `home`, in display order. Roots: yt-dlp's
+/// Linux browsers under `home` (`config_home` is `$XDG_CONFIG_HOME`, as in
+/// yt-dlp, default `~/.config`), in display order. Roots: yt-dlp's
 /// `cookies.py` for the named Chromium browsers; the Flathub manifests
 /// (`--persist=` for the Firefox family, `$XDG_CONFIG_HOME` =
 /// `~/.var/app/<id>/config` for Chromium); the browsers' own sources for
 /// Helium, Thorium and Brave Origin.
-pub fn linux_entries(home: &Path) -> Vec<Entry> {
+pub fn linux_entries(home: &Path, config_home: &Path) -> Vec<Entry> {
     let h = |p: &str| native(home.join(p));
+    let c = |p: &str| native(config_home.join(p));
     let cfg = |app: &str, inside: &str| flatpak(home, app, &format!("config/{inside}"));
     let mut opera = chromium(
         "Opera",
         "opera",
         true,
-        vec![h(".config/opera"), cfg("com.opera.Opera", "opera")],
+        vec![c("opera"), cfg("com.opera.Opera", "opera")],
     );
     if let Kind::Chromium { single, .. } = &mut opera.kind {
         *single = true;
@@ -104,7 +106,7 @@ pub fn linux_entries(home: &Path) -> Vec<Entry> {
         firefox_entry(
             "Zen",
             vec![
-                h(".config/zen"),
+                c("zen"),
                 h(".zen"),
                 flatpak(home, "app.zen_browser.zen", ".zen"),
             ],
@@ -113,8 +115,9 @@ pub fn linux_entries(home: &Path) -> Vec<Entry> {
             "Firefox",
             vec![
                 h(".mozilla/firefox"),
-                h(".config/mozilla/firefox"),
+                c("mozilla/firefox"),
                 flatpak(home, "org.mozilla.firefox", ".mozilla/firefox"),
+                flatpak(home, "org.mozilla.firefox", "config/mozilla/firefox"),
                 snap(home, "firefox", ".mozilla/firefox"),
             ],
         ),
@@ -122,7 +125,7 @@ pub fn linux_entries(home: &Path) -> Vec<Entry> {
             "LibreWolf",
             vec![
                 h(".librewolf"),
-                h(".config/librewolf/librewolf"),
+                c("librewolf/librewolf"),
                 flatpak(home, "io.gitlab.librewolf-community", ".librewolf"),
             ],
         ),
@@ -150,7 +153,7 @@ pub fn linux_entries(home: &Path) -> Vec<Entry> {
             "chromium",
             true,
             vec![
-                h(".config/chromium"),
+                c("chromium"),
                 cfg("org.chromium.Chromium", "chromium"),
                 snap(home, "chromium", "chromium"),
             ],
@@ -169,7 +172,7 @@ pub fn linux_entries(home: &Path) -> Vec<Entry> {
             "chrome",
             true,
             vec![
-                h(".config/google-chrome"),
+                c("google-chrome"),
                 cfg("com.google.Chrome", "google-chrome"),
             ],
         ),
@@ -178,7 +181,7 @@ pub fn linux_entries(home: &Path) -> Vec<Entry> {
             "brave",
             true,
             vec![
-                h(".config/BraveSoftware/Brave-Browser"),
+                c("BraveSoftware/Brave-Browser"),
                 cfg("com.brave.Browser", "BraveSoftware/Brave-Browser"),
             ],
         ),
@@ -186,61 +189,74 @@ pub fn linux_entries(home: &Path) -> Vec<Entry> {
             "Brave Origin",
             "brave",
             false,
-            vec![h(".config/BraveSoftware/Brave-Origin")],
+            vec![c("BraveSoftware/Brave-Origin")],
         ),
         chromium(
             "Vivaldi",
             "vivaldi",
             true,
-            vec![h(".config/vivaldi"), cfg("com.vivaldi.Vivaldi", "vivaldi")],
+            vec![c("vivaldi"), cfg("com.vivaldi.Vivaldi", "vivaldi")],
         ),
         chromium(
             "Edge",
             "edge",
             true,
             vec![
-                h(".config/microsoft-edge"),
+                c("microsoft-edge"),
                 cfg("com.microsoft.Edge", "microsoft-edge"),
             ],
         ),
         opera,
-        chromium(
-            "Helium",
-            "chromium",
-            false,
-            vec![h(".config/net.imput.helium")],
-        ),
-        chromium("Thorium", "chromium", false, vec![h(".config/thorium")]),
+        chromium("Helium", "chromium", false, vec![c("net.imput.helium")]),
+        chromium("Thorium", "chromium", false, vec![c("thorium")]),
     ]
 }
 
 /// Windows browsers from `%LOCALAPPDATA%` and `%APPDATA%`. Pure, so it is
-/// tested on every OS; `windows.rs` only feeds it the two folders. Chromium
-/// roots: yt-dlp's `cookies.py`; Firefox family: the browsers' default
-/// `%APPDATA%` folders.
+/// tested on every OS. Chromium roots: yt-dlp's `cookies.py`; Firefox
+/// family: the browsers' default `%APPDATA%` folders.
 pub fn windows_roots(local: &Path, roaming: &Path) -> Vec<Entry> {
-    let l = |p: &str| vec![native(local.join(p))];
-    let r = |p: &str| vec![native(roaming.join(p))];
-    let mut opera = chromium("Opera", "opera", true, r("Opera Software/Opera Stable"));
-    if let Kind::Chromium { single, .. } = &mut opera.kind {
+    windows_entries(Some(local), Some(roaming))
+}
+
+/// Same, from the raw environment values: each folder is scanned on its own
+/// when the other variable is missing or empty.
+pub fn windows_roots_present(
+    local: Option<&std::ffi::OsStr>,
+    roaming: Option<&std::ffi::OsStr>,
+) -> Vec<Entry> {
+    fn some(v: Option<&std::ffi::OsStr>) -> Option<&Path> {
+        v.filter(|v| !v.is_empty()).map(Path::new)
+    }
+    windows_entries(some(local), some(roaming))
+}
+
+fn windows_entries(local: Option<&Path>, roaming: Option<&Path>) -> Vec<Entry> {
+    let l = |p: &str| local.map(|b| vec![native(b.join(p))]);
+    let r = |p: &str| roaming.map(|b| vec![native(b.join(p))]);
+    let mut opera =
+        r("Opera Software/Opera Stable").map(|roots| chromium("Opera", "opera", true, roots));
+    if let Some(Entry {
+        kind: Kind::Chromium { single, .. },
+        ..
+    }) = &mut opera
+    {
         *single = true;
     }
-    vec![
-        firefox_entry("Zen", r("zen")),
-        firefox_entry("Firefox", r("Mozilla/Firefox")),
-        firefox_entry("LibreWolf", r("librewolf")),
-        chromium("Chromium", "chromium", true, l("Chromium/User Data")),
-        chromium("Chrome", "chrome", true, l("Google/Chrome/User Data")),
-        chromium(
-            "Brave",
-            "brave",
-            true,
-            l("BraveSoftware/Brave-Browser/User Data"),
-        ),
-        chromium("Vivaldi", "vivaldi", true, l("Vivaldi/User Data")),
-        chromium("Edge", "edge", true, l("Microsoft/Edge/User Data")),
+    [
+        r("zen").map(|x| firefox_entry("Zen", x)),
+        r("Mozilla/Firefox").map(|x| firefox_entry("Firefox", x)),
+        r("librewolf").map(|x| firefox_entry("LibreWolf", x)),
+        l("Chromium/User Data").map(|x| chromium("Chromium", "chromium", true, x)),
+        l("Google/Chrome/User Data").map(|x| chromium("Chrome", "chrome", true, x)),
+        l("BraveSoftware/Brave-Browser/User Data").map(|x| chromium("Brave", "brave", true, x)),
+        l("Vivaldi/User Data").map(|x| chromium("Vivaldi", "vivaldi", true, x)),
+        l("Microsoft/Edge/User Data").map(|x| chromium("Edge", "edge", true, x)),
         opera,
     ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Profiles of every entry; each browser's default profile first, a profile
@@ -379,7 +395,10 @@ fn firefox(e: &Entry, root: &Root) -> Vec<BrowserProfile> {
         } else {
             PathBuf::from(&p.path)
         };
-        if !dir.is_absolute() || !dir.is_dir() {
+        if !dir.is_absolute()
+            || !dir.is_dir()
+            || !dir.to_str().is_some_and(crate::source::auth::safe_profile)
+        {
             continue;
         }
         let fallback = dir
@@ -506,8 +525,20 @@ mod tests {
     }
 
     #[test]
+    fn windows_roots_scan_each_folder_alone() {
+        use std::ffi::OsStr;
+        let only_local = windows_roots_present(Some(OsStr::new("C:/L")), None);
+        assert!(only_local.iter().any(|e| e.name == "Edge"));
+        assert!(only_local.iter().all(|e| e.name != "Firefox"));
+        let only_roaming = windows_roots_present(Some(OsStr::new("")), Some(OsStr::new("C:/R")));
+        assert!(only_roaming.iter().any(|e| e.name == "Firefox"));
+        assert!(only_roaming.iter().all(|e| e.name != "Edge"));
+        assert!(windows_roots_present(None, None).is_empty());
+    }
+
+    #[test]
     fn ytdlp_names_are_known_and_forks_use_absolute_profiles() {
-        for e in linux_entries(Path::new("/h"))
+        for e in linux_entries(Path::new("/h"), Path::new("/h/.config"))
             .into_iter()
             .chain(windows_roots(Path::new("L"), Path::new("R")))
         {

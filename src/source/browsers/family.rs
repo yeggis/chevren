@@ -24,6 +24,8 @@ pub enum ProfileDirError {
     Missing,
     /// It holds neither a Firefox nor a Chromium cookie store.
     Unknown,
+    /// A comma, `::` or control character that would break the argument.
+    BadChars,
 }
 
 impl ProfileDirError {
@@ -32,6 +34,7 @@ impl ProfileDirError {
             ProfileDirError::NotAbsolute => crate::messages::err_profile_dir_not_absolute(),
             ProfileDirError::Missing => crate::messages::err_profile_dir_missing(),
             ProfileDirError::Unknown => crate::messages::err_profile_dir_unknown(),
+            ProfileDirError::BadChars => crate::messages::err_profile_dir_bad_chars(),
         }
     }
 }
@@ -62,6 +65,15 @@ pub fn family_of_dir(dir: &Path) -> Result<BrowserFamily, ProfileDirError> {
     }
 }
 
+/// Windows `canonicalize` gives `\\?\C:\x`; yt-dlp wants `C:\x`. UNC
+/// (`\\?\UNC\...`) paths are left as they are.
+fn strip_verbatim_prefix(p: &str) -> &str {
+    match p.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
+        _ => p,
+    }
+}
+
 /// The session for a folder the user chose: Firefox family takes
 /// `firefox`, Chromium family `chromium`, both with the absolute folder.
 pub fn custom_profile(dir: &Path) -> Result<YoutubeAuth, ProfileDirError> {
@@ -69,9 +81,18 @@ pub fn custom_profile(dir: &Path) -> Result<YoutubeAuth, ProfileDirError> {
         BrowserFamily::Firefox => "firefox",
         BrowserFamily::Chromium => "chromium",
     };
+    // The raw input passed the rules above; from here on the resolved
+    // folder is used. A name that is not valid UTF-8 cannot be handed to
+    // yt-dlp without corruption.
+    let real = std::fs::canonicalize(dir).map_err(|_| ProfileDirError::Missing)?;
+    let text = real.to_str().ok_or(ProfileDirError::Unknown)?;
+    let text = strip_verbatim_prefix(text);
+    if !crate::source::auth::safe_profile(text) {
+        return Err(ProfileDirError::BadChars);
+    }
     Ok(YoutubeAuth::Browser {
         browser: browser.into(),
-        profile: Some(dir.display().to_string()),
+        profile: Some(text.to_string()),
         label: crate::messages::custom_folder_label().into(),
     })
 }
@@ -122,7 +143,13 @@ mod tests {
             a,
             YoutubeAuth::Browser {
                 browser: "firefox".into(),
-                profile: Some(d.path().display().to_string()),
+                profile: Some(
+                    std::fs::canonicalize(d.path())
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .into()
+                ),
                 label: crate::messages::custom_folder_label().into(),
             }
         );
@@ -134,6 +161,32 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(custom_profile(Path::new("x")).is_err());
+        assert_eq!(strip_verbatim_prefix(r"\\?\C:\x"), r"C:\x");
+        assert_eq!(strip_verbatim_prefix(r"\\?\UNC\h\s"), r"\\?\UNC\h\s");
+    }
+
+    #[test]
+    fn custom_profile_resolves_symlinks_and_rejects_bad_chars() {
+        let base = tempfile::tempdir().unwrap();
+        let real = base.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("cookies.sqlite"), b"").unwrap();
+        #[cfg(unix)]
+        {
+            let link = base.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            match custom_profile(&link).unwrap() {
+                YoutubeAuth::Browser { profile, .. } => assert_eq!(
+                    profile.as_deref(),
+                    std::fs::canonicalize(&real).unwrap().to_str()
+                ),
+                other => panic!("{other:?}"),
+            }
+        }
+        let comma = base.path().join("a,b");
+        std::fs::create_dir(&comma).unwrap();
+        std::fs::write(comma.join("cookies.sqlite"), b"").unwrap();
+        assert_eq!(custom_profile(&comma), Err(ProfileDirError::BadChars));
     }
 
     #[test]
@@ -144,6 +197,7 @@ mod tests {
                 ProfileDirError::NotAbsolute,
                 ProfileDirError::Missing,
                 ProfileDirError::Unknown,
+                ProfileDirError::BadChars,
             ] {
                 for t in [e.message().to_string(), e.to_string()] {
                     assert!(!t.contains(['/', '\\']), "{t}");

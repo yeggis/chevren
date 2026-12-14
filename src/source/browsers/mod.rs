@@ -12,7 +12,9 @@ mod family;
 mod scan;
 
 pub use family::{BrowserFamily, ProfileDirError, custom_profile, family_of_dir};
-pub use scan::{Entry, Kind, Root, discover_entries, linux_entries, windows_roots};
+pub use scan::{
+    Entry, Kind, Root, discover_entries, linux_entries, windows_roots, windows_roots_present,
+};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -98,6 +100,11 @@ pub fn discover(_home: &Path) -> Vec<BrowserProfile> {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// Fixed `~/.config` so the tests do not depend on the real environment.
+    fn discover(home: &Path) -> Vec<BrowserProfile> {
+        linux::discover_with(home, None)
+    }
 
     fn write(p: &Path, s: &str) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -368,6 +375,47 @@ mod tests {
             }
             assert!(b.auth.validate().is_ok());
         }
+    }
+
+    #[test]
+    fn xdg_config_home_is_honoured() {
+        let home = tempfile::tempdir().unwrap();
+        let xdg = tempfile::tempdir().unwrap();
+        let state = r#"{"profile":{"info_cache":{"Default":{"name":"X"}}}}"#;
+        write(&xdg.path().join("chromium/Local State"), state);
+        write(&home.path().join(".config/vivaldi/Local State"), state);
+        let found = linux::discover_with(home.path(), Some(xdg.path().into()));
+        let labels: Vec<&str> = found.iter().map(|b| b.label.as_str()).collect();
+        assert_eq!(labels, ["Chromium · X"]);
+        // Relative or missing: back to ~/.config.
+        for v in [Some("rel".into()), None] {
+            let found = linux::discover_with(home.path(), v);
+            assert_eq!(found[0].label, "Vivaldi · X");
+        }
+    }
+
+    #[test]
+    fn unsafe_absolute_firefox_paths_are_not_listed() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".librewolf");
+        let comma = home.path().join("a,b");
+        let colons = home.path().join("a::b");
+        let ok = home.path().join("fine");
+        for d in [&comma, &colons, &ok] {
+            fs::create_dir_all(d).unwrap();
+        }
+        write(
+            &root.join("profiles.ini"),
+            &format!(
+                "[Profile0]\nName=c\nIsRelative=0\nPath={}\n\n[Profile1]\nName=d\nIsRelative=0\nPath={}\n\n[Profile2]\nName=ok\nIsRelative=0\nPath={}\n",
+                comma.display(),
+                colons.display(),
+                ok.display()
+            ),
+        );
+        let found = discover(home.path());
+        assert_eq!(found.len(), 1);
+        assert!(found[0].auth.validate().is_ok());
     }
 
     #[test]

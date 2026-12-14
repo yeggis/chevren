@@ -16,6 +16,20 @@ pub const BROWSERS: &[&str] = &[
     "firefox", "chrome", "chromium", "brave", "vivaldi", "edge", "opera", "whale",
 ];
 
+/// A browser profile value that is safe as a yt-dlp `BROWSER:PROFILE` part:
+/// not empty, no `::` (yt-dlp's keyring/container separator), no control
+/// character, no `..`, and no `,` (mpv's `ytdl-raw-options-append` splits
+/// on commas). A single `:` (a Windows drive) is fine.
+pub(crate) fn safe_profile(p: &str) -> bool {
+    !(p.is_empty()
+        || p.contains("::")
+        || p.contains(',')
+        || p.chars().any(char::is_control)
+        || std::path::Path::new(p)
+            .components()
+            .any(|c| c == Component::ParentDir))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum YoutubeAuth {
@@ -48,13 +62,10 @@ impl YoutubeAuth {
                     return Err(crate::messages::err_auth_browser().into());
                 }
                 if let Some(p) = profile {
-                    let bad = p.is_empty()
-                        || p.contains("::")
-                        || p.chars().any(char::is_control)
-                        || std::path::Path::new(p)
-                            .components()
-                            .any(|c| c == Component::ParentDir);
-                    if bad {
+                    if p.contains(',') {
+                        return Err(crate::messages::err_auth_profile_comma().into());
+                    }
+                    if !safe_profile(p) {
                         return Err(crate::messages::err_auth_profile().into());
                     }
                 }
@@ -404,6 +415,30 @@ mod tests {
             };
             assert!(a.validate().is_ok(), "{b}");
         }
+    }
+
+    #[test]
+    fn profile_character_rules() {
+        let mk = |p: &str| YoutubeAuth::Browser {
+            browser: "firefox".into(),
+            profile: Some(p.into()),
+            label: String::new(),
+        };
+        assert!(mk(r"C:\Users\x\prof").validate().is_ok(), "single colon");
+        assert!(mk(r"C:\a::b").validate().is_err(), "double colon");
+        let _g = crate::i18n::test_lock(crate::i18n::Lang::En);
+        let e = mk("/a,b").validate().unwrap_err();
+        assert!(e.contains("comma"), "{e}");
+        assert!(!e.contains('/'));
+        drop(_g);
+        let _g = crate::i18n::test_lock(crate::i18n::Lang::Tr);
+        assert!(mk("/a,b").validate().unwrap_err().contains("virgül"));
+        // A leading dash stays inside one argv element.
+        let a = mk("-x --cookies /etc/passwd");
+        assert!(a.validate().is_ok());
+        let args = a.ytdlp_args();
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[1], "firefox:-x --cookies /etc/passwd");
     }
 
     #[test]
