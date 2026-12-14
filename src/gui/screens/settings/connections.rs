@@ -258,7 +258,7 @@ impl SettingsScreen {
         }
     }
 
-    fn probe_ollama(&mut self, ctx: &egui::Context) {
+    pub(super) fn probe_ollama(&mut self, ctx: &egui::Context) {
         let root = self.url.trim().trim_end_matches('/').to_string();
         if !valid_ollama_url(&root) {
             self.ollama = Ollama::Failed;

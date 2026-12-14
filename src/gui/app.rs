@@ -136,6 +136,8 @@ struct GuiApp {
     quota_at: Option<Instant>,
     /// Speech model download; it keeps running when the settings page closes.
     downloads: settings::Downloads,
+    /// The machine's GPU and memory, scanned once at start (Settings reads it).
+    hardware: settings::HardwareProbe,
     /// Direction new videos open with (the settings' default, when set).
     default_langs: (Option<String>, Option<String>),
     config_path: std::path::PathBuf,
@@ -355,6 +357,7 @@ impl GuiApp {
             usage: None,
             quota_at: None,
             downloads: settings::Downloads::default(),
+            hardware: settings::HardwareProbe::start(&cc.egui_ctx),
             default_langs: (settings.default_from.clone(), settings.default_to.clone()),
             config_path,
             model,
@@ -1255,6 +1258,7 @@ impl GuiApp {
                     let mut sc = SettingsCtx {
                         downloads: &mut self.downloads,
                         usage: self.usage.as_ref(),
+                        hardware: &self.hardware,
                     };
                     outcome = page.show(ui, &t, &mut sc);
                     if page.take_clear_request() {

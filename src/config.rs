@@ -746,6 +746,13 @@ impl Config {
         if let Some(engines) = app.engines {
             cfg.engines = engines;
         }
+        // The picked speech model counts only while it is a known catalog name.
+        if let Some(m) = app
+            .whisper_model
+            .filter(|m| crate::asr::model::lookup(m).is_ok())
+        {
+            cfg.whisper.model = m;
+        }
         app.youtube
             .validate()
             .map_err(|e| ConfigError::AppFile(format!("[youtube]: {e}")))?;

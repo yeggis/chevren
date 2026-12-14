@@ -585,6 +585,7 @@ mod tests {
         let tk = Tokens::dark();
         crate::gui::theme::install(&ctx, &tk, true);
         let mut dl = super::super::Downloads::default();
+        let probe = super::super::HardwareProbe::default();
         let mut out = None;
         for i in 0..3 {
             let mut raw = egui::RawInput {
@@ -605,6 +606,7 @@ mod tests {
                     let mut sc = super::super::SettingsCtx {
                         downloads: &mut dl,
                         usage: None,
+                        hardware: &probe,
                     };
                     out = p.show(ui, &tk, &mut sc);
                 });

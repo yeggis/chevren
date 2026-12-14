@@ -5,8 +5,8 @@
 //! shown masked (last four characters at most), never logged, and written
 //! only through `AppSettings` (0600). `config.toml` is never written.
 //!
-//! Sections not yet redone (speech, YouTube) are drawn by the old code in
-//! `gui::settings` until their own task replaces them.
+//! The YouTube section is still drawn by the old code in `gui::settings`
+//! until its own task replaces it.
 
 mod advanced;
 mod cache;
@@ -15,8 +15,10 @@ pub mod logic;
 mod look;
 mod order;
 mod playback;
+mod speech;
 
 pub use advanced::delete_confirmed;
+pub use speech::HardwareProbe;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -102,6 +104,8 @@ pub struct SettingsCtx<'a> {
     pub downloads: &'a mut Downloads,
     /// Today's request counts (for the key status lines).
     pub usage: Option<&'a UsageReport>,
+    /// The machine's hardware, scanned in the background.
+    pub hardware: &'a HardwareProbe,
 }
 
 pub(crate) enum KeyTest {
@@ -450,6 +454,10 @@ impl SettingsScreen {
         if sc.downloads.take_failed() {
             self.say(text::tx().set_download_failed, true);
         }
+        // A pulled model shows as installed once Ollama is asked again.
+        if sc.downloads.take_pulled().is_some() {
+            self.ollama = Ollama::Idle;
+        }
         let typing = ctx.wants_keyboard_input();
         if !self.any_modal() && !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.back = true;
@@ -561,7 +569,7 @@ impl SettingsScreen {
         match self.section {
             SettingsSection::Connections => self.connections(ui, ctx, t, sc.usage),
             SettingsSection::Order => self.order(ui, t),
-            SettingsSection::Speech => self.speech(ui, ctx, t, sc.downloads),
+            SettingsSection::Speech => self.speech(ui, ctx, t, sc),
             SettingsSection::Youtube => self.youtube(ui, t),
             SettingsSection::Playback => self.playback(ui, t),
             SettingsSection::Look => self.look(ui, t),
@@ -1046,6 +1054,7 @@ mod tests {
                 let t = Tokens::dark();
                 crate::gui::theme::install(&ctx, &t, true);
                 let mut dl = Downloads::default();
+                let probe = HardwareProbe::fixed(crate::hardware::Hardware::default());
                 for section in SettingsSection::ALL {
                     p.section = section;
                     for _ in 0..2 {
@@ -1058,6 +1067,7 @@ mod tests {
                                 let mut sc = SettingsCtx {
                                     downloads: &mut dl,
                                     usage: None,
+                                    hardware: &probe,
                                 };
                                 p.show(ui, &t, &mut sc);
                             });

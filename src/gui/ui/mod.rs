@@ -19,6 +19,7 @@ pub mod linkbar;
 pub mod menu;
 pub mod nav;
 pub mod progress;
+pub mod radio;
 pub mod segmented;
 pub mod slider;
 pub mod split;
@@ -29,7 +30,9 @@ pub mod toggle;
 pub use avatar::{avatar, avatar_initial};
 pub use button::{Btn, BtnKind, IconBtn};
 pub use check::check_row;
-pub use chip::{STATUS_CHIP_H, StatusKind, chip, chip_width, status_chip, status_chip_max};
+pub use chip::{
+    STATUS_CHIP_H, StatusKind, TagKind, chip, chip_width, status_chip, status_chip_max, tag_chip,
+};
 pub use dialog::{DialogResult, dialog};
 pub use direction::direction_picker;
 pub use empty::{empty_state, key_cap, key_hints};
@@ -39,6 +42,7 @@ pub use linkbar::{BAR_H, LinkBar};
 pub use menu::{Menu, menu_rect};
 pub use nav::{NavItem, list_nav_item, quota_card, quota_ring};
 pub use progress::progress_bar;
+pub use radio::radio;
 pub use segmented::segmented;
 pub use slider::slider;
 pub use split::SplitBtn;

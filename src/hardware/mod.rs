@@ -102,15 +102,15 @@ async fn run_nvidia_smi() -> Option<String> {
 }
 
 /// Detect this machine's GPU and RAM. Never fails; missing parts are `None`.
+/// The sysfs / meminfo reads are blocking, so they run off the async threads.
 pub async fn detect() -> Hardware {
-    let gpu = match nvidia_gpu(run_nvidia_smi).await {
-        Some(g) => Some(g),
-        None => platform::fallback_gpu(),
-    };
-    Hardware {
-        gpu,
+    let smi = nvidia_gpu(run_nvidia_smi).await;
+    tokio::task::spawn_blocking(move || Hardware {
+        gpu: smi.or_else(platform::fallback_gpu),
         ram_mb: platform::ram_mb(),
-    }
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

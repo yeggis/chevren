@@ -10,7 +10,9 @@ use egui_kittest::Harness;
 
 use super::launcher::{DeleteAsk, Launcher, ListState};
 use super::screens::library::{self, Env};
-use super::screens::settings::{Downloads, Ollama, SettingsCtx, SettingsScreen, SettingsSection};
+use super::screens::settings::{
+    Downloads, HardwareProbe, Ollama, SettingsCtx, SettingsScreen, SettingsSection,
+};
 use super::screens::{jobs, quota};
 use super::session::JobView;
 use super::shell::{self, QuotaSummary, ShellState};
@@ -36,6 +38,10 @@ enum Mode {
     SettingsConnections,
     /// Settings, Model order category.
     SettingsOrder,
+    /// Settings, Speech recognition category on a fake 8 GB NVIDIA machine.
+    SettingsSpeech,
+    /// Settings, Speech recognition category on a machine without a GPU.
+    SettingsSpeechWeak,
     /// Settings, Playback category.
     SettingsPlayback,
     /// Settings, Appearance category.
@@ -53,7 +59,7 @@ enum Mode {
 }
 
 /// File-name stem of each snapshot state: `<screen>-<state>`.
-const STATES: [(&str, Mode); 17] = [
+const STATES: [(&str, Mode); 19] = [
     ("library-default", Mode::Default),
     ("library-empty", Mode::Empty),
     ("library-loading", Mode::Loading),
@@ -64,6 +70,8 @@ const STATES: [(&str, Mode); 17] = [
     ("quota-default", Mode::Quota),
     ("settings-connections", Mode::SettingsConnections),
     ("settings-order", Mode::SettingsOrder),
+    ("settings-speech", Mode::SettingsSpeech),
+    ("settings-speech-weak", Mode::SettingsSpeechWeak),
     ("settings-playback", Mode::SettingsPlayback),
     ("settings-look", Mode::SettingsLook),
     ("settings-look-light", Mode::SettingsLookLight),
@@ -78,6 +86,7 @@ fn settings_section(mode: Mode) -> Option<SettingsSection> {
     Some(match mode {
         Mode::SettingsConnections => SettingsSection::Connections,
         Mode::SettingsOrder => SettingsSection::Order,
+        Mode::SettingsSpeech | Mode::SettingsSpeechWeak => SettingsSection::Speech,
         Mode::SettingsPlayback => SettingsSection::Playback,
         Mode::SettingsLook | Mode::SettingsLookLight => SettingsSection::Look,
         Mode::SettingsCache => SettingsSection::Cache,
@@ -402,6 +411,35 @@ fn seed_settings(dir: &std::path::Path) {
     std::fs::write(dir.join("app.toml"), toml).expect("seed app.toml");
 }
 
+/// The machine the Speech states pretend to run on.
+fn fake_hardware(mode: Mode) -> crate::hardware::Hardware {
+    use crate::hardware::{Gpu, Hardware, Vendor};
+    if mode == Mode::SettingsSpeechWeak {
+        return Hardware {
+            gpu: None,
+            ram_mb: Some(8192),
+        };
+    }
+    Hardware {
+        gpu: Some(Gpu {
+            name: "NVIDIA GeForce RTX 2070".to_string(),
+            vram_mb: 8192,
+            vendor: Vendor::Nvidia,
+        }),
+        ram_mb: Some(32768),
+    }
+}
+
+/// One installed speech model in a scratch folder, so the page never reads
+/// the real models folder.
+fn seed_models(scratch: &std::path::Path, page: &mut SettingsScreen) {
+    let dir = scratch.join("models");
+    std::fs::create_dir_all(&dir).expect("models dir");
+    let info = crate::asr::model::lookup("large-v3-turbo-q5_0").expect("catalog model");
+    std::fs::File::create(dir.join(info.file)).expect("model file");
+    page.models_dir = dir;
+}
+
 /// A 214 MB cache folder (a sparse file: only its size matters).
 fn seed_cache(dir: &std::path::Path) {
     std::fs::create_dir_all(dir).expect("cache dir");
@@ -582,6 +620,12 @@ fn ui_snapshots() {
                                     if let Some(sec) = settings_section(mode) {
                                         s.section = sec;
                                     }
+                                    if matches!(
+                                        mode,
+                                        Mode::SettingsSpeech | Mode::SettingsSpeechWeak
+                                    ) {
+                                        seed_models(&scratch, &mut s);
+                                    }
                                     if mode == Mode::SettingsCache {
                                         seed_cache(&scratch.join("cache"));
                                     }
@@ -591,10 +635,12 @@ fn ui_snapshots() {
                                     s
                                 });
                                 let usage = settings_usage();
+                                let probe = HardwareProbe::fixed(fake_hardware(mode));
                                 panel().show(&ctx, |ui| {
                                     let mut sc = SettingsCtx {
                                         downloads: &mut downloads,
                                         usage: Some(&usage),
+                                        hardware: &probe,
                                     };
                                     page.show(ui, &tokens, &mut sc);
                                 });

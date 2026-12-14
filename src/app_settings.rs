@@ -34,6 +34,9 @@ pub struct AppSettings {
     /// Window background opacity (1.0 = opaque). Read through
     /// [`AppSettings::window_alpha`], which clamps it.
     pub window_alpha: Option<f32>,
+    /// Speech recognition model picked in Settings (a name from the Whisper
+    /// catalog); overrides `[whisper] model` of `config.toml`.
+    pub whisper_model: Option<String>,
 }
 
 /// Lowest window opacity the settings allow (text stays readable).
@@ -169,6 +172,28 @@ mod tests {
         let cfg = Config::load_or_init(&cfgp).unwrap();
         assert_eq!(cfg.engines.len(), 1);
         assert_eq!(cfg.engines[0].models, vec!["zzz".to_string()]);
+    }
+
+    #[test]
+    fn app_toml_whisper_model_overrides_only_known_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        std::fs::write(&cfgp, ENGINE_CFG).unwrap();
+        let save = |m: &str| {
+            AppSettings {
+                whisper_model: Some(m.to_string()),
+                ..Default::default()
+            }
+            .save(&AppSettings::path_beside(&cfgp))
+            .unwrap();
+        };
+        save("medium");
+        assert_eq!(Config::load_or_init(&cfgp).unwrap().whisper.model, "medium");
+        save("no-such-model");
+        assert_eq!(
+            Config::load_or_init(&cfgp).unwrap().whisper.model,
+            crate::asr::model::DEFAULT_MODEL
+        );
     }
 
     #[test]

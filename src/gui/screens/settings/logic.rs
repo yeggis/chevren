@@ -3,6 +3,8 @@
 //! outlives the page. Everything here is unit tested; the screen only calls it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -10,7 +12,7 @@ use eframe::egui;
 
 use crate::asr::model::{self, ModelInfo};
 use crate::config::{Config, EngineConfig, EngineKind};
-use crate::gui::connect::ConnectError;
+use crate::gui::connect::{self, ConnectError};
 use crate::gui::first_run::{gemini_engine, ollama_engine, spawn};
 use crate::gui::text;
 
@@ -297,7 +299,20 @@ pub fn model_del_body(in_use: bool) -> String {
 #[derive(Default)]
 pub struct Downloads {
     cur: Option<Download>,
+    /// A model being pulled by Ollama.
+    pull: Option<Pull>,
+    /// A pull just finished (the model's name): the page looks again.
+    pulled: Option<String>,
     failed: bool,
+}
+
+struct Pull {
+    name: String,
+    rx: Receiver<Result<(), ConnectError>>,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    cancelled: bool,
+    /// Fraction done in thousandths (written by the worker thread).
+    permille: Arc<AtomicU32>,
 }
 
 struct Download {
@@ -343,6 +358,7 @@ impl Downloads {
 
     /// Once per frame, whichever screen is showing.
     pub fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_pull(ctx);
         let Some(d) = &self.cur else { return };
         match d.rx.try_recv() {
             Ok(r) => {
@@ -359,6 +375,75 @@ impl Downloads {
 
     pub fn take_failed(&mut self) -> bool {
         std::mem::take(&mut self.failed)
+    }
+
+    /// The model being pulled and how far it is (0..=1).
+    pub fn pulling(&self) -> Option<(&str, f32)> {
+        self.pull.as_ref().map(|p| {
+            let f = p.permille.load(Ordering::Relaxed) as f32 / 1000.0;
+            (p.name.as_str(), f)
+        })
+    }
+
+    /// Starts `ollama pull` through the HTTP API of the Ollama at `root`.
+    /// Only ever called from a click; one pull at a time.
+    pub fn start_pull(&mut self, ctx: &egui::Context, root: &str, name: &str) {
+        if self.pull.is_some() {
+            return;
+        }
+        let (tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
+        let permille = Arc::new(AtomicU32::new(0));
+        let (root, model, p) = (root.to_string(), name.to_string(), permille.clone());
+        let rx = spawn(ctx, async move {
+            tokio::select! {
+                r = connect::ollama_pull(&root, &model, |f| {
+                    p.store((f * 1000.0) as u32, Ordering::Relaxed);
+                }) => r,
+                _ = &mut cancel_rx => Err(ConnectError::Network),
+            }
+        });
+        self.pull = Some(Pull {
+            name: name.to_string(),
+            rx,
+            cancel: Some(tx),
+            cancelled: false,
+            permille,
+        });
+    }
+
+    /// Stops the pull; Ollama keeps the layers it has, a later pull resumes.
+    pub fn cancel_pull(&mut self) {
+        if let Some(p) = &mut self.pull {
+            p.cancelled = true;
+            if let Some(c) = p.cancel.take() {
+                let _ = c.send(());
+            }
+        }
+    }
+
+    fn poll_pull(&mut self, ctx: &egui::Context) {
+        let Some(p) = &self.pull else { return };
+        let ended = match p.rx.try_recv() {
+            Ok(r) => Some(r.is_ok()),
+            Err(TryRecvError::Disconnected) => Some(false),
+            Err(TryRecvError::Empty) => None,
+        };
+        match ended {
+            Some(ok) => {
+                if ok {
+                    self.pulled = Some(p.name.clone());
+                } else if !p.cancelled {
+                    self.failed = true;
+                }
+                self.pull = None;
+            }
+            None => ctx.request_repaint_after(Duration::from_millis(300)),
+        }
+    }
+
+    /// The name of a model whose pull just finished (once).
+    pub fn take_pulled(&mut self) -> Option<String> {
+        self.pulled.take()
     }
 }
 
@@ -547,5 +632,52 @@ mod tests {
         assert!(text::set_model_del_title("tiny").contains("tiny"));
         assert!(model_del_body(true).contains(text::tx().set_model_del_in_use));
         assert!(!model_del_body(false).contains(text::tx().set_model_del_in_use));
+    }
+
+    fn fake_pull(name: &str) -> (Downloads, std::sync::mpsc::Sender<Result<(), ConnectError>>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let d = Downloads {
+            pull: Some(Pull {
+                name: name.to_string(),
+                rx,
+                cancel: None,
+                cancelled: false,
+                permille: Arc::new(AtomicU32::new(250)),
+            }),
+            ..Default::default()
+        };
+        (d, tx)
+    }
+
+    #[test]
+    fn a_pull_reports_progress_then_its_end() {
+        let ctx = egui::Context::default();
+        let (mut d, tx) = fake_pull("gemma4:e2b");
+        assert_eq!(d.pulling(), Some(("gemma4:e2b", 0.25)));
+        d.poll(&ctx);
+        assert!(d.pulling().is_some());
+        tx.send(Ok(())).unwrap();
+        d.poll(&ctx);
+        assert!(d.pulling().is_none());
+        assert_eq!(d.take_pulled().as_deref(), Some("gemma4:e2b"));
+        assert_eq!(d.take_pulled(), None);
+        assert!(!d.take_failed());
+    }
+
+    #[test]
+    fn a_failed_pull_flags_failure_but_a_cancelled_one_does_not() {
+        let ctx = egui::Context::default();
+        let (mut d, tx) = fake_pull("m");
+        tx.send(Err(ConnectError::Network)).unwrap();
+        d.poll(&ctx);
+        assert!(d.take_failed());
+        assert_eq!(d.take_pulled(), None);
+
+        let (mut d, tx) = fake_pull("m");
+        d.cancel_pull();
+        drop(tx);
+        d.poll(&ctx);
+        assert!(d.pulling().is_none());
+        assert!(!d.take_failed());
     }
 }

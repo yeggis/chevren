@@ -132,6 +132,39 @@ pub fn status_chip_max(
     resp
 }
 
+/// Colour family of a [`tag_chip`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagKind {
+    Accent,
+    Danger,
+    Neutral,
+}
+
+/// Height of a tag next to a row title.
+pub const TAG_H: f32 = 24.0;
+
+/// Small label pill beside a row's title ("Önerilen", "Kurulu"). Not a control.
+pub fn tag_chip(ui: &mut Ui, t: &Tokens, kind: TagKind, label: &str) -> Response {
+    let (fill, fg) = match kind {
+        // A little brighter than the accent tint, so it shows on a selected row.
+        TagKind::Accent => (mix(t.accent_c, t.accent, 0.16), t.accent),
+        TagKind::Danger => (t.danger_c, t.danger),
+        TagKind::Neutral => (t.raised, t.text2),
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), medium(13.0), fg);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, TAG_H), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(255), fill);
+    p.galley(
+        egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        fg,
+    );
+    resp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +191,14 @@ mod tests {
         let (fill, _, icon) = look(&t, StatusKind::Ready);
         assert_eq!(fill, t.raised);
         assert_eq!(icon, Some(egui_phosphor::regular::CHECK));
+    }
+
+    #[test]
+    fn tag_chip_is_24_tall_for_every_kind() {
+        let hs = run_ui(|ui, t| {
+            [TagKind::Accent, TagKind::Danger, TagKind::Neutral]
+                .map(|k| tag_chip(ui, t, k, "Önerilen").rect.height())
+        });
+        assert!(hs.iter().all(|h| *h == TAG_H), "{hs:?}");
     }
 }

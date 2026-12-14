@@ -76,6 +76,133 @@ pub async fn ollama_models(base: &str) -> Result<Vec<String>, ConnectError> {
     Ok(tags.models.into_iter().map(|m| m.name).collect())
 }
 
+/// A pull that goes quiet this long is given up.
+const PULL_STALL: Duration = Duration::from_secs(120);
+/// Layers smaller than this (manifest, config, licence) do not move the bar.
+const PULL_MIN_LAYER: u64 = 1_000_000;
+/// A line of the stream is never this long; more means it is not Ollama.
+const PULL_MAX_LINE: usize = 1 << 20;
+
+/// One parsed line of `/api/pull`'s streaming answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullLine {
+    Progress { completed: u64, total: u64 },
+    Success,
+    Error,
+}
+
+impl PullLine {
+    /// Fraction of a `Progress` line, 0..=1.
+    pub fn fraction(self) -> Option<f32> {
+        match self {
+            PullLine::Progress { completed, total } if total > 0 => {
+                Some((completed as f64 / total as f64).clamp(0.0, 1.0) as f32)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Parses one JSON line; lines that say nothing useful are `None`.
+pub fn parse_pull_line(line: &str) -> Option<PullLine> {
+    #[derive(Deserialize)]
+    struct Raw {
+        status: Option<String>,
+        error: Option<String>,
+        total: Option<u64>,
+        completed: Option<u64>,
+    }
+    let r: Raw = serde_json::from_str(line.trim()).ok()?;
+    if r.error.is_some() {
+        return Some(PullLine::Error);
+    }
+    if r.status.as_deref() == Some("success") {
+        return Some(PullLine::Success);
+    }
+    Some(PullLine::Progress {
+        completed: r.completed?,
+        total: r.total?,
+    })
+}
+
+/// A pull downloads several layers one after the other; the bar follows the
+/// big ones and never goes back.
+#[derive(Default)]
+struct PullBar {
+    best: f32,
+}
+
+impl PullBar {
+    fn feed(&mut self, line: PullLine) -> Option<f32> {
+        let PullLine::Progress { total, .. } = line else {
+            return None;
+        };
+        if total < PULL_MIN_LAYER {
+            return None;
+        }
+        let f = line.fraction()?;
+        if f > self.best {
+            self.best = f;
+            Some(f)
+        } else {
+            None
+        }
+    }
+}
+
+/// Downloads `model` into the Ollama at `base` (`POST /api/pull`, streamed).
+/// `on_progress` gets the fraction as it grows. Dropping the future stops
+/// the download. Only called after the user's click.
+pub async fn ollama_pull(
+    base: &str,
+    model: &str,
+    mut on_progress: impl FnMut(f32),
+) -> Result<(), ConnectError> {
+    let url = format!("{}/api/pull", trim_base(base));
+    // No total timeout: a pull takes minutes. Silence is what ends it.
+    let client = reqwest::Client::builder()
+        .connect_timeout(OLLAMA_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| ConnectError::Network)?;
+    let mut resp = client
+        .post(url)
+        .json(&serde_json::json!({ "model": model, "stream": true }))
+        .send()
+        .await
+        .map_err(|_| ConnectError::Network)?;
+    if !resp.status().is_success() {
+        return Err(ConnectError::Network);
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    let mut bar = PullBar::default();
+    loop {
+        let chunk = tokio::time::timeout(PULL_STALL, resp.chunk())
+            .await
+            .map_err(|_| ConnectError::Network)?
+            .map_err(|_| ConnectError::Network)?;
+        // The stream ended without "success".
+        let chunk = chunk.ok_or(ConnectError::Network)?;
+        buf.extend_from_slice(&chunk);
+        while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=pos).collect();
+            match parse_pull_line(&String::from_utf8_lossy(&line)) {
+                Some(PullLine::Success) => return Ok(()),
+                Some(PullLine::Error) => return Err(ConnectError::Network),
+                Some(l) => {
+                    if let Some(f) = bar.feed(l) {
+                        on_progress(f);
+                    }
+                }
+                None => {}
+            }
+        }
+        if buf.len() > PULL_MAX_LINE {
+            return Err(ConnectError::Network);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +333,92 @@ mod tests {
             .mount(&slow)
             .await;
         assert_eq!(ollama_models(&slow.uri()).await, Err(ConnectError::Network));
+    }
+
+    #[test]
+    fn ollama_pull_progress_parses() {
+        let p = parse_pull_line(r#"{"status":"pulling","total":100,"completed":40}"#).unwrap();
+        assert_eq!(p.fraction(), Some(0.4));
+        assert_eq!(
+            parse_pull_line(r#"{"status":"success"}"#),
+            Some(PullLine::Success)
+        );
+        assert_eq!(
+            parse_pull_line(r#"{"error":"pull model manifest: file does not exist"}"#),
+            Some(PullLine::Error)
+        );
+        // No numbers (manifest lines), junk and an empty line say nothing.
+        assert_eq!(parse_pull_line(r#"{"status":"pulling manifest"}"#), None);
+        assert_eq!(parse_pull_line("not json"), None);
+        assert_eq!(parse_pull_line(""), None);
+        // Zero total gives no fraction instead of dividing by zero.
+        let z = parse_pull_line(r#"{"status":"x","total":0,"completed":0}"#).unwrap();
+        assert_eq!(z.fraction(), None);
+    }
+
+    #[test]
+    fn pull_bar_ignores_small_layers_and_never_goes_back() {
+        let mut b = PullBar::default();
+        let big = |c| PullLine::Progress {
+            completed: c,
+            total: 4_000_000,
+        };
+        let small = PullLine::Progress {
+            completed: 90,
+            total: 100,
+        };
+        assert_eq!(b.feed(small), None);
+        assert_eq!(b.feed(big(1_000_000)), Some(0.25));
+        assert_eq!(b.feed(big(500_000)), None);
+        assert_eq!(b.feed(big(2_000_000)), Some(0.5));
+        assert_eq!(b.feed(PullLine::Success), None);
+    }
+
+    #[tokio::test]
+    async fn pull_streams_progress_and_ends_on_success() {
+        let s = MockServer::start().await;
+        let body = concat!(
+            "{\"status\":\"pulling manifest\"}\n",
+            "{\"status\":\"pulling abc\",\"total\":4000000,\"completed\":1000000}\n",
+            "{\"status\":\"pulling abc\",\"total\":4000000,\"completed\":4000000}\n",
+            "{\"status\":\"success\"}\n"
+        );
+        Mock::given(method("POST"))
+            .and(path("/api/pull"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&s)
+            .await;
+        let mut seen = Vec::new();
+        let r = ollama_pull(&s.uri(), "gemma4:e2b", |f| seen.push(f)).await;
+        assert_eq!(r, Ok(()));
+        assert_eq!(seen, vec![0.25, 1.0]);
+    }
+
+    #[tokio::test]
+    async fn pull_without_success_or_with_an_error_fails() {
+        let cases = [
+            "{\"status\":\"pulling abc\",\"total\":4000000,\"completed\":1}\n",
+            "{\"error\":\"nope\"}\n",
+        ];
+        for body in cases {
+            let s = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount(&s)
+                .await;
+            assert_eq!(
+                ollama_pull(&s.uri(), "m", |_| {}).await,
+                Err(ConnectError::Network)
+            );
+        }
+        let s = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&s)
+            .await;
+        assert_eq!(
+            ollama_pull(&s.uri(), "m", |_| {}).await,
+            Err(ConnectError::Network)
+        );
     }
 }
