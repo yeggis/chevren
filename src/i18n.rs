@@ -106,6 +106,8 @@ pub fn system_locale() -> Option<String> {
 
 /// The language in force. Unset until `set`; then it follows the system.
 pub fn lang() -> Lang {
+    // Test builds read a per-thread override (see `test_lock`); a thread spawned
+    // inside a test therefore sees the default (Turkish), not the locked language.
     #[cfg(test)]
     {
         if let Some(l) = TEST_LANG.with(|c| c.get()) {

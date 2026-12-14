@@ -357,7 +357,9 @@ pub fn quota_note(pair: &str) -> String {
         }
         (Lang::En, true) => "Change the order under Settings → Model order.".to_string(),
         (Lang::En, false) => {
-            format!("Change the order under Settings → Model order. Quality is {p}.")
+            format!(
+                "Change the order under Settings → Model order. Quality score is measured on {p}."
+            )
         }
     }
 }
@@ -838,7 +840,7 @@ mod tests {
         );
         assert_eq!(
             quota_note("en-tr"),
-            "Change the order under Settings → Model order. Quality is EN→TR."
+            "Change the order under Settings → Model order. Quality score is measured on EN→TR."
         );
     }
 
