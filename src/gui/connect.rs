@@ -181,8 +181,13 @@ pub async fn ollama_pull(
             .await
             .map_err(|_| ConnectError::Network)?
             .map_err(|_| ConnectError::Network)?;
-        // The stream ended without "success".
-        let chunk = chunk.ok_or(ConnectError::Network)?;
+        let Some(chunk) = chunk else {
+            // The stream ended: a last line may come without a newline.
+            return match parse_pull_line(&String::from_utf8_lossy(&buf)) {
+                Some(PullLine::Success) => Ok(()),
+                _ => Err(ConnectError::Network),
+            };
+        };
         buf.extend_from_slice(&chunk);
         while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = buf.drain(..=pos).collect();
@@ -420,5 +425,18 @@ mod tests {
             ollama_pull(&s.uri(), "m", |_| {}).await,
             Err(ConnectError::Network)
         );
+    }
+
+    #[tokio::test]
+    async fn a_final_success_without_a_newline_counts() {
+        let s = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("{\"status\":\"pulling a\"}\n{\"status\":\"success\"}"),
+            )
+            .mount(&s)
+            .await;
+        assert_eq!(ollama_pull(&s.uri(), "m", |_| {}).await, Ok(()));
     }
 }

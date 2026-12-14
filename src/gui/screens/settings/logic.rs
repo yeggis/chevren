@@ -388,7 +388,8 @@ impl Downloads {
     /// Starts `ollama pull` through the HTTP API of the Ollama at `root`.
     /// Only ever called from a click; one pull at a time.
     pub fn start_pull(&mut self, ctx: &egui::Context, root: &str, name: &str) {
-        if self.pull.is_some() {
+        // The address may have been edited since the probe.
+        if self.pull.is_some() || !valid_ollama_url(root) {
             return;
         }
         let (tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();

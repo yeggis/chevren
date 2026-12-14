@@ -18,7 +18,7 @@ use super::logic::{
 };
 use super::{
     Ollama, SettingsCtx, SettingsScreen, SettingsSection, card, card_header, card_pad, medium,
-    regular, setting_row, tip,
+    regular, tip,
 };
 use crate::asr::model::{self, ModelInfo};
 use crate::config::EngineKind;
@@ -61,7 +61,15 @@ impl HardwareProbe {
             return;
         }
         let (shared, scanning, ctx) = (self.shared.clone(), self.scanning.clone(), ctx.clone());
+        /// Clears the flag even if the scan panics.
+        struct Done(Arc<AtomicBool>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
         std::thread::spawn(move || {
+            let _done = Done(scanning);
             let hw = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -70,7 +78,7 @@ impl HardwareProbe {
             if let Ok(mut g) = shared.lock() {
                 *g = Some(hw);
             }
-            scanning.store(false, Ordering::SeqCst);
+            drop(_done);
             ctx.request_repaint();
         });
     }
@@ -405,10 +413,10 @@ impl SettingsScreen {
             .fill(t.accent_c)
             .stroke(Stroke::new(1.0_f32, mix(t.accent_c, t.accent, 0.55)))
             .corner_radius(16)
-            .inner_margin(Margin::symmetric(20, 16))
+            .inner_margin(Margin::symmetric(20, 20))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                setting_row(ui, t, &title, &note, |ui| {
+                note_row(ui, t, &title, &note, 170.0, |ui| {
                     let mut tp = tip(tx.hw_rescan, tx.hw_rescan_tip);
                     if scanning {
                         tp = tp.disabled(tx.hw_scanning_tip.to_string());
@@ -674,26 +682,95 @@ impl SettingsScreen {
         card(ui, t, |ui| {
             card_header(ui, t, tx.hw_weak_title, tx.hw_weak_help);
             card_pad(ui, t, true, |ui| {
-                setting_row(ui, t, tx.hw_weak_cloud, tx.hw_weak_cloud_help, |ui| {
-                    let tp = tip(tx.hw_weak_add_key, tx.hw_weak_add_key_tip);
-                    to_connections = Btn::new(tx.hw_weak_add_key, tp)
-                        .kind(BtnKind::Primary)
-                        .show(ui, t)
-                        .clicked();
-                });
+                note_row(
+                    ui,
+                    t,
+                    tx.hw_weak_cloud,
+                    tx.hw_weak_cloud_help,
+                    150.0,
+                    |ui| {
+                        let tp = tip(tx.hw_weak_add_key, tx.hw_weak_add_key_tip);
+                        to_connections = Btn::new(tx.hw_weak_add_key, tp)
+                            .kind(BtnKind::Primary)
+                            .show(ui, t)
+                            .clicked();
+                    },
+                );
             });
             card_pad(ui, t, true, |ui| {
                 let title = match lang() {
                     Lang::Tr => format!("Konuşma tanıma: {rec}"),
                     Lang::En => format!("Speech recognition: {rec}"),
                 };
-                setting_row(ui, t, &title, tx.hw_weak_speech_help, |_| {});
+                note_row(ui, t, &title, tx.hw_weak_speech_help, 0.0, |_| {});
             });
         });
         if to_connections {
             self.pick(SettingsSection::Connections);
         }
     }
+}
+
+/// Like `setting_row`, but the text takes all the width the control leaves
+/// (`ctl_w` = the control's width, 0 for none) and a row with no control
+/// reserves no height for one.
+fn note_row(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    title: &str,
+    help: &str,
+    ctl_w: f32,
+    control: impl FnOnce(&mut egui::Ui),
+) {
+    let w = ui.available_width();
+    let stacked = ui.ctx().screen_rect().width() < 900.0;
+    let text_w = if stacked || ctl_w == 0.0 {
+        w
+    } else {
+        (w - ctl_w - 16.0).max(120.0)
+    };
+    let g1 = ui.fonts(|f| f.layout_no_wrap(title.to_string(), medium(14.0), t.text));
+    let g2 = ui.fonts(|f| {
+        let mut job = egui::text::LayoutJob::single_section(
+            help.to_string(),
+            egui::TextFormat {
+                font_id: regular(13.0),
+                color: t.text2,
+                line_height: Some(18.2),
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = text_w;
+        f.layout_job(job)
+    });
+    let text_h = g1.size().y + 4.0 + g2.size().y;
+    let y_of = |top: f32| (top, top + g1.size().y + 4.0);
+    if stacked || ctl_w == 0.0 {
+        let (rect, _) = ui.allocate_exact_size(vec2(w, text_h), Sense::hover());
+        let (y1, y2) = y_of(rect.top());
+        ui.painter().galley(pos2(rect.left(), y1), g1, t.text);
+        ui.painter().galley(pos2(rect.left(), y2), g2, t.text2);
+        if ctl_w > 0.0 {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| control(ui));
+        }
+        return;
+    }
+    let row_h = text_h.max(36.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
+    let (y1, y2) = y_of(rect.center().y - text_h / 2.0);
+    ui.painter().galley(pos2(rect.left(), y1), g1, t.text);
+    ui.painter().galley(pos2(rect.left(), y2), g2, t.text2);
+    let ctl = Rect::from_min_max(
+        pos2(rect.left() + text_w + 16.0, rect.top()),
+        rect.right_bottom(),
+    );
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(ctl)
+            .layout(Layout::right_to_left(Align::Center)),
+        control,
+    );
 }
 
 #[cfg(test)]

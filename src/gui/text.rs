@@ -882,7 +882,7 @@ texts! {
     hw_scanning_tip: "Tarama sürüyor", "A scan is running";
     hw_found_note: "İlk açılışta bunu kendimiz bulduk ve aşağıdaki modelleri seçtik.", "We found this at first start and picked the models below.";
     hw_shared_note: "Ekran belleği 8 GB ve altındaysa konuşma tanıma ile yerel çeviri aynı anda sığmaz; sırayla çalışırlar.", "With 8 GB of video memory or less, speech recognition and local translation do not fit together; they run one after the other.";
-    hw_unknown_note: "Ekran kartı bulunamadı; yerel modeller için öneri yapılmıyor.", "No graphics card was found, so no local model is recommended.";
+    hw_unknown_note: "Yerel modeller için öneri yapılmıyor.", "No recommendation for local models.";
     hw_gpu_nvidia: "NVIDIA ekran kartı", "NVIDIA GPU";
     hw_gpu_amd: "AMD ekran kartı", "AMD GPU";
     hw_gpu_intel: "Intel ekran kartı", "Intel GPU";
