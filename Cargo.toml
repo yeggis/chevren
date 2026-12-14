@@ -36,6 +36,7 @@ image = { version = "0.25", optional = true, default-features = false, features 
 arboard = { version = "3", optional = true, default-features = false, features = ["wayland-data-control"] }
 libloading = { version = "0.8", optional = true }
 egui_kittest = { version = "0.32.3", optional = true, default-features = false, features = ["wgpu"] }
+sys-locale = "0.3.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

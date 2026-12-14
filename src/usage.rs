@@ -170,7 +170,10 @@ pub fn to_json(report: &UsageReport) -> String {
 }
 
 fn count_cell(v: Option<u32>) -> String {
-    v.map_or_else(|| messages::USAGE_UNLIMITED.to_string(), |n| n.to_string())
+    v.map_or_else(
+        || messages::mx().usage_unlimited.to_string(),
+        |n| n.to_string(),
+    )
 }
 
 /// Human table plus reset line and the honesty note; `tz` is the zone the
@@ -180,17 +183,17 @@ where
     Tz::Offset: std::fmt::Display,
 {
     if report.models.is_empty() {
-        return format!("{}\n", messages::USAGE_NO_SLOTS);
+        return format!("{}\n", messages::mx().usage_no_slots);
     }
     let with_quality = report.models.iter().any(|m| m.quality.is_some());
     let mut head: Vec<String> = vec![
-        messages::USAGE_COL_MODEL.into(),
-        messages::USAGE_COL_PROFILE.into(),
-        messages::USAGE_COL_KEY.into(),
-        messages::USAGE_COL_USED.into(),
-        messages::USAGE_COL_REMAINING.into(),
-        messages::USAGE_COL_RPD.into(),
-        messages::USAGE_COL_RPM.into(),
+        messages::mx().usage_col_model.into(),
+        messages::mx().usage_col_profile.into(),
+        messages::mx().usage_col_key.into(),
+        messages::mx().usage_col_used.into(),
+        messages::mx().usage_col_remaining.into(),
+        messages::mx().usage_col_rpd.into(),
+        messages::mx().usage_col_rpm.into(),
     ];
     if with_quality {
         let (s, t) = report.quality_pair.split_once('-').unwrap_or(("", ""));
@@ -207,7 +210,7 @@ where
                 m.key.clone()
             },
             m.used
-                .map_or_else(|| messages::USAGE_FULL.to_string(), |n| n.to_string()),
+                .map_or_else(|| messages::mx().usage_full.to_string(), |n| n.to_string()),
             if m.exhausted {
                 "0".into()
             } else {
@@ -224,7 +227,7 @@ where
                     ranked,
                     ..
                 }) => messages::usage_quality_cell(*o, *r, *ranked),
-                Some(_) => messages::USAGE_QUALITY_UNMEASURED.into(),
+                Some(_) => messages::mx().usage_quality_unmeasured.into(),
                 None => "-".into(),
             });
         }
@@ -253,7 +256,7 @@ where
     out.push('\n');
     out.push_str(&messages::usage_reset(&reset, mins / 60, mins % 60));
     out.push('\n');
-    out.push_str(messages::USAGE_NOTE);
+    out.push_str(messages::mx().usage_note);
     out.push('\n');
     out
 }
@@ -360,8 +363,8 @@ mod tests {
         let r = build_report(&[cfg], &l, NOW);
         let t = format_table(&r, &FixedOffset::east_opt(3 * 3600).unwrap());
         assert!(t.starts_with("MODEL"), "{t}");
-        assert!(t.contains(messages::USAGE_FULL));
-        assert!(t.contains(messages::USAGE_UNLIMITED));
+        assert!(t.contains(messages::mx().usage_full));
+        assert!(t.contains(messages::mx().usage_unlimited));
         let line = t
             .lines()
             .find(|l| l.starts_with("gemini-3.5-flash-lite"))
@@ -375,7 +378,7 @@ mod tests {
             t.contains("2026-12-01 11:00 yerel saat, 20 sa 0 dk sonra"),
             "{t}"
         );
-        assert!(t.contains(messages::USAGE_NOTE));
+        assert!(t.contains(messages::mx().usage_note));
     }
 
     #[test]
@@ -402,7 +405,7 @@ mod tests {
         let empty = build_report(&[], &l, NOW);
         assert!(
             format_table(&empty, &FixedOffset::east_opt(0).unwrap())
-                .contains(messages::USAGE_NO_SLOTS)
+                .contains(messages::mx().usage_no_slots)
         );
     }
 }

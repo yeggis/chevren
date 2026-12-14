@@ -125,7 +125,7 @@ impl MpvLib {
                 Err(e) => errors.push(format!("{name}: {e}")),
             }
         }
-        Err(format!("libmpv bulunamadı ({})", errors.join("; ")))
+        Err(crate::messages::err_libmpv_missing(&errors.join("; ")))
     }
 
     fn resolve(lib: libloading::Library) -> Result<MpvLib, String> {
@@ -161,7 +161,7 @@ impl MpvLib {
         // SAFETY: mpv_error_string returns a static NUL-terminated string.
         let p = unsafe { (self.error_string)(code) };
         if p.is_null() {
-            return format!("mpv hatası {code}");
+            return crate::messages::err_mpv_code(code);
         }
         // SAFETY: non-null, static, NUL-terminated (see above).
         unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
@@ -176,7 +176,7 @@ impl MpvLib {
     }
 
     pub fn cstring(s: &str) -> Result<CString, String> {
-        CString::new(s).map_err(|_| "NUL içeren mpv argümanı".to_string())
+        CString::new(s).map_err(|_| crate::messages::err_mpv_nul().to_string())
     }
 }
 

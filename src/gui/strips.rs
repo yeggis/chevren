@@ -259,25 +259,47 @@ pub fn locative_suffix(h: u32, m: u32) -> &'static str {
 
 pub fn quota_text(model: &str, reset: (u32, u32), next: Option<&str>) -> String {
     let (h, m) = reset;
-    let subject = match genitive(model) {
-        Some(g) => format!("{g} bugünkü hakkı bitti"),
-        None => format!("{model} için bugünkü hak bitti"),
-    };
-    let suffix = locative_suffix(h, m);
-    let mut s = format!("{subject}, {h}.{m:02}'{suffix} yenilenir.");
-    if let Some(n) = next {
-        s.push_str(&format!(" {n} ile sürüyor."));
+    match crate::i18n::lang() {
+        crate::i18n::Lang::Tr => {
+            let subject = match genitive(model) {
+                Some(g) => format!("{g} bugünkü hakkı bitti"),
+                None => format!("{model} için bugünkü hak bitti"),
+            };
+            let suffix = locative_suffix(h, m);
+            let mut s = format!("{subject}, {h}.{m:02}'{suffix} yenilenir.");
+            if let Some(n) = next {
+                s.push_str(&format!(" {n} ile sürüyor."));
+            }
+            s
+        }
+        crate::i18n::Lang::En => {
+            let mut s =
+                format!("{model}'s allowance for today is used up; it renews at {h}.{m:02}.");
+            if let Some(n) = next {
+                s.push_str(&format!(" Continuing with {n}."));
+            }
+            s
+        }
     }
-    s
 }
 
 pub fn unreachable_text(model: &str) -> String {
-    format!("{model} yanıt vermiyor. Ollama açık mı?")
+    match crate::i18n::lang() {
+        crate::i18n::Lang::Tr => format!("{model} yanıt vermiyor. Ollama açık mı?"),
+        crate::i18n::Lang::En => format!("{model} is not responding. Is Ollama running?"),
+    }
 }
 
 pub fn whisper_text(size_bytes: u64) -> String {
     let mb = (size_bytes + 500_000) / 1_000_000;
-    format!("Bu videoda altyazı yok. Konuşmayı yazıya dökmek için {mb} MB'lık model gerekiyor.")
+    match crate::i18n::lang() {
+        crate::i18n::Lang::Tr => format!(
+            "Bu videoda altyazı yok. Konuşmayı yazıya dökmek için {mb} MB'lık model gerekiyor."
+        ),
+        crate::i18n::Lang::En => {
+            format!("This video has no subtitles. Transcribing the speech needs a {mb} MB model.")
+        }
+    }
 }
 
 #[cfg(test)]
@@ -397,6 +419,23 @@ mod tests {
         assert_eq!(
             quota_text("Qwen", (10, 0), None),
             "Qwen için bugünkü hak bitti, 10.00'da yenilenir."
+        );
+    }
+
+    #[test]
+    fn strip_texts_follow_the_interface_language() {
+        let _g = crate::i18n::test_lock(crate::i18n::Lang::En);
+        assert_eq!(
+            quota_text("Gemini 3.1 Flash-Lite", (11, 0), Some("Gemma 4")),
+            "Gemini 3.1 Flash-Lite's allowance for today is used up; it renews at 11.00. Continuing with Gemma 4."
+        );
+        assert_eq!(
+            unreachable_text("Qwen"),
+            "Qwen is not responding. Is Ollama running?"
+        );
+        assert_eq!(
+            whisper_text(1_500_000_000),
+            "This video has no subtitles. Transcribing the speech needs a 1500 MB model."
         );
     }
 

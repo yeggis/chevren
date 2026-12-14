@@ -43,7 +43,7 @@ impl YoutubeAuth {
                 browser, profile, ..
             } => {
                 if !BROWSERS.contains(&browser.as_str()) {
-                    return Err("bilinmeyen tarayıcı".into());
+                    return Err(crate::messages::err_auth_browser().into());
                 }
                 if let Some(p) = profile {
                     let bad = p.is_empty()
@@ -53,7 +53,7 @@ impl YoutubeAuth {
                             .components()
                             .any(|c| c == Component::ParentDir);
                     if bad {
-                        return Err("geçersiz tarayıcı profili".into());
+                        return Err(crate::messages::err_auth_profile().into());
                     }
                 }
                 Ok(())
@@ -64,7 +64,7 @@ impl YoutubeAuth {
                     || s.chars().any(char::is_control)
                     || path.components().any(|c| c == Component::ParentDir)
                 {
-                    return Err("çerez dosyası yolu mutlak olmalı ve `..` içermemeli".into());
+                    return Err(crate::messages::err_auth_cookies_path().into());
                 }
                 Ok(())
             }
@@ -253,11 +253,11 @@ async fn probe_with(
         .kill_on_drop(true)
         .output();
     let out = match tokio::time::timeout(limit, run).await {
-        Err(_) => return ProbeResult::Failed(crate::messages::PROBE_TIMEOUT.into()),
+        Err(_) => return ProbeResult::Failed(crate::messages::mx().probe_timeout.into()),
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             return ProbeResult::YtDlpMissing;
         }
-        Ok(Err(_)) => return ProbeResult::Failed(crate::messages::PROBE_START_FAILED.into()),
+        Ok(Err(_)) => return ProbeResult::Failed(crate::messages::mx().probe_start_failed.into()),
         Ok(Ok(o)) => o,
     };
     if out.status.success() {
@@ -268,11 +268,11 @@ async fn probe_with(
         return ProbeResult::SignInRequired;
     }
     if stderr.contains("No video formats found") {
-        return ProbeResult::Failed(crate::messages::PROBE_NO_FORMATS.into());
+        return ProbeResult::Failed(crate::messages::mx().probe_no_formats.into());
     }
     let text = short_failure(&scrub(&stderr, a));
     ProbeResult::Failed(if text.is_empty() {
-        crate::messages::PROBE_FAILED.into()
+        crate::messages::mx().probe_failed.into()
     } else {
         text
     })
@@ -515,7 +515,7 @@ mod probe_tests {
         let silent = fake(dir.path(), "s2", "exit 2");
         assert_eq!(
             run(&silent, &a).await,
-            ProbeResult::Failed(crate::messages::PROBE_FAILED.into())
+            ProbeResult::Failed(crate::messages::mx().probe_failed.into())
         );
 
         let missing = dir.path().join("nope").display().to_string();
@@ -535,7 +535,7 @@ mod probe_tests {
         );
         assert_eq!(
             run(&s, &YoutubeAuth::Off).await,
-            ProbeResult::Failed(crate::messages::PROBE_NO_FORMATS.into())
+            ProbeResult::Failed(crate::messages::mx().probe_no_formats.into())
         );
     }
 
@@ -552,7 +552,7 @@ mod probe_tests {
         .await;
         assert_eq!(
             r,
-            ProbeResult::Failed(crate::messages::PROBE_TIMEOUT.into())
+            ProbeResult::Failed(crate::messages::mx().probe_timeout.into())
         );
     }
 }

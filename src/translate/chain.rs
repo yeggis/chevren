@@ -478,7 +478,7 @@ impl EngineChain {
         // The last slot just died: tell the user once; Whisper keeps going
         // and the rest can be translated by a later run.
         if all_dead && self.exhausted.fetch_add(1, Ordering::SeqCst) == 0 {
-            eprintln!("{}", crate::messages::WARN_QUOTA_EXHAUSTED);
+            eprintln!("{}", crate::messages::mx().warn_quota_exhausted);
         }
     }
 

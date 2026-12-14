@@ -74,7 +74,7 @@ pub fn sections(jobs: &[JobView], rows: &[Listing]) -> JobSections {
         let listing = rows.iter().find(|l| l.id == j.video_id);
         let mut row = JobRow {
             id: j.video_id.clone(),
-            title: listing.map_or_else(|| text::UNTITLED.to_string(), row_title),
+            title: listing.map_or_else(|| text::tx().untitled.to_string(), row_title),
             channel: listing
                 .and_then(|l| l.channel_name.clone())
                 .filter(|c| !c.trim().is_empty()),
@@ -99,7 +99,9 @@ pub fn sections(jobs: &[JobView], rows: &[Listing]) -> JobSections {
 
 /// Failed because YouTube wants a sign-in: the cure is the settings page.
 pub fn is_sign_in_error(e: &str) -> bool {
-    e.contains("YouTube giriş istiyor")
+    crate::gui::youtube_ui::sign_in_texts()
+        .iter()
+        .any(|t| e.contains(t))
 }
 
 /// The second line of a row: who and with what, or why it waits.
@@ -108,9 +110,9 @@ pub fn meta_text(r: &JobRow, model: Option<&str>) -> String {
         JobState::Running => model.map(str::to_string),
         JobState::Queued => Some(match r.queue_pos {
             Some(n) if n > 1 => text::queued_at(n),
-            _ => text::JOBS_NEXT_STARTS.to_string(),
+            _ => text::tx().jobs_next_starts.to_string(),
         }),
-        JobState::Paused => Some(text::JOBS_PAUSED_KEPT.to_string()),
+        JobState::Paused => Some(text::tx().jobs_paused_kept.to_string()),
         JobState::Failed => r.percent.map(text::jobs_stopped_at),
         JobState::Cancelled => None,
     };
@@ -127,7 +129,7 @@ fn error_text(r: &JobRow) -> String {
         .as_deref()
         .map(str::trim)
         .filter(|e| !e.is_empty())
-        .unwrap_or(text::JOB_ERR_UNKNOWN)
+        .unwrap_or(text::tx().job_err_unknown)
         .lines()
         .next()
         .unwrap_or_default()
@@ -202,16 +204,16 @@ pub fn show(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Optio
                     vec2(cw, 40.0),
                     Layout::left_to_right(Align::Center),
                     |ui| {
-                        ui.label(text::title(text::NAV_JOBS).color(t.text));
+                        ui.label(text::title(text::tx().nav_jobs).color(t.text));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if !can_pause {
                                 return;
                             }
-                            let tip_ = tp(text::JOBS_PAUSE_ALL, text::JOBS_PAUSE_ALL_TIP);
+                            let tip_ = tp(text::tx().jobs_pause_all, text::tx().jobs_pause_all_tip);
                             let clicked = if compact {
                                 IconBtn::new(ph::PAUSE, tip_).show(ui, t).clicked()
                             } else {
-                                Btn::new(text::JOBS_PAUSE_ALL, tip_)
+                                Btn::new(text::tx().jobs_pause_all, tip_)
                                     .icon(ph::PAUSE)
                                     .show(ui, t)
                                     .clicked()
@@ -231,16 +233,16 @@ pub fn show(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Optio
                         ui,
                         t,
                         ph::LIST_DASHES,
-                        text::JOBS_EMPTY_TITLE,
-                        text::JOBS_EMPTY_BODY,
+                        text::tx().jobs_empty_title,
+                        text::tx().jobs_empty_body,
                         |_| {},
                     );
                     return;
                 }
                 let parts = [
-                    (text::JOBS_SECTION_NOW, &sec.now, false),
-                    (text::JOBS_SECTION_NEXT, &sec.next, true),
-                    (text::JOBS_SECTION_WAITING, &sec.waiting, true),
+                    (text::tx().jobs_section_now, &sec.now, false),
+                    (text::tx().jobs_section_next, &sec.next, true),
+                    (text::tx().jobs_section_waiting, &sec.waiting, true),
                 ];
                 let mut first = true;
                 for (name, rows, counted) in parts {
@@ -383,7 +385,7 @@ fn job_row(
         pos2(text_x, top + (TITLE_H - 20.0) / 2.0),
         w,
         1,
-        text::JOBS_TITLE_TIP_NAME,
+        text::tx().jobs_title_tip_name,
         (&r.id, "title"),
     );
     line(
@@ -395,7 +397,7 @@ fn job_row(
         pos2(text_x, top + TITLE_H + LINE_GAP),
         w,
         1,
-        text::JOBS_TITLE_TIP_NAME,
+        text::tx().jobs_title_tip_name,
         (&r.id, "meta"),
     );
     let third_y = top + TITLE_H + LINE_GAP + META_H + THIRD_GAP;
@@ -416,7 +418,7 @@ fn job_row(
             pos2(text_x + 22.0, third_y),
             w - 22.0,
             2,
-            text::JOBS_ERROR_TIP_NAME,
+            text::tx().jobs_error_tip_name,
             (&r.id, "err"),
         );
     } else if matches!(r.state, JobState::Running | JobState::Paused) {
@@ -451,9 +453,10 @@ fn progress_line(
         ui.painter()
             .rect_filled(Rect::from_min_size(bar.min, vec2(fw, BAR_H)), rad, fill);
     }
-    let label = r
-        .percent
-        .map_or_else(|| text::JOBS_PERCENT_UNKNOWN.to_string(), text::percent);
+    let label = r.percent.map_or_else(
+        || text::tx().jobs_percent_unknown.to_string(),
+        text::percent,
+    );
     ui.painter().text(
         pos2(x1, y + THIRD_H / 2.0),
         egui::Align2::RIGHT_CENTER,
@@ -476,50 +479,50 @@ fn buttons(
     let list: Vec<B> = match r.state {
         JobState::Running | JobState::Queued => vec![
             (
-                text::CARD_PAUSE,
+                text::tx().card_pause,
                 ph::PAUSE,
-                text::JOBS_PAUSE_TIP,
+                text::tx().jobs_pause_tip,
                 false,
                 JobsAction::Pause(id.clone()),
             ),
             (
-                text::CARD_CANCEL,
+                text::tx().card_cancel,
                 ph::X,
-                text::CARD_CANCEL_TIP,
+                text::tx().card_cancel_tip,
                 false,
                 JobsAction::Cancel(id),
             ),
         ],
         JobState::Paused => vec![
             (
-                text::CARD_RESUME,
+                text::tx().card_resume,
                 ph::PLAY,
-                text::CARD_RESUME_TIP,
+                text::tx().card_resume_tip,
                 true,
                 JobsAction::Resume(id.clone()),
             ),
             (
-                text::CARD_CANCEL,
+                text::tx().card_cancel,
                 ph::X,
-                text::CARD_CANCEL_TIP,
+                text::tx().card_cancel_tip,
                 false,
                 JobsAction::Cancel(id),
             ),
         ],
         JobState::Failed => {
             let retry: B = (
-                text::JOBS_RETRY,
+                text::tx().jobs_retry,
                 ph::PLAY,
-                text::JOBS_RETRY_TIP,
+                text::tx().jobs_retry_tip,
                 false,
                 JobsAction::Resume(id),
             );
             if r.error.as_deref().is_some_and(is_sign_in_error) {
                 vec![
                     (
-                        text::JOBS_SETUP_SESSION,
+                        text::tx().jobs_setup_session,
                         ph::ARROW_RIGHT,
-                        text::JOBS_SETUP_SESSION_TIP,
+                        text::tx().jobs_setup_session_tip,
                         false,
                         JobsAction::Settings,
                     ),
@@ -627,7 +630,8 @@ mod tests {
 
     #[test]
     fn sign_in_failure_is_recognised() {
-        assert!(is_sign_in_error(crate::messages::ERR_YT_SIGN_IN));
+        assert!(is_sign_in_error(crate::messages::TR.err_yt_sign_in));
+        assert!(is_sign_in_error(crate::messages::EN.err_yt_sign_in));
         assert!(!is_sign_in_error("model yanıt vermedi"));
     }
 

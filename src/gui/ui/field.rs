@@ -96,10 +96,13 @@ pub fn search_field(ui: &mut Ui, t: &Tokens, value: &mut String, width: f32) -> 
         ui,
         t,
         value,
-        text::SEARCH_HINT,
+        text::tx().search_hint,
         Some(ph::MAGNIFYING_GLASS),
         vec2(width, 40.0),
-        Tip::new(text::SEARCH_TIP_NAME, text::SEARCH_TIP.to_string()),
+        Tip::new(
+            text::tx().search_tip_name,
+            text::tx().search_tip.to_string(),
+        ),
     )
 }
 

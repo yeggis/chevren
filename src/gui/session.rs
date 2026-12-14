@@ -880,7 +880,7 @@ impl Actor {
                     .notices
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .push(text::ENQUEUE_NO_ID.to_string());
+                    .push(text::tx().enqueue_no_id.to_string());
                 self.handle.ctx.request_repaint();
                 return;
             }
@@ -989,7 +989,7 @@ impl Actor {
                         j.meta.from.clone(),
                         j.meta.pin_model.clone(),
                     );
-                    self.queue.failed(id, text::JOB_ERR_DELETE.to_string());
+                    self.queue.failed(id, text::tx().job_err_delete.to_string());
                 }
                 false
             }
@@ -1042,7 +1042,7 @@ impl Actor {
                 .cleared
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push(Err(text::SET_ACTION_FAILED.to_string()));
+                .push(Err(text::tx().set_action_failed.to_string()));
             self.handle.ctx.request_repaint();
             return;
         }
@@ -1367,13 +1367,13 @@ impl Actor {
 /// Why a job did not finish, in a few words.
 fn failure_message(live: &Live) -> String {
     if live.whisper_missing {
-        text::JOB_ERR_WHISPER_MISSING.to_string()
+        text::tx().job_err_whisper_missing.to_string()
     } else if let Some(e) = &live.error {
         e.clone()
     } else if live.untranslated > 0 {
         text::job_err_untranslated(live.untranslated)
     } else {
-        text::JOB_ERR_UNKNOWN.to_string()
+        text::tx().job_err_unknown.to_string()
     }
 }
 

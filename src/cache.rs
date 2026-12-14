@@ -183,7 +183,7 @@ async fn fetch_thumbnail_with(
     needs_meta: bool,
 ) -> Result<(), String> {
     if !crate::link::is_video_id(video_id) {
-        return Err(messages::ERR_THUMB_ID.into());
+        return Err(messages::mx().err_thumb_id.into());
     }
     match fetch_thumbnail_named(base_url, video_id, "hq720.jpg", dest, needs_meta).await {
         Err((true, _)) => {
@@ -231,12 +231,12 @@ async fn download_image(url: &str, dest: &Path, needs_meta: bool) -> Result<(), 
         .content_length()
         .is_some_and(|n| n > THUMB_MAX_BYTES as u64)
     {
-        return Err((false, messages::ERR_THUMB_SIZE.into()));
+        return Err((false, messages::mx().err_thumb_size.into()));
     }
     let mut data = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|e| fail(&e.without_url()))? {
         if data.len() + chunk.len() > THUMB_MAX_BYTES {
-            return Err((false, messages::ERR_THUMB_SIZE.into()));
+            return Err((false, messages::mx().err_thumb_size.into()));
         }
         data.extend_from_slice(&chunk);
     }
@@ -286,7 +286,7 @@ pub async fn fetch_channel_avatar(channel_id: &str, dest: &Path) -> Result<(), S
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     if !ok {
-        return Err(messages::ERR_THUMB_ID.into());
+        return Err(messages::mx().err_thumb_id.into());
     }
     let fail = |e: &dyn std::fmt::Display| messages::err_thumb_fetch(&e.to_string());
     let rp = rustypipe::client::RustyPipe::builder()
@@ -410,12 +410,12 @@ fn truncate(s: &str, max: usize) -> String {
 pub fn format_listing(rows: &[Listing]) -> String {
     let mut out = format!(
         "{}\t{}\t{}\t{}\t{}\t{}\n",
-        messages::CACHE_COL_ID,
-        messages::CACHE_COL_TITLE,
-        messages::CACHE_COL_LANGS,
-        messages::CACHE_COL_KIND,
-        messages::CACHE_COL_SIZE,
-        messages::CACHE_COL_UPDATED
+        messages::mx().cache_col_id,
+        messages::mx().cache_col_title,
+        messages::mx().cache_col_langs,
+        messages::mx().cache_col_kind,
+        messages::mx().cache_col_size,
+        messages::mx().cache_col_updated
     );
     for r in rows {
         let title = r.meta.as_ref().map_or("-", |m| m.title.as_str());
@@ -426,7 +426,7 @@ pub fn format_listing(rows: &[Listing]) -> String {
                 if *done {
                     format!("{l}✓")
                 } else {
-                    format!("{l}{}", messages::CACHE_PARTIAL)
+                    format!("{l}{}", messages::mx().cache_partial)
                 }
             })
             .collect();
@@ -437,7 +437,7 @@ pub fn format_listing(rows: &[Listing]) -> String {
             .unwrap_or_default();
         kinds.dedup();
         let kind = if r.legacy {
-            messages::CACHE_LEGACY.to_string()
+            messages::mx().cache_legacy.to_string()
         } else if kinds.is_empty() {
             "-".to_string()
         } else {
@@ -1346,7 +1346,7 @@ mod tests {
             t.contains("karma") && t.contains("eski") && t.contains('…'),
             "{t}"
         );
-        assert!(t.starts_with(messages::CACHE_COL_ID));
+        assert!(t.starts_with(messages::mx().cache_col_id));
     }
 
     #[test]

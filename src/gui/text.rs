@@ -1,7 +1,11 @@
-//! Interface texts (Turkish, fixed) and the type scale. The word "motor" does
-//! not appear in the interface: model, bağlantı, çevrilen metin, çeviri.
+//! Interface texts in both languages (Turkish and English, side by side in the
+//! `texts!` table; `tx()` picks the one in force) and the type scale. The word
+//! "motor" ("engine") does not appear in the interface: model, connection,
+//! translated text, translation.
 
 use eframe::egui::{FontFamily, FontId, RichText, TextStyle};
+
+use crate::i18n::{Lang, lang, texts};
 
 /// Family names of the three embedded Inter weights.
 pub const FAMILY_REGULAR: &str = "Inter";
@@ -57,180 +61,39 @@ pub fn help(s: impl Into<String>) -> RichText {
     RichText::new(s).text_style(help_style())
 }
 
-pub const URL_HINT: &str = "YouTube bağlantısını yapıştır";
-pub const OPEN: &str = "İzle";
-pub const BAD_LINK: &str = "Bu bir YouTube bağlantısı değil.";
-/// Windows: the embedded player does not exist there.
-pub const NO_PLAYBACK: &str = "Bu sistemde video oynatma yok; çeviri yalnız dosyaya yazılır.";
-
-// Connection tests (`gui::connect`).
-pub const CONNECT_BAD_KEY: &str = "Bu anahtar kabul edilmedi. Kopyalarken eksik kalmış olabilir.";
-pub const CONNECT_NETWORK: &str = "Bağlantı kurulamadı.";
-
 // Launcher.
-pub const TRANSLATION_DONE: &str = "Çeviri hazır.";
-pub const OPENING: &str = "Açılıyor…";
-pub const BACK: &str = "Başlatıcıya dön";
-pub const RECENT: &str = "Son izlenenler";
-pub const RECENT_LOADING: &str = "Yükleniyor…";
-pub const RECENT_EMPTY: &str =
-    "Henüz video yok. Bir bağlantı yapıştır ya da YouTube'daki TR düğmesine bas.";
-pub const RECENT_FAILED: &str = "Önbellek okunamadı.";
-pub const CLIPBOARD_OFFER: &str = "Panoda";
-pub const CLIPBOARD_ENTER: &str = "Enter ile aç";
-pub const MENU_RESTORE_PREV: &str = "Önceki çeviriye dön";
-pub const MENU_RETRANSLATE: &str = "Yeniden çevir";
-pub const MENU_REWRITE_WHISPER: &str = "Konuşma tanımayla yeniden yaz";
-pub const MENU_DELETE: &str = "Önbellekten sil…";
-pub const MENU_OPEN_FOLDER: &str = "Klasörü aç";
-pub const MENU_MORE: &str = "Diğer işlemler";
-pub const DELETE_TITLE: &str = "Önbellekten silinsin mi?";
-pub const DELETE_BODY: &str = "Çeviriler ve küçük resim silinir. Geri alınamaz.";
-pub const DELETE_CONFIRM: &str = "Sil";
-pub const CANCEL: &str = "Vazgeç";
-pub const ACTION_FAILED: &str = "İşlem yapılamadı.";
-/// A background job that needs the speech model, which is not installed.
-pub const JOB_ERR_WHISPER_MISSING: &str = "Konuşma tanıma modeli yok";
-/// A background job that failed without saying why.
-pub const JOB_ERR_UNKNOWN: &str = "Çeviri tamamlanamadı";
-/// Translate-only was asked for something that names no video.
-pub const ENQUEUE_NO_ID: &str =
-    "Bu bağlantıdan video bulunamadı; YouTube bağlantısı ya da yerel video dosyası yapıştırın.";
-/// A background job whose video could not be deleted.
-pub const JOB_ERR_DELETE: &str = "Silinemedi";
 /// A finished background run that left lines in the source language.
 pub fn job_err_untranslated(n: usize) -> String {
-    format!("{n} satır çevrilemedi")
+    match lang() {
+        Lang::Tr => format!("{n} satır çevrilemedi"),
+        Lang::En => format!("{n} {} could not be translated", plural(n, "line", "lines")),
+    }
 }
-pub const CARD_RUNNING: &str = "Çevriliyor";
-pub const CARD_QUEUED: &str = "Sırada";
-pub const CARD_PAUSED: &str = "Duraklatıldı";
-pub const CARD_CANCELLED: &str = "İptal edildi";
-pub const CARD_ERROR: &str = "Hata";
-pub const CARD_PAUSE: &str = "Duraklat";
-pub const CARD_RESUME: &str = "Sürdür";
-pub const CARD_CANCEL: &str = "İptal";
-pub const UNTITLED: &str = "Başlıksız video";
-pub const NO_MODEL: &str = "Model seçilmedi";
-
-// Library (v3).
-pub const LIB_TITLE: &str = "Kütüphane";
-pub const SEARCH_HINT: &str = "Başlıkta ara";
-pub const SEARCH_TIP_NAME: &str = "Ara";
-pub const SEARCH_TIP: &str = "Kütüphanede başlığa ve kanal adına göre ara";
-pub const SEARCH_CLEAR: &str = "Aramayı temizle";
-pub const SEARCH_CLEAR_TIP: &str = "Arama kutusunu boşalt";
-pub const FILTER_ALL: &str = "Tümü";
-pub const FILTER_RUNNING: &str = "Sürüyor";
-pub const FILTER_READY: &str = "Hazır";
-pub const FILTER_PROBLEM: &str = "Sorunlu";
-pub const FILTER_ALL_TIP: &str = "Bütün videoları göster";
-pub const FILTER_RUNNING_TIP: &str = "Çevrilen, sırada bekleyen ve duraklatılan videolar";
-pub const FILTER_READY_TIP: &str = "Çevirisi tamamlanmış videolar";
-pub const FILTER_PROBLEM_TIP: &str = "Çevirisi hata veren videolar";
-pub const CARD_PAUSE_TIP: &str = "Çeviri bekler; sonra sürdürebilirsin";
-pub const CARD_RESUME_TIP: &str = "Çeviriye kaldığı yerden devam et";
-pub const CARD_CANCEL_TIP: &str = "Çeviri işini iptal et; çevrilen kısım saklanır";
-pub const SETTINGS_TIP: &str = "Ayarları aç";
-pub const CLIPBOARD_TIP: &str = "Panodaki videoyu aç";
-pub const STATUS_TIP_NAME: &str = "Durum";
-pub const TITLE_TIP_NAME: &str = "Başlık";
-pub const STATUS_NOT_TRANSLATED: &str = "Henüz çevrilmedi";
-pub const LINK_TIP_NAME: &str = "Bağlantı";
-pub const LINK_TIP: &str = "Bir YouTube bağlantısı yapıştır ya da yaz";
-pub const WATCH_TIP: &str = "Videoyu aç ve çevirmeye başla";
-pub const TRANSLATE_ONLY: &str = "Çevir";
-pub const TRANSLATE_ONLY_TIP: &str = "Bu sistemde oynatma henüz yok; altyazı dosyası hazırlanır";
-pub const CARD_OPEN_TIP: &str = "Videoyu aç";
-pub const CHANNEL_TIP_NAME: &str = "Kanal";
-pub const CHANNEL_TIP: &str = "Kanalı tarayıcıda aç";
-pub const EMPTY_TITLE: &str = "Henüz video yok";
-pub const EMPTY_BODY: &str = "Bir YouTube bağlantısını yukarıya yapıştır ya da tarayıcıdaki TR düğmesine bas. İzlediklerin burada birikir.";
-pub const EMPTY_PASTE: &str = "yapıştır ve aç";
-pub const EMPTY_SETTINGS: &str = "Ayarlar";
-pub const NO_MATCH_TITLE: &str = "Eşleşen video yok";
-pub const NO_MATCH_BODY: &str = "Aramayı ya da süzgeci değiştir.";
-pub const LOAD_FAILED_TITLE: &str = "Önbellek okunamadı";
-pub const LOAD_FAILED_BODY: &str = "Klasör açılamadı ya da bozuk. Tekrar denenebilir.";
-pub const RETRY: &str = "Tekrar dene";
-pub const RETRY_TIP: &str = "Kütüphaneyi yeniden oku";
-pub const MENU_ITEM_TIP: &str = "Bu videoya uygula";
-pub const MENU_MORE_TIP: &str = "Videonun diğer işlemleri";
-pub const DELETE_DIALOG_TIP: &str = "Önbellekten sil";
-pub const CANCEL_TIP: &str = "Silmeden kapat";
 
 // Watch options (the İzle ⌄ menu).
-pub const WATCH_OPTIONS: &str = "İzleme seçenekleri";
-pub const WATCH_OPTIONS_TIP: &str = "Yalnız çevir, çeviri yönü, şuradan başla";
-pub const WATCH_ONLY_TRANSLATE: &str = "Yalnız çevir";
-pub const WATCH_ONLY_TRANSLATE_TIP: &str = "Açmadan arka planda çevir";
-pub const DIR_CAPTION: &str = "Çeviri yönü (bu video)";
-pub const DIR_FROM_NAME: &str = "Kaynak dil";
-pub const DIR_FROM_TIP: &str = "Videonun konuşulan dili; yalnız bu video için";
-pub const DIR_TO_NAME: &str = "Hedef dil";
-pub const DIR_TO_TIP: &str = "Altyazının dili; yalnız bu video için";
-pub const DIR_SWAP_NAME: &str = "Yönü değiştir";
-pub const DIR_SWAP_TIP: &str = "Kaynak ve hedef dili yer değiştir";
-pub const DIR_PICK_TIP_NAME: &str = "Dil";
-pub const DIR_PICK_TIP: &str = "Bu dili seç";
 /// Language codes the direction picker offers, in this order.
 pub const DIR_LANGS: [&str; 12] = [
     "en", "tr", "de", "fr", "es", "it", "pt", "ru", "ja", "ko", "zh", "ar",
 ];
-pub const START_AT: &str = "Şuradan başla";
-pub const START_AT_TIP: &str = "Videoyu belli bir saniyeden açar";
-pub const START_FIELD_NAME: &str = "Başlangıç";
-pub const START_FIELD_TIP: &str = "dakika:saniye yaz (ör. 12:40)";
-pub const START_FIELD_HINT: &str = "0:00";
-pub const START_GO: &str = "Başlat";
-pub const START_GO_TIP: &str = "Videoyu bu andan aç";
-pub const START_BAD: &str = "dakika:saniye biçiminde yaz (ör. 12:40)";
-
-// Card menu.
-pub const MENU_RESUME_TIP: &str = "Kaldığın yerden aç";
-pub const MENU_RESTART: &str = "Baştan izle";
-pub const MENU_RESTART_TIP: &str = "Videoyu en baştan aç";
-pub const MENU_BACKGROUND: &str = "Arka planda çevir";
-pub const MENU_BACKGROUND_TIP: &str = "Açmadan çeviriyi sıraya koy";
-pub const MENU_RETRANSLATE_TIP: &str = "Seçili modelle baştan. Eski çeviri saklanır.";
-pub const MENU_REWRITE_TIP: &str = "Konuşmayı yeniden tanır, sonra yeniden çevirir";
-pub const MENU_RESTORE_TIP: &str = "Eski çeviriyle şimdikini yer değiştirir";
-pub const MENU_EXPORT: &str = "Altyazıyı dışa aktar (.srt)";
-pub const MENU_EXPORT_TIP: &str = "İndirilenler klasörüne .srt olarak kaydeder";
-pub const MENU_OPEN_FOLDER_TIP: &str = "Videonun önbellek klasörünü göster";
-pub const MENU_YOUTUBE: &str = "YouTube'da aç";
-pub const MENU_YOUTUBE_TIP: &str = "Videoyu tarayıcıda aç";
-pub const MENU_CHANNEL: &str = "Kanalı aç";
-pub const MENU_CHANNEL_TIP: &str = "Kanalı tarayıcıda aç";
-pub const MENU_DELETE_TIP: &str = "Çevirileri ve küçük resmi sil; seçim sorulur";
 
 // Export.
-pub const EXPORT_NO_DOWNLOADS: &str = "İndirilenler klasörü bulunamadı.";
-pub const EXPORT_ERR_DENIED: &str = "Klasöre yazma izni yok.";
-pub const EXPORT_ERR_MISSING: &str = "Altyazı dosyası bulunamadı.";
-pub const EXPORT_ERR_FULL: &str = "Disk dolu.";
-pub const EXPORT_FOLDER: &str = "Klasörü aç";
-pub const EXPORT_FOLDER_TIP: &str = "Kaydedilen dosyanın klasörünü göster";
 /// "Kaydedildi · dosya.tr.srt".
 pub fn export_saved(name: &str) -> String {
-    format!("Kaydedildi · {name}")
+    match lang() {
+        Lang::Tr => format!("Kaydedildi · {name}"),
+        Lang::En => format!("Saved · {name}"),
+    }
 }
 /// "Dışa aktarılamadı: neden".
 pub fn export_failed(why: &str) -> String {
-    format!("Dışa aktarılamadı: {why}")
+    match lang() {
+        Lang::Tr => format!("Dışa aktarılamadı: {why}"),
+        Lang::En => format!("Could not export: {why}"),
+    }
 }
 
 // Delete dialog (per language).
-pub const DELETE_WHAT: &str = "Silinecek";
-pub const DELETE_NONE_TIP: &str = "Silmek için en az bir çeviri seç";
-pub const DELETE_LANG_TIP: &str = "Bu çeviriyi sil";
-pub const DELETE_LANG_PARTIAL: &str = "tamamlanmamış";
-pub const DELETE_BODY_RECORD: &str =
-    "Videonun kaydı ve küçük resmi silinir. Video YouTube'da kalır.";
-pub const DELETE_BODY_SOME: &str = "Yalnız seçilen çeviriler silinir; video ve küçük resim kalır.";
-pub const DELETE_BODY_ALL: &str =
-    "Seçilen çeviriler ve küçük resim silinir. Video YouTube'da kalır; istersen yeniden çevrilir.";
-/// "“Başlık” için:" lead line of the delete dialog.
+/// "“Başlık”" lead line of the delete dialog.
 pub fn delete_lead(title: &str) -> String {
     format!("“{title}”")
 }
@@ -239,20 +102,27 @@ pub fn delete_lang_row(code: &str, complete: bool) -> String {
     if complete {
         lang_name(code)
     } else {
-        format!("{} ({DELETE_LANG_PARTIAL})", lang_name(code))
+        format!("{} ({})", lang_name(code), tx().delete_lang_partial)
     }
 }
 
 /// "n. sırada".
 pub fn queued_at(n: usize) -> String {
-    format!("{n}. sırada")
+    match lang() {
+        Lang::Tr => format!("{n}. sırada"),
+        Lang::En => format!("#{n} in queue"),
+    }
 }
 /// "<Dil adı> hazır".
 pub fn lang_ready(code: &str) -> String {
-    format!("{} hazır", lang_name(code))
+    match lang() {
+        Lang::Tr => format!("{} hazır", lang_name(code)),
+        Lang::En => format!("{} ready", lang_name(code)),
+    }
 }
 
-/// "12:40'tan sürdür": the suffix follows how the last number is read aloud.
+/// "12:40'tan sürdür" / "Resume from 12:40": the Turkish suffix follows how
+/// the last number is read aloud.
 pub fn resume_from(secs: u64) -> String {
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
     let clock = if h > 0 {
@@ -260,6 +130,9 @@ pub fn resume_from(secs: u64) -> String {
     } else {
         format!("{m}:{s:02}")
     };
+    if lang() == Lang::En {
+        return format!("Resume from {clock}");
+    }
     // The last number read aloud decides the vowel: 6 altı, 9 dokuz, 10 on,
     // 30 otuz, 40 kırk end in a back vowel ("tan"); the rest take "ten".
     let last = [s, m, h].into_iter().find(|n| *n != 0).unwrap_or(0);
@@ -271,382 +144,703 @@ pub fn resume_from(secs: u64) -> String {
     format!("{clock}'{suffix} sürdür")
 }
 
-// First run.
-pub const FIRST_TITLE: &str = "Çeviri için bir yol seç.";
-pub const FIRST_CLOUD: &str = "Bulut (Gemini)";
-pub const FIRST_CLOUD_HINT: &str = "Google AI Studio'dan aldığın anahtarı yapıştır.";
-pub const FIRST_KEY_HINT: &str = "Gemini anahtarı";
-pub const FIRST_TRY: &str = "Dene";
-pub const FIRST_TRYING: &str = "Deneniyor…";
-pub const FIRST_KEY_OK: &str = "Anahtar çalışıyor.";
-pub const FIRST_LOCAL: &str = "Bu bilgisayarda (Ollama)";
-pub const FIRST_LOCAL_FOUND: &str = "Ollama bulundu. Bir model seç.";
-pub const FIRST_LOCAL_NONE: &str = "Ollama bulunamadı. Açıksa ve model yüklüyse tekrar dene.";
-pub const FIRST_LOCAL_EMPTY: &str = "Ollama açık ama yüklü model yok.";
-pub const FIRST_LOCAL_CHECKING: &str = "Aranıyor…";
-pub const FIRST_RETRY: &str = "Tekrar dene";
-pub const FIRST_SAVE: &str = "Kaydet";
-pub const FIRST_SKIP: &str = "Şimdilik geç";
-pub const FIRST_SKIP_NOTE: &str = "Geçersen insan yazımı Türkçe altyazılı videolar yine açılır.";
-pub const FIRST_SAVE_FAILED: &str = "Ayar dosyası yazılamadı.";
-
-// Player: chrome.
-pub const PLAY: &str = "Oynat";
-pub const PAUSE: &str = "Duraklat";
-pub const MUTE: &str = "Sesi kapat";
-pub const UNMUTE: &str = "Sesi aç";
-pub const FULLSCREEN: &str = "Tam ekran";
-pub const LEAVE_FULLSCREEN: &str = "Tam ekrandan çık";
-pub const SUB_LOOK: &str = "Altyazı görünümü";
-pub const TRANSLATING: &str = "Çevriliyor";
-pub const STOP: &str = "Durdur";
-pub const TRANSLATION_STOPPED: &str = "Çeviri durdu. Çevrilen kısım saklandı.";
-
-// Player: waiting line (shown where the subtitle goes).
-pub const WAIT_BEHIND: &str = "Çeviri geliyor";
-pub const WAIT_JUMPED: &str = "Bu kısım öne alındı · çevriliyor";
-pub const WAIT_FIRST_LOCAL: &str = "İlk satır genelde 45 sn sürer. Sonrası daha hızlı.";
-pub const WAIT_VRAM: &str = "Konuşma tanıma ve yerel model sırayla çalışır.";
-pub const WAIT_PREPARING_SPEECH: &str = "Konuşma tanıma hazırlanıyor";
-pub const WAIT_FETCHING: &str = "YouTube altyazısı alınıyor";
-pub const WAIT_TRANSCRIBING: &str = "Konuşma yazıya dökülüyor";
-pub const WAIT_TRANSLATING: &str = "Çeviri hazırlanıyor";
-pub const PREVIEW_LINE: &str = "Altyazı böyle görünür.";
-
 pub fn wait_with_secs(what: &str, secs: u64) -> String {
-    format!("{what} · {secs} sn")
+    match lang() {
+        Lang::Tr => format!("{what} · {secs} sn"),
+        Lang::En => format!("{what} · {secs} s"),
+    }
 }
 pub fn wait_preparing_model(name: &str, secs: u64) -> String {
-    format!("{name} hazırlanıyor · {secs} sn")
+    match lang() {
+        Lang::Tr => format!("{name} hazırlanıyor · {secs} sn"),
+        Lang::En => format!("Preparing {name} · {secs} s"),
+    }
 }
 pub fn wait_rate_limit(secs: u64) -> String {
-    format!("Kısa bir bekleme · {secs} sn")
+    match lang() {
+        Lang::Tr => format!("Kısa bir bekleme · {secs} sn"),
+        Lang::En => format!("A short wait · {secs} s"),
+    }
 }
 
 // Player: model box.
-pub const MODEL_CLOUD: &str = "Bulut";
-pub const MODEL_LOCAL: &str = "Bu bilgisayarda";
-pub const MODEL_BEST: &str = "Önerilen";
-pub const MODEL_BEST_QUALITY: &str = "en iyi kalite";
-pub const MODEL_BEST_QUALITY_SPEED: &str = "en iyi kalite ve hız";
-pub const MODEL_SLOWER_OFFLINE: &str = "Daha yavaş, internetsiz çalışır";
-pub const MODEL_OFFLINE: &str = "İnternetsiz çalışır";
-pub const MODEL_LOWER_QUALITY: &str = "Önerilenden düşük kalite";
-pub const MODEL_UNMEASURED: &str = "Kalitesi ölçülmedi";
-pub const MODEL_QUOTA_SPENT: &str = "bugünkü hak bitti";
 /// "kalite 7,9": a measured score.
 pub fn model_quality(overall: f64) -> String {
-    format!("kalite {}", format!("{overall:.1}").replace('.', ","))
+    match lang() {
+        Lang::Tr => format!("kalite {}", dec1(overall)),
+        Lang::En => format!("quality {}", dec1(overall)),
+    }
 }
 /// "20 satır ~1 sn": the measured time of a 20-line request.
 pub fn model_secs(secs: &str) -> String {
-    format!("20 satır {secs} sn")
+    match lang() {
+        Lang::Tr => format!("20 satır {secs} sn"),
+        Lang::En => format!("20 lines {secs} s"),
+    }
 }
 pub fn model_quota_left(n: u32) -> String {
-    format!("bugün {n} hak")
+    match lang() {
+        Lang::Tr => format!("bugün {n} hak"),
+        Lang::En => format!("{n} left today"),
+    }
 }
-pub const MODEL_DIRECTION: &str = "Çeviri yönü";
-pub const MODEL_SWAP: &str = "Yönü çevir";
-pub const RETRANSLATE: &str = "Bu modelle yeniden çevir";
-pub const RESTORE_PREVIOUS: &str = "Önceki çeviriye dön";
 pub fn retranslate_with_cost(requests: usize) -> String {
-    format!("{RETRANSLATE} · ~{requests} istek")
+    let base = tx().retranslate;
+    match lang() {
+        Lang::Tr => format!("{base} · ~{requests} istek"),
+        Lang::En => format!(
+            "{base} · ~{requests} {}",
+            plural(requests, "request", "requests")
+        ),
+    }
 }
-
-// Player: subtitle look box.
-pub const AA_SIZE: &str = "Boyut";
-pub const AA_HEIGHT: &str = "Yükseklik";
-pub const AA_BOX: &str = "Kutu";
-pub const BOX_NONE: &str = "Yok";
-pub const BOX_LIGHT: &str = "Hafif";
-pub const BOX_DARK: &str = "Koyu";
-
-// Player: strips and incoming link.
-pub const STRIP_CLOSE: &str = "Kapat";
-pub const STRIP_DOWNLOAD: &str = "İndir";
-pub const STRIP_DOWNLOADING: &str = "Model indiriliyor…";
-pub const STRIP_COPY_LOG: &str = "Günlüğü kopyala";
-pub const STRIP_RETRY: &str = "Yeniden dene";
-pub const INCOMING: &str = "Yeni video";
-pub const INCOMING_NOW: &str = "Şimdi aç";
-pub const INCOMING_LATER: &str = "Sonra izle";
-pub const ALREADY_OPEN: &str = "Bu video zaten açık";
 
 // Player: short notes.
-pub const TOAST_SUBS_ON: &str = "Altyazı açık";
-pub const TOAST_SUBS_OFF: &str = "Altyazı kapalı";
-pub const TOAST_MUTED: &str = "Ses kapalı";
 pub fn toast_volume(v: u32) -> String {
-    format!("Ses {v}")
+    match lang() {
+        Lang::Tr => format!("Ses {v}"),
+        Lang::En => format!("Volume {v}"),
+    }
 }
 pub fn toast_sub_size(pct: f32) -> String {
-    format!("Altyazı boyutu %{}", format!("{pct:.1}").replace('.', ","))
+    match lang() {
+        Lang::Tr => format!("Altyazı boyutu %{}", dec1(pct as f64)),
+        Lang::En => format!("Subtitle size {}%", dec1(pct as f64)),
+    }
 }
 pub fn toast_sub_height(pct: f32) -> String {
-    format!(
-        "Altyazı yüksekliği %{}",
-        format!("{pct:.1}").replace('.', ",")
-    )
+    match lang() {
+        Lang::Tr => format!("Altyazı yüksekliği %{}", dec1(pct as f64)),
+        Lang::En => format!("Subtitle height {}%", dec1(pct as f64)),
+    }
 }
 
 // Settings.
-pub const SETTINGS: &str = "Ayarlar";
-pub const SET_CONNECTIONS: &str = "Bağlantılar";
-pub const SET_ORDER: &str = "Model sırası";
-pub const SET_SPEECH: &str = "Konuşma tanıma";
-pub const SET_CACHE: &str = "Önbellek";
-pub const SET_PLAYBACK: &str = "Oynatma";
-pub const SET_LOOK: &str = "Görünüm";
-pub const SET_SAVE_FAILED: &str = "Ayar dosyası yazılamadı.";
-pub const SET_ACTION_FAILED: &str = "İşlem yapılamadı.";
 pub fn set_file_broken(why: &str) -> String {
-    format!("app.toml okunamadı ({why}). Düzeltilene kadar buradaki değişiklikler yazılmaz.")
-}
-pub const SET_IN_EFFECT_APP: &str = "Geçerli bağlantılar: app.toml";
-pub const SET_IN_EFFECT_CONFIG: &str = "Geçerli bağlantılar: config.toml";
-pub const SET_IN_EFFECT_NONE: &str = "Henüz bağlantı yok.";
-pub const SET_CONFIG_IGNORED: &str = "config.toml'daki bağlantılar kullanılmıyor.";
-pub const SET_MOVE: &str = "Uygulamaya taşı";
-pub const SET_MOVE_NOTE: &str = "Bağlantılar app.toml'a kopyalanır. config.toml'a dokunulmaz; bundan sonra app.toml geçerli olur.";
-pub const SET_LOCKED: &str = "Düzenlemek için önce bağlantıları uygulamaya taşı.";
-
-pub const SET_GEMINI: &str = "Gemini anahtarları";
-pub const SET_NO_KEYS: &str = "Henüz anahtar yok.";
-pub const SET_ADD: &str = "Ekle";
-pub const SET_DELETE: &str = "Sil";
-pub const SET_KEY_TEST_FIRST: &str = "Eklemeden önce anahtarı dene.";
-pub fn set_key_del_title(masked: &str) -> String {
-    format!("{masked} anahtarı silinsin mi?")
-}
-pub const SET_KEY_DEL_BODY: &str =
-    "Anahtar bu bilgisayardan kalkar. Geri getirmek için yeniden yapıştırman gerekir.";
-pub const SET_KEY_UNCHECKED: &str =
-    "Anahtar denenemedi. Yine de eklenebilir; çalışıp çalışmadığı bilinmiyor.";
-pub const SET_OLLAMA: &str = "Ollama (bu bilgisayarda)";
-pub const SET_OLLAMA_URL: &str = "Ollama adresi";
-pub const SET_OLLAMA_BAD_URL: &str = "Adres http:// ya da https:// ile başlamalı.";
-pub const SET_OLLAMA_INSTALLED: &str = "Yüklü modeller";
-pub const SET_OLLAMA_USED: &str = "Kullanılıyor";
-pub const SET_OLLAMA_USE: &str = "Kullan";
-pub const SET_REMOVE: &str = "Kaldır";
-
-pub const SET_ORDER_HINT: &str = "Çeviri için sıradaki ilk model önce denenir.";
-pub const SET_ORDER_EMPTY: &str = "Henüz model yok. Bağlantılar'dan bir yol ekle.";
-pub const SET_MEASURED: &str = "ölçüm";
-pub const SET_UNMEASURED: &str = "ölçülmedi";
-pub const SET_MOVE_UP: &str = "Yukarı al";
-pub const SET_MOVE_DOWN: &str = "Aşağı al";
-pub fn set_measured(overall: f64) -> String {
-    format!(
-        "{SET_MEASURED} {}",
-        format!("{overall:.1}").replace('.', ",")
-    )
-}
-
-pub const SET_SPEECH_HINT: &str =
-    "Videonun altyazısı yoksa konuşma yazıya dökülür. Model bu bilgisayarda çalışır.";
-pub const SET_SPEECH_INSTALLED: &str = "Kurulu";
-pub const SET_SPEECH_IN_USE: &str = "Kullanılıyor";
-pub const SET_DOWNLOAD: &str = "İndir";
-pub fn set_downloading(pct: u32) -> String {
-    format!("İndiriliyor · %{pct}")
-}
-pub fn set_model_del_title(name: &str) -> String {
-    format!("{name} modeli silinsin mi?")
-}
-pub const SET_MODEL_DEL_IN_USE: &str =
-    "Bu model şu an kullanılıyor. Silersen konuşma tanıma gerektiğinde yeniden indirmen istenir.";
-pub const SET_CANCEL_DOWNLOAD: &str = "İptal";
-pub const SET_DOWNLOADING_ELSEWHERE: &str = "İndiriliyor";
-pub const SET_MODEL_DEL_BODY: &str = "Dosya bu bilgisayardan silinir. Gerekirse yeniden indirilir.";
-pub const SET_DOWNLOAD_FAILED: &str = "Model indirilemedi.";
-
-pub const SET_CACHE_SIZE: &str = "Toplam boyut";
-pub const SET_CACHE_MEASURING: &str = "Hesaplanıyor…";
-pub const SET_CACHE_OPEN: &str = "Klasörü aç";
-pub const SET_CACHE_CLEAR: &str = "Önbelleği temizle";
-pub const SET_CACHE_CLEAR_TITLE: &str = "Önbellek temizlensin mi?";
-pub const SET_CACHE_CLEAR_BODY: &str = "Tüm videoların çevirileri ve küçük resimleri silinir. Konuşma tanıma modelleri silinmez. Geri alınamaz.";
-pub const SET_CACHE_CLEARED: &str = "Önbellek temizlendi.";
-
-pub const SET_WATCH: &str = "Pano izleyici";
-pub const SET_WATCH_NOTE: &str =
-    "Panoya kopyaladığın YouTube bağlantısını fark eder. Arka planda bir kullanıcı hizmeti kurar.";
-pub const SET_EXTERNAL: &str = "Videoyu harici mpv'de aç";
-pub const SET_EXTERNAL_NOTE: &str = "Bir sonraki açılışta geçerli olur.";
-pub const SET_DIRECTION: &str = "Varsayılan çeviri yönü";
-pub const SET_DIRECTION_FROM: &str = "Kaynak dil";
-pub const SET_DIRECTION_TO: &str = "Çeviri dili";
-pub const SET_DIRECTION_BAD: &str = "Dil kodu iki ya da üç harf olmalı (örnek: en, tr).";
-
-pub const SET_THEME: &str = "Tema";
-pub const SET_THEME_SYSTEM: &str = "Sistem";
-pub const SET_THEME_DARK: &str = "Koyu";
-pub const SET_THEME_LIGHT: &str = "Açık";
-pub const SET_REDUCE_MOTION: &str = "Hareketi azalt";
-
-// YouTube session (settings and the one-time question).
-pub const SET_YOUTUBE: &str = "YouTube oturumu";
-pub const SET_YT_NOTE: &str = "YouTube bazı videolarda giriş ister. Tarayıcında açık oturumu kullanırsan video açılır. Çerezler okunmaz, kopyalanmaz; yalnız yt-dlp ve mpv'ye hangi tarayıcı olduğu söylenir.";
-pub const SET_YT_OFF: &str = "Kapalı";
-pub const SET_YT_BROWSER: &str = "Tarayıcıdan al";
-pub const SET_YT_FILE: &str = "cookies.txt dosyası";
-pub const SET_YT_PROFILES_LOADING: &str = "Tarayıcılar aranıyor…";
-pub const SET_YT_NO_PROFILES: &str = "Tarayıcı oturumu bulunamadı.";
-pub const SET_YT_PATH_HINT: &str = "/tam/yol/cookies.txt";
-pub const SET_YT_BAD_PATH: &str = "Yol mutlak olmalı ve `..` içermemeli.";
-pub const SET_YT_TEST: &str = "Dene";
-pub const SET_YT_TESTING: &str = "Deneniyor…";
-pub const SET_YT_SAVE: &str = "Kaydet";
-pub const SET_YT_SAVED: &str = "YouTube oturumu kaydedildi.";
-pub const YT_PROBE_OK: &str = "Çalışıyor";
-pub const YT_PROBE_SIGN_IN: &str = "YouTube hâlâ giriş istiyor";
-pub const YT_PROBE_YTDLP_MISSING: &str = "yt-dlp bulunamadı";
-pub fn yt_probe_failed(why: &str) -> String {
-    format!("Olmadı: {why}")
-}
-pub const YT_ASK_TITLE: &str = "YouTube giriş istiyor";
-pub fn yt_ask_body(label: &str) -> String {
-    format!("{label} oturumunu kullanayım mı?")
-}
-pub const YT_ASK_YES: &str = "Kullan";
-pub const YT_ASK_NO: &str = "Hayır";
-pub const YT_SESSION_FAILED: &str = "YouTube oturumu işe yaramadı. Ayarlar'dan başka profil dene.";
-
-// Shell (sidebar and rail).
-pub const BRAND_NAME: &str = "chevren";
-pub const NAV_LIBRARY: &str = "Kütüphane";
-pub const NAV_JOBS: &str = "İşler";
-pub const NAV_QUOTA: &str = "Kota";
-pub const NAV_SETTINGS: &str = "Ayarlar";
-pub const NAV_LIBRARY_TIP: &str = "videoların ve yeni çeviri başlatma";
-pub const NAV_JOBS_TIP: &str = "arka plandaki çeviriler";
-pub const NAV_QUOTA_TIP: &str = "modellerin bugünkü kalan hakkı";
-pub const NAV_SETTINGS_TIP: &str = "model, görünüm ve YouTube oturumu";
-pub const QUOTA_TIP_NAME: &str = "Kota";
-// Jobs screen.
-pub const JOBS_SECTION_NOW: &str = "Şimdi";
-pub const JOBS_SECTION_NEXT: &str = "Sırada";
-pub const JOBS_SECTION_WAITING: &str = "Bekleyenler";
-pub const JOBS_HELP_TAIL: &str = "Pencereyi kapatsan da kaldığı yerden sürer.";
-pub fn jobs_help(running: usize, queued: usize) -> String {
-    match (running, queued) {
-        (0, 0) => JOBS_HELP_TAIL.to_string(),
-        (r, 0) => format!("Arka planda {r} video çevriliyor. {JOBS_HELP_TAIL}"),
-        (0, q) => format!("{q} video sırada. {JOBS_HELP_TAIL}"),
-        (r, q) => format!("Arka planda {r} video çevriliyor, {q} sırada. {JOBS_HELP_TAIL}"),
+    match lang() {
+        Lang::Tr => format!(
+            "app.toml okunamadı ({why}). Düzeltilene kadar buradaki değişiklikler yazılmaz."
+        ),
+        Lang::En => format!(
+            "app.toml could not be read ({why}). Changes made here are not written until it is fixed."
+        ),
     }
 }
-pub const JOBS_PAUSE_ALL: &str = "Tümünü duraklat";
-pub const JOBS_PAUSE_ALL_TIP: &str = "çeviriler kaldığı yerden sürer";
-pub const JOBS_EMPTY_TITLE: &str = "Arka planda çeviri yok";
-pub const JOBS_EMPTY_BODY: &str =
-    "Kütüphaneden bir videoyu arka planda çevirmeye başlayınca burada görünür.";
-pub const JOBS_NEXT_STARTS: &str = "bu bittiğinde başlar";
-pub const JOBS_PAUSED_KEPT: &str = "duraklatıldı, çevrilen kısım saklandı";
-pub fn jobs_stopped_at(percent: u8) -> String {
-    format!("%{percent}'da durdu")
+
+pub fn set_key_del_title(masked: &str) -> String {
+    match lang() {
+        Lang::Tr => format!("{masked} anahtarı silinsin mi?"),
+        Lang::En => format!("Delete the {masked} key?"),
+    }
 }
-pub const JOBS_PERCENT_UNKNOWN: &str = "—";
-pub const JOBS_PAUSE_TIP: &str = "Çeviri bekler; sonra sürdürebilirsin";
-pub const JOBS_SETUP_SESSION: &str = "Oturumu ayarla";
-pub const JOBS_SETUP_SESSION_TIP: &str = "YouTube oturumunu Ayarlar'da seç";
-pub const JOBS_RETRY: &str = "Yeniden dene";
-pub const JOBS_RETRY_TIP: &str = "Çeviriye kaldığı yerden yeniden başla";
-pub const JOBS_TITLE_TIP_NAME: &str = "Başlık";
-pub const JOBS_ERROR_TIP_NAME: &str = "Hata";
+
+pub fn set_measured(overall: f64) -> String {
+    format!("{} {}", tx().set_measured, dec1(overall))
+}
+
+pub fn set_downloading(pct: u32) -> String {
+    match lang() {
+        Lang::Tr => format!("İndiriliyor · %{pct}"),
+        Lang::En => format!("Downloading · {pct}%"),
+    }
+}
+pub fn set_model_del_title(name: &str) -> String {
+    match lang() {
+        Lang::Tr => format!("{name} modeli silinsin mi?"),
+        Lang::En => format!("Delete the {name} model?"),
+    }
+}
+
+// YouTube session (settings and the one-time question).
+pub fn yt_probe_failed(why: &str) -> String {
+    match lang() {
+        Lang::Tr => format!("Olmadı: {why}"),
+        Lang::En => format!("Failed: {why}"),
+    }
+}
+pub fn yt_ask_body(label: &str) -> String {
+    match lang() {
+        Lang::Tr => format!("{label} oturumunu kullanayım mı?"),
+        Lang::En => format!("Use your {label} session?"),
+    }
+}
+
+// Jobs screen.
+pub fn jobs_help(running: usize, queued: usize) -> String {
+    let tail = tx().jobs_help_tail;
+    match (lang(), running, queued) {
+        (_, 0, 0) => tail.to_string(),
+        (Lang::Tr, r, 0) => format!("Arka planda {r} video çevriliyor. {tail}"),
+        (Lang::Tr, 0, q) => format!("{q} video sırada. {tail}"),
+        (Lang::Tr, r, q) => format!("Arka planda {r} video çevriliyor, {q} sırada. {tail}"),
+        (Lang::En, r, 0) => format!(
+            "Translating {r} {} in the background. {tail}",
+            plural(r, "video", "videos")
+        ),
+        (Lang::En, 0, q) => format!("{q} {} queued. {tail}", plural(q, "video", "videos")),
+        (Lang::En, r, q) => format!(
+            "Translating {r} {} in the background, {q} queued. {tail}",
+            plural(r, "video", "videos")
+        ),
+    }
+}
+pub fn jobs_stopped_at(percent: u8) -> String {
+    match lang() {
+        Lang::Tr => format!("%{percent}'da durdu"),
+        Lang::En => format!("stopped at {percent}%"),
+    }
+}
+/// A percentage with one decimal ("%4,2" / "4.2%").
+pub fn percent_dec(p: f32) -> String {
+    match lang() {
+        Lang::Tr => format!("%{}", dec1(p as f64)),
+        Lang::En => format!("{}%", dec1(p as f64)),
+    }
+}
 pub fn percent(p: u8) -> String {
-    format!("%{p}")
+    match lang() {
+        Lang::Tr => format!("%{p}"),
+        Lang::En => format!("{p}%"),
+    }
 }
 
 // Quota screen.
-pub const QUOTA_TITLE: &str = "Kota";
-pub const QUOTA_HELP: &str = "Bugünkü istek hakların. Sayaç yalnız chevren'in kendi isteklerini bilir; aynı anahtarı başka yerde kullanıyorsan gerçek kalan daha az olabilir.";
-pub const QUOTA_NOW: &str = "Şu an bununla çevriliyor";
-pub const QUOTA_CLOUD: &str = "Bulut";
-pub const QUOTA_LOCAL_CHIP: &str = "Bu bilgisayarda";
-pub const QUOTA_UNLIMITED: &str = "Sınırsız";
-pub const QUOTA_UNLIMITED_NOTE: &str = "bu bilgisayarda çalışır";
-pub const QUOTA_UNKNOWN: &str = "—";
-pub const QUOTA_UNKNOWN_NOTE: &str = "hak sınırı bilinmiyor";
 pub fn quota_of_left(total: u32) -> String {
-    format!("/ {total} kaldı")
+    match lang() {
+        Lang::Tr => format!("/ {total} kaldı"),
+        Lang::En => format!("/ {total} left"),
+    }
 }
-pub const QUOTA_ROW_USED: &str = "Bugün kullanılan";
-pub const QUOTA_ROW_RPM: &str = "Dakikalık sınır";
-pub const QUOTA_ROW_RESETS: &str = "Yenilenme";
-pub const QUOTA_ROW_QUALITY: &str = "Kalite";
 pub fn quota_requests(n: u32) -> String {
-    format!("{n} istek")
+    match lang() {
+        Lang::Tr => format!("{n} istek"),
+        Lang::En => format!("{n} {}", plural(n as usize, "request", "requests")),
+    }
 }
 pub fn quota_per_min(n: u32) -> String {
-    format!("{n} / dk")
+    match lang() {
+        Lang::Tr => format!("{n} / dk"),
+        Lang::En => format!("{n} / min"),
+    }
 }
 pub fn quota_exhausted(clock: &str) -> String {
-    format!("Bugünkü hak bitti. Sıradaki model devralır; hak {clock} saatinde yenilenir.")
+    match lang() {
+        Lang::Tr => {
+            format!("Bugünkü hak bitti. Sıradaki model devralır; hak {clock} saatinde yenilenir.")
+        }
+        Lang::En => format!(
+            "Today's allowance is used up. The next model takes over; it renews at {clock}."
+        ),
+    }
 }
-pub const QUOTA_EXHAUSTED_NO_CLOCK: &str = "Bugünkü hak bitti. Sıradaki model devralır.";
 pub fn quota_quality(overall: f64, ranked: usize, rank: u32) -> String {
-    format!(
-        "{} · {ranked} model içinde {rank}.",
-        format!("{overall:.1}").replace('.', ",")
-    )
+    match lang() {
+        Lang::Tr => format!("{} · {ranked} model içinde {rank}.", dec1(overall)),
+        Lang::En => format!("{} · {rank} of {ranked} models", dec1(overall)),
+    }
 }
 /// "11.00 · 7 sa 12 dk sonra" (hours are left out under an hour).
 pub fn quota_resets(clock: &str, hours: i64, mins: i64) -> String {
-    if hours > 0 {
-        format!("{clock} · {hours} sa {mins} dk sonra")
-    } else {
-        format!("{clock} · {mins} dk sonra")
+    match (lang(), hours > 0) {
+        (Lang::Tr, true) => format!("{clock} · {hours} sa {mins} dk sonra"),
+        (Lang::Tr, false) => format!("{clock} · {mins} dk sonra"),
+        (Lang::En, true) => format!("{clock} · in {hours} h {mins} min"),
+        (Lang::En, false) => format!("{clock} · in {mins} min"),
     }
 }
 pub fn quota_note(pair: &str) -> String {
     let p = pair.to_uppercase().replace('-', "→");
-    if p.is_empty() {
-        "Sıra Ayarlar → Model sırası'ndan değişir.".to_string()
-    } else {
-        format!("Sıra Ayarlar → Model sırası'ndan değişir. Kalite puanı {p} ölçümüdür.")
+    match (lang(), p.is_empty()) {
+        (Lang::Tr, true) => "Sıra Ayarlar → Model sırası'ndan değişir.".to_string(),
+        (Lang::Tr, false) => {
+            format!("Sıra Ayarlar → Model sırası'ndan değişir. Kalite puanı {p} ölçümüdür.")
+        }
+        (Lang::En, true) => "Change the order under Settings → Model order.".to_string(),
+        (Lang::En, false) => {
+            format!("Change the order under Settings → Model order. Quality is {p}.")
+        }
     }
 }
 /// "Bugün 412 / 500 hak kaldı", or without the total when it is not known.
 pub fn quota_line(left: u32, total: Option<u32>) -> String {
-    match total {
-        Some(t) => format!("Bugün {left} / {t} hak kaldı"),
-        None => format!("Bugün {left} hak kaldı"),
+    match (lang(), total) {
+        (Lang::Tr, Some(t)) => format!("Bugün {left} / {t} hak kaldı"),
+        (Lang::Tr, None) => format!("Bugün {left} hak kaldı"),
+        (Lang::En, Some(t)) => format!("{left} / {t} left today"),
+        (Lang::En, None) => format!("{left} left today"),
     }
 }
 /// Tooltip text of the rail's ring: "bugün 412/500 kaldı".
 pub fn quota_tip(left: u32, total: Option<u32>) -> String {
-    match total {
-        Some(t) => format!("bugün {left}/{t} kaldı"),
-        None => format!("bugün {left} kaldı"),
+    match (lang(), total) {
+        (Lang::Tr, Some(t)) => format!("bugün {left}/{t} kaldı"),
+        (Lang::Tr, None) => format!("bugün {left} kaldı"),
+        (Lang::En, Some(t)) => format!("{left}/{t} left today"),
+        (Lang::En, None) => format!("{left} left today"),
     }
 }
 
-/// Display name of a language code ("tr" is "Türkçe"); an unknown code is
-/// shown upper-cased.
+/// Display name of a language code in the interface language ("tr" is
+/// "Türkçe" / "Turkish"); an unknown code is shown upper-cased.
 pub fn lang_name(code: &str) -> String {
-    match code.to_lowercase().as_str() {
-        "en" => "İngilizce",
-        "tr" => "Türkçe",
-        "de" => "Almanca",
-        "fr" => "Fransızca",
-        "es" => "İspanyolca",
-        "it" => "İtalyanca",
-        "pt" => "Portekizce",
-        "ru" => "Rusça",
-        "ja" => "Japonca",
-        "ko" => "Korece",
-        "zh" => "Çince",
-        "ar" => "Arapça",
-        other => return other.to_uppercase(),
+    let code = code.to_lowercase();
+    let known = [
+        ("en", "İngilizce", "English"),
+        ("tr", "Türkçe", "Turkish"),
+        ("de", "Almanca", "German"),
+        ("fr", "Fransızca", "French"),
+        ("es", "İspanyolca", "Spanish"),
+        ("it", "İtalyanca", "Italian"),
+        ("pt", "Portekizce", "Portuguese"),
+        ("ru", "Rusça", "Russian"),
+        ("ja", "Japonca", "Japanese"),
+        ("ko", "Korece", "Korean"),
+        ("zh", "Çince", "Chinese"),
+        ("ar", "Arapça", "Arabic"),
+    ];
+    match known.iter().find(|k| k.0 == code) {
+        Some(k) => match lang() {
+            Lang::Tr => k.1,
+            Lang::En => k.2,
+        }
+        .to_string(),
+        None => code.to_uppercase(),
     }
-    .to_string()
+}
+
+/// One decimal, with the decimal mark of the interface language.
+fn dec1(x: f64) -> String {
+    let s = format!("{x:.1}");
+    match lang() {
+        Lang::Tr => s.replace('.', ","),
+        Lang::En => s,
+    }
+}
+
+/// English noun number ("1 video", "2 videos").
+fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 { one } else { many }
+}
+
+texts! {
+    pub struct Texts;
+    url_hint: "YouTube bağlantısını yapıştır", "Paste a YouTube link";
+    open: "İzle", "Watch";
+    bad_link: "Bu bir YouTube bağlantısı değil.", "This is not a YouTube link.";
+/// Windows: the embedded player does not exist there.
+    no_playback: "Bu sistemde video oynatma yok; çeviri yalnız dosyaya yazılır.", "Video playback is not available on this system; the translation is only written to a file.";
+    connect_bad_key: "Bu anahtar kabul edilmedi. Kopyalarken eksik kalmış olabilir.", "This key was not accepted. Part of it may be missing from the copy.";
+    connect_network: "Bağlantı kurulamadı.", "Could not connect.";
+    translation_done: "Çeviri hazır.", "Translation ready.";
+    opening: "Açılıyor…", "Opening…";
+    back: "Başlatıcıya dön", "Back to launcher";
+    recent: "Son izlenenler", "Recently watched";
+    recent_loading: "Yükleniyor…", "Loading…";
+    recent_empty: "Henüz video yok. Bir bağlantı yapıştır ya da YouTube'daki TR düğmesine bas.", "No videos yet. Paste a link or press the TR button on YouTube.";
+    recent_failed: "Önbellek okunamadı.", "Could not read the cache.";
+    clipboard_offer: "Panoda", "On the clipboard";
+    clipboard_enter: "Enter ile aç", "Press Enter to open";
+    menu_restore_prev: "Önceki çeviriye dön", "Go back to the previous translation";
+    menu_retranslate: "Yeniden çevir", "Translate again";
+    menu_rewrite_whisper: "Konuşma tanımayla yeniden yaz", "Rewrite with speech recognition";
+    menu_delete: "Önbellekten sil…", "Delete from cache…";
+    menu_open_folder: "Klasörü aç", "Open folder";
+    menu_more: "Diğer işlemler", "More actions";
+    delete_title: "Önbellekten silinsin mi?", "Delete from cache?";
+    delete_body: "Çeviriler ve küçük resim silinir. Geri alınamaz.", "Translations and the thumbnail are deleted. This cannot be undone.";
+    delete_confirm: "Sil", "Delete";
+    cancel: "Vazgeç", "Cancel";
+    action_failed: "İşlem yapılamadı.", "The action failed.";
+/// A background job that needs the speech model, which is not installed.
+    job_err_whisper_missing: "Konuşma tanıma modeli yok", "The speech recognition model is missing";
+/// A background job that failed without saying why.
+    job_err_unknown: "Çeviri tamamlanamadı", "The translation did not finish";
+/// Translate-only was asked for something that names no video.
+    enqueue_no_id: "Bu bağlantıdan video bulunamadı; YouTube bağlantısı ya da yerel video dosyası yapıştırın.", "No video found in this link; paste a YouTube link or a local video file.";
+/// A background job whose video could not be deleted.
+    job_err_delete: "Silinemedi", "Could not delete";
+    card_running: "Çevriliyor", "Translating";
+    card_queued: "Sırada", "Queued";
+    card_paused: "Duraklatıldı", "Paused";
+    card_cancelled: "İptal edildi", "Cancelled";
+    card_error: "Hata", "Error";
+    card_pause: "Duraklat", "Pause";
+    card_resume: "Sürdür", "Resume";
+    card_cancel: "İptal", "Cancel";
+    untitled: "Başlıksız video", "Untitled video";
+    no_model: "Model seçilmedi", "No model selected";
+    lib_title: "Kütüphane", "Library";
+    search_hint: "Başlıkta ara", "Search by title";
+    search_tip_name: "Ara", "Search";
+    search_tip: "Kütüphanede başlığa ve kanal adına göre ara", "Search the library by title and channel name";
+    search_clear: "Aramayı temizle", "Clear search";
+    search_clear_tip: "Arama kutusunu boşalt", "Empty the search box";
+    filter_all: "Tümü", "All";
+    filter_running: "Sürüyor", "Running";
+    filter_ready: "Hazır", "Ready";
+    filter_problem: "Sorunlu", "Problems";
+    filter_all_tip: "Bütün videoları göster", "Show all videos";
+    filter_running_tip: "Çevrilen, sırada bekleyen ve duraklatılan videolar", "Videos being translated, queued or paused";
+    filter_ready_tip: "Çevirisi tamamlanmış videolar", "Videos with a finished translation";
+    filter_problem_tip: "Çevirisi hata veren videolar", "Videos whose translation failed";
+    card_pause_tip: "Çeviri bekler; sonra sürdürebilirsin", "The translation waits; you can resume it later";
+    card_resume_tip: "Çeviriye kaldığı yerden devam et", "Continue the translation where it stopped";
+    card_cancel_tip: "Çeviri işini iptal et; çevrilen kısım saklanır", "Cancel the translation job; the translated part is kept";
+    settings_tip: "Ayarları aç", "Open settings";
+    clipboard_tip: "Panodaki videoyu aç", "Open the video on the clipboard";
+    status_tip_name: "Durum", "Status";
+    title_tip_name: "Başlık", "Title";
+    status_not_translated: "Henüz çevrilmedi", "Not translated yet";
+    link_tip_name: "Bağlantı", "Link";
+    link_tip: "Bir YouTube bağlantısı yapıştır ya da yaz", "Paste or type a YouTube link";
+    watch_tip: "Videoyu aç ve çevirmeye başla", "Open the video and start translating";
+    translate_only: "Çevir", "Translate";
+    translate_only_tip: "Bu sistemde oynatma henüz yok; altyazı dosyası hazırlanır", "Playback is not available on this system yet; a subtitle file is prepared";
+    card_open_tip: "Videoyu aç", "Open the video";
+    channel_tip_name: "Kanal", "Channel";
+    channel_tip: "Kanalı tarayıcıda aç", "Open the channel in the browser";
+    empty_title: "Henüz video yok", "No videos yet";
+    empty_body: "Bir YouTube bağlantısını yukarıya yapıştır ya da tarayıcıdaki TR düğmesine bas. İzlediklerin burada birikir.", "Paste a YouTube link above or press the TR button in the browser. What you watch collects here.";
+    empty_paste: "yapıştır ve aç", "paste and open";
+    empty_settings: "Ayarlar", "Settings";
+    no_match_title: "Eşleşen video yok", "No matching videos";
+    no_match_body: "Aramayı ya da süzgeci değiştir.", "Change the search or the filter.";
+    load_failed_title: "Önbellek okunamadı", "Could not read the cache";
+    load_failed_body: "Klasör açılamadı ya da bozuk. Tekrar denenebilir.", "The folder could not be opened or is damaged. You can try again.";
+    retry: "Tekrar dene", "Try again";
+    retry_tip: "Kütüphaneyi yeniden oku", "Read the library again";
+    menu_item_tip: "Bu videoya uygula", "Apply to this video";
+    menu_more_tip: "Videonun diğer işlemleri", "Other actions for the video";
+    delete_dialog_tip: "Önbellekten sil", "Delete from cache";
+    cancel_tip: "Silmeden kapat", "Close without deleting";
+    watch_options: "İzleme seçenekleri", "Watch options";
+    watch_options_tip: "Yalnız çevir, çeviri yönü, şuradan başla", "Translate only, translation direction, start at";
+    watch_only_translate: "Yalnız çevir", "Translate only";
+    watch_only_translate_tip: "Açmadan arka planda çevir", "Translate in the background without opening";
+    dir_caption: "Çeviri yönü (bu video)", "Translation direction (this video)";
+    dir_from_name: "Kaynak dil", "Source language";
+    dir_from_tip: "Videonun konuşulan dili; yalnız bu video için", "The language spoken in the video; for this video only";
+    dir_to_name: "Hedef dil", "Target language";
+    dir_to_tip: "Altyazının dili; yalnız bu video için", "The language of the subtitles; for this video only";
+    dir_swap_name: "Yönü değiştir", "Swap direction";
+    dir_swap_tip: "Kaynak ve hedef dili yer değiştir", "Swap the source and target language";
+    dir_pick_tip_name: "Dil", "Language";
+    dir_pick_tip: "Bu dili seç", "Pick this language";
+    start_at: "Şuradan başla", "Start at";
+    start_at_tip: "Videoyu belli bir saniyeden açar", "Opens the video at a given second";
+    start_field_name: "Başlangıç", "Start";
+    start_field_tip: "dakika:saniye yaz (ör. 12:40)", "Type minutes:seconds (e.g. 12:40)";
+    start_field_hint: "0:00", "0:00";
+    start_go: "Başlat", "Start";
+    start_go_tip: "Videoyu bu andan aç", "Open the video from this moment";
+    start_bad: "dakika:saniye biçiminde yaz (ör. 12:40)", "Type it as minutes:seconds (e.g. 12:40)";
+    menu_resume_tip: "Kaldığın yerden aç", "Open where you left off";
+    menu_restart: "Baştan izle", "Watch from the start";
+    menu_restart_tip: "Videoyu en baştan aç", "Open the video from the very beginning";
+    menu_background: "Arka planda çevir", "Translate in the background";
+    menu_background_tip: "Açmadan çeviriyi sıraya koy", "Queue the translation without opening";
+    menu_retranslate_tip: "Seçili modelle baştan. Eski çeviri saklanır.", "From scratch with the selected model. The old translation is kept.";
+    menu_rewrite_tip: "Konuşmayı yeniden tanır, sonra yeniden çevirir", "Recognizes the speech again, then translates again";
+    menu_restore_tip: "Eski çeviriyle şimdikini yer değiştirir", "Swaps the old translation with the current one";
+    menu_export: "Altyazıyı dışa aktar (.srt)", "Export subtitles (.srt)";
+    menu_export_tip: "İndirilenler klasörüne .srt olarak kaydeder", "Saves an .srt file in the Downloads folder";
+    menu_open_folder_tip: "Videonun önbellek klasörünü göster", "Show the video's cache folder";
+    menu_youtube: "YouTube'da aç", "Open on YouTube";
+    menu_youtube_tip: "Videoyu tarayıcıda aç", "Open the video in the browser";
+    menu_channel: "Kanalı aç", "Open channel";
+    menu_channel_tip: "Kanalı tarayıcıda aç", "Open the channel in the browser";
+    menu_delete_tip: "Çevirileri ve küçük resmi sil; seçim sorulur", "Delete translations and the thumbnail; you choose which";
+    export_no_downloads: "İndirilenler klasörü bulunamadı.", "The Downloads folder was not found.";
+    export_err_denied: "Klasöre yazma izni yok.", "No permission to write to the folder.";
+    export_err_missing: "Altyazı dosyası bulunamadı.", "The subtitle file was not found.";
+    export_err_full: "Disk dolu.", "The disk is full.";
+    export_folder: "Klasörü aç", "Open folder";
+    export_folder_tip: "Kaydedilen dosyanın klasörünü göster", "Show the folder of the saved file";
+    delete_what: "Silinecek", "To delete";
+    delete_none_tip: "Silmek için en az bir çeviri seç", "Select at least one translation to delete";
+    delete_lang_tip: "Bu çeviriyi sil", "Delete this translation";
+    delete_lang_partial: "tamamlanmamış", "incomplete";
+    delete_body_record: "Videonun kaydı ve küçük resmi silinir. Video YouTube'da kalır.", "The video's record and thumbnail are deleted. The video stays on YouTube.";
+    delete_body_some: "Yalnız seçilen çeviriler silinir; video ve küçük resim kalır.", "Only the selected translations are deleted; the video and thumbnail stay.";
+    delete_body_all: "Seçilen çeviriler ve küçük resim silinir. Video YouTube'da kalır; istersen yeniden çevrilir.", "The selected translations and the thumbnail are deleted. The video stays on YouTube; you can translate it again.";
+    first_title: "Çeviri için bir yol seç.", "Choose a way to translate.";
+    first_cloud: "Bulut (Gemini)", "Cloud (Gemini)";
+    first_cloud_hint: "Google AI Studio'dan aldığın anahtarı yapıştır.", "Paste the key you got from Google AI Studio.";
+    first_key_hint: "Gemini anahtarı", "Gemini key";
+    first_try: "Dene", "Test";
+    first_trying: "Deneniyor…", "Testing…";
+    first_key_ok: "Anahtar çalışıyor.", "The key works.";
+    first_local: "Bu bilgisayarda (Ollama)", "On this computer (Ollama)";
+    first_local_found: "Ollama bulundu. Bir model seç.", "Ollama found. Choose a model.";
+    first_local_none: "Ollama bulunamadı. Açıksa ve model yüklüyse tekrar dene.", "Ollama not found. If it is running and a model is installed, try again.";
+    first_local_empty: "Ollama açık ama yüklü model yok.", "Ollama is running but no model is installed.";
+    first_local_checking: "Aranıyor…", "Looking…";
+    first_retry: "Tekrar dene", "Try again";
+    first_save: "Kaydet", "Save";
+    first_skip: "Şimdilik geç", "Skip for now";
+    first_skip_note: "Geçersen insan yazımı Türkçe altyazılı videolar yine açılır.", "If you skip, videos with human-written subtitles in your language still open.";
+    first_save_failed: "Ayar dosyası yazılamadı.", "The settings file could not be written.";
+    play: "Oynat", "Play";
+    pause: "Duraklat", "Pause";
+    mute: "Sesi kapat", "Mute";
+    unmute: "Sesi aç", "Unmute";
+    fullscreen: "Tam ekran", "Full screen";
+    leave_fullscreen: "Tam ekrandan çık", "Leave full screen";
+    sub_look: "Altyazı görünümü", "Subtitle look";
+    translating: "Çevriliyor", "Translating";
+    stop: "Durdur", "Stop";
+    translation_stopped: "Çeviri durdu. Çevrilen kısım saklandı.", "Translation stopped. The translated part is kept.";
+    wait_behind: "Çeviri geliyor", "Translation is coming";
+    wait_jumped: "Bu kısım öne alındı · çevriliyor", "This part was moved forward · translating";
+    wait_first_local: "İlk satır genelde 45 sn sürer. Sonrası daha hızlı.", "The first line usually takes 45 s. After that it is faster.";
+    wait_vram: "Konuşma tanıma ve yerel model sırayla çalışır.", "Speech recognition and the local model run one after the other.";
+    wait_preparing_speech: "Konuşma tanıma hazırlanıyor", "Preparing speech recognition";
+    wait_fetching: "YouTube altyazısı alınıyor", "Fetching YouTube subtitles";
+    wait_transcribing: "Konuşma yazıya dökülüyor", "Transcribing speech";
+    wait_translating: "Çeviri hazırlanıyor", "Preparing the translation";
+    preview_line: "Altyazı böyle görünür.", "This is how subtitles look.";
+    model_cloud: "Bulut", "Cloud";
+    model_local: "Bu bilgisayarda", "On this computer";
+    model_best: "Önerilen", "Recommended";
+    model_best_quality: "en iyi kalite", "best quality";
+    model_best_quality_speed: "en iyi kalite ve hız", "best quality and speed";
+    model_slower_offline: "Daha yavaş, internetsiz çalışır", "Slower, works offline";
+    model_offline: "İnternetsiz çalışır", "Works offline";
+    model_lower_quality: "Önerilenden düşük kalite", "Lower quality than recommended";
+    model_unmeasured: "Kalitesi ölçülmedi", "Quality not measured";
+    model_quota_spent: "bugünkü hak bitti", "today's allowance is used up";
+    model_direction: "Çeviri yönü", "Translation direction";
+    model_swap: "Yönü çevir", "Swap direction";
+    retranslate: "Bu modelle yeniden çevir", "Translate again with this model";
+    restore_previous: "Önceki çeviriye dön", "Go back to the previous translation";
+    aa_size: "Boyut", "Size";
+    aa_height: "Yükseklik", "Height";
+    aa_box: "Kutu", "Box";
+    box_none: "Yok", "None";
+    box_light: "Hafif", "Light";
+    box_dark: "Koyu", "Dark";
+    strip_close: "Kapat", "Close";
+    strip_download: "İndir", "Download";
+    strip_downloading: "Model indiriliyor…", "Downloading the model…";
+    strip_copy_log: "Günlüğü kopyala", "Copy log";
+    strip_retry: "Yeniden dene", "Try again";
+    incoming: "Yeni video", "New video";
+    incoming_now: "Şimdi aç", "Open now";
+    incoming_later: "Sonra izle", "Watch later";
+    already_open: "Bu video zaten açık", "This video is already open";
+    toast_subs_on: "Altyazı açık", "Subtitles on";
+    toast_subs_off: "Altyazı kapalı", "Subtitles off";
+    toast_muted: "Ses kapalı", "Muted";
+    settings: "Ayarlar", "Settings";
+    set_connections: "Bağlantılar", "Connections";
+    set_order: "Model sırası", "Model order";
+    set_speech: "Konuşma tanıma", "Speech recognition";
+    set_cache: "Önbellek", "Cache";
+    set_playback: "Oynatma", "Playback";
+    set_look: "Görünüm", "Appearance";
+    set_save_failed: "Ayar dosyası yazılamadı.", "The settings file could not be written.";
+    set_action_failed: "İşlem yapılamadı.", "The action failed.";
+    set_in_effect_app: "Geçerli bağlantılar: app.toml", "Connections in effect: app.toml";
+    set_in_effect_config: "Geçerli bağlantılar: config.toml", "Connections in effect: config.toml";
+    set_in_effect_none: "Henüz bağlantı yok.", "No connections yet.";
+    set_config_ignored: "config.toml'daki bağlantılar kullanılmıyor.", "The connections in config.toml are not used.";
+    set_move: "Uygulamaya taşı", "Move to the app";
+    set_move_note: "Bağlantılar app.toml'a kopyalanır. config.toml'a dokunulmaz; bundan sonra app.toml geçerli olur.", "The connections are copied to app.toml. config.toml is not touched; from then on app.toml is in effect.";
+    set_locked: "Düzenlemek için önce bağlantıları uygulamaya taşı.", "To edit, first move the connections to the app.";
+    set_gemini: "Gemini anahtarları", "Gemini keys";
+    set_no_keys: "Henüz anahtar yok.", "No keys yet.";
+    set_add: "Ekle", "Add";
+    set_delete: "Sil", "Delete";
+    set_key_test_first: "Eklemeden önce anahtarı dene.", "Test the key before adding it.";
+    set_key_del_body: "Anahtar bu bilgisayardan kalkar. Geri getirmek için yeniden yapıştırman gerekir.", "The key is removed from this computer. To bring it back you have to paste it again.";
+    set_key_unchecked: "Anahtar denenemedi. Yine de eklenebilir; çalışıp çalışmadığı bilinmiyor.", "The key could not be tested. It can still be added; it is not known whether it works.";
+    set_ollama: "Ollama (bu bilgisayarda)", "Ollama (on this computer)";
+    set_ollama_url: "Ollama adresi", "Ollama address";
+    set_ollama_bad_url: "Adres http:// ya da https:// ile başlamalı.", "The address must start with http:// or https://.";
+    set_ollama_installed: "Yüklü modeller", "Installed models";
+    set_ollama_used: "Kullanılıyor", "In use";
+    set_ollama_use: "Kullan", "Use";
+    set_remove: "Kaldır", "Remove";
+    set_order_hint: "Çeviri için sıradaki ilk model önce denenir.", "The first model in the order is tried first for translation.";
+    set_order_empty: "Henüz model yok. Bağlantılar'dan bir yol ekle.", "No models yet. Add a way under Connections.";
+    set_measured: "ölçüm", "measured";
+    set_unmeasured: "ölçülmedi", "not measured";
+    set_move_up: "Yukarı al", "Move up";
+    set_move_down: "Aşağı al", "Move down";
+    set_speech_hint: "Videonun altyazısı yoksa konuşma yazıya dökülür. Model bu bilgisayarda çalışır.", "If a video has no subtitles, the speech is transcribed. The model runs on this computer.";
+    set_speech_installed: "Kurulu", "Installed";
+    set_speech_in_use: "Kullanılıyor", "In use";
+    set_download: "İndir", "Download";
+    set_model_del_in_use: "Bu model şu an kullanılıyor. Silersen konuşma tanıma gerektiğinde yeniden indirmen istenir.", "This model is in use. If you delete it, you will be asked to download it again when speech recognition is needed.";
+    set_cancel_download: "İptal", "Cancel";
+    set_downloading_elsewhere: "İndiriliyor", "Downloading";
+    set_model_del_body: "Dosya bu bilgisayardan silinir. Gerekirse yeniden indirilir.", "The file is deleted from this computer. It is downloaded again if needed.";
+    set_download_failed: "Model indirilemedi.", "The model could not be downloaded.";
+    set_cache_size: "Toplam boyut", "Total size";
+    set_cache_measuring: "Hesaplanıyor…", "Calculating…";
+    set_cache_open: "Klasörü aç", "Open folder";
+    set_cache_clear: "Önbelleği temizle", "Clear cache";
+    set_cache_clear_title: "Önbellek temizlensin mi?", "Clear the cache?";
+    set_cache_clear_body: "Tüm videoların çevirileri ve küçük resimleri silinir. Konuşma tanıma modelleri silinmez. Geri alınamaz.", "The translations and thumbnails of all videos are deleted. Speech recognition models are not deleted. This cannot be undone.";
+    set_cache_cleared: "Önbellek temizlendi.", "Cache cleared.";
+    set_watch: "Pano izleyici", "Clipboard watcher";
+    set_watch_note: "Panoya kopyaladığın YouTube bağlantısını fark eder. Arka planda bir kullanıcı hizmeti kurar.", "Notices a YouTube link you copy to the clipboard. Installs a user service in the background.";
+    set_external: "Videoyu harici mpv'de aç", "Open videos in external mpv";
+    set_external_note: "Bir sonraki açılışta geçerli olur.", "Takes effect the next time you open a video.";
+    set_direction: "Varsayılan çeviri yönü", "Default translation direction";
+    set_direction_from: "Kaynak dil", "Source language";
+    set_direction_to: "Çeviri dili", "Translation language";
+    set_direction_bad: "Dil kodu iki ya da üç harf olmalı (örnek: en, tr).", "A language code must be two or three letters (example: en, tr).";
+    set_theme: "Tema", "Theme";
+    set_theme_system: "Sistem", "System";
+    set_theme_dark: "Koyu", "Dark";
+    set_theme_light: "Açık", "Light";
+    set_reduce_motion: "Hareketi azalt", "Reduce motion";
+    set_ui_lang: "Arayüz dili", "Interface language";
+    set_ui_lang_tr: "Türkçe", "Türkçe";
+    set_ui_lang_en: "English", "English";
+    set_youtube: "YouTube oturumu", "YouTube session";
+    set_yt_note: "YouTube bazı videolarda giriş ister. Tarayıcında açık oturumu kullanırsan video açılır. Çerezler okunmaz, kopyalanmaz; yalnız yt-dlp ve mpv'ye hangi tarayıcı olduğu söylenir.", "YouTube asks for a sign-in on some videos. If you use the session already open in your browser, the video opens. Cookies are not read or copied; yt-dlp and mpv are only told which browser it is.";
+    set_yt_off: "Kapalı", "Off";
+    set_yt_browser: "Tarayıcıdan al", "Take from a browser";
+    set_yt_file: "cookies.txt dosyası", "cookies.txt file";
+    set_yt_profiles_loading: "Tarayıcılar aranıyor…", "Looking for browsers…";
+    set_yt_no_profiles: "Tarayıcı oturumu bulunamadı.", "No browser session found.";
+    set_yt_path_hint: "/tam/yol/cookies.txt", "/full/path/cookies.txt";
+    set_yt_bad_path: "Yol mutlak olmalı ve `..` içermemeli.", "The path must be absolute and must not contain `..`.";
+    set_yt_test: "Dene", "Test";
+    set_yt_testing: "Deneniyor…", "Testing…";
+    set_yt_save: "Kaydet", "Save";
+    set_yt_saved: "YouTube oturumu kaydedildi.", "YouTube session saved.";
+    yt_probe_ok: "Çalışıyor", "Works";
+    yt_probe_sign_in: "YouTube hâlâ giriş istiyor", "YouTube still asks for a sign-in";
+    yt_probe_ytdlp_missing: "yt-dlp bulunamadı", "yt-dlp not found";
+    yt_ask_title: "YouTube giriş istiyor", "YouTube asks for a sign-in";
+    yt_ask_yes: "Kullan", "Use it";
+    yt_ask_no: "Hayır", "No";
+    yt_session_failed: "YouTube oturumu işe yaramadı. Ayarlar'dan başka profil dene.", "The YouTube session did not help. Try another profile in Settings.";
+    brand_name: "chevren", "chevren";
+    nav_library: "Kütüphane", "Library";
+    nav_jobs: "İşler", "Jobs";
+    nav_quota: "Kota", "Quota";
+    nav_settings: "Ayarlar", "Settings";
+    nav_library_tip: "videoların ve yeni çeviri başlatma", "your videos and starting new translations";
+    nav_jobs_tip: "arka plandaki çeviriler", "translations running in the background";
+    nav_quota_tip: "modellerin bugünkü kalan hakkı", "what is left of each model's allowance today";
+    nav_settings_tip: "model, görünüm ve YouTube oturumu", "model, appearance and YouTube session";
+    quota_tip_name: "Kota", "Quota";
+    jobs_section_now: "Şimdi", "Now";
+    jobs_section_next: "Sırada", "Next";
+    jobs_section_waiting: "Bekleyenler", "Waiting";
+    jobs_help_tail: "Pencereyi kapatsan da kaldığı yerden sürer.", "They continue where they left off even if you close the window.";
+    jobs_pause_all: "Tümünü duraklat", "Pause all";
+    jobs_pause_all_tip: "çeviriler kaldığı yerden sürer", "translations continue where they left off";
+    jobs_empty_title: "Arka planda çeviri yok", "No translations in the background";
+    jobs_empty_body: "Kütüphaneden bir videoyu arka planda çevirmeye başlayınca burada görünür.", "When you start translating a video from the library in the background, it shows up here.";
+    jobs_next_starts: "bu bittiğinde başlar", "starts when this one ends";
+    jobs_paused_kept: "duraklatıldı, çevrilen kısım saklandı", "paused, the translated part is kept";
+    jobs_percent_unknown: "—", "—";
+    jobs_pause_tip: "Çeviri bekler; sonra sürdürebilirsin", "The translation waits; you can resume it later";
+    jobs_setup_session: "Oturumu ayarla", "Set up session";
+    jobs_setup_session_tip: "YouTube oturumunu Ayarlar'da seç", "Choose the YouTube session in Settings";
+    jobs_retry: "Yeniden dene", "Try again";
+    jobs_retry_tip: "Çeviriye kaldığı yerden yeniden başla", "Start the translation again from where it stopped";
+    jobs_title_tip_name: "Başlık", "Title";
+    jobs_error_tip_name: "Hata", "Error";
+    quota_title: "Kota", "Quota";
+    quota_help: "Bugünkü istek hakların. Sayaç yalnız chevren'in kendi isteklerini bilir; aynı anahtarı başka yerde kullanıyorsan gerçek kalan daha az olabilir.", "Your request allowance for today. The counter only knows chevren's own requests; if you use the same key elsewhere, the real amount left may be lower.";
+    quota_now: "Şu an bununla çevriliyor", "Translating with this right now";
+    quota_cloud: "Bulut", "Cloud";
+    quota_local_chip: "Bu bilgisayarda", "On this computer";
+    quota_unlimited: "Sınırsız", "Unlimited";
+    quota_unlimited_note: "bu bilgisayarda çalışır", "runs on this computer";
+    quota_unknown: "—", "—";
+    quota_unknown_note: "hak sınırı bilinmiyor", "the allowance is not known";
+    quota_row_used: "Bugün kullanılan", "Used today";
+    quota_row_rpm: "Dakikalık sınır", "Per-minute limit";
+    quota_row_resets: "Yenilenme", "Resets";
+    quota_row_quality: "Kalite", "Quality";
+    quota_exhausted_no_clock: "Bugünkü hak bitti. Sıradaki model devralır.", "Today's allowance is used up. The next model takes over.";
+}
+
+/// The texts in the language in force.
+pub fn tx() -> &'static Texts {
+    match crate::i18n::lang() {
+        crate::i18n::Lang::Tr => &TR,
+        crate::i18n::Lang::En => &EN,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{Lang, test_lock};
+
+    /// Keys whose two texts are the same on purpose (brand, symbols, examples).
+    const ALLOW_SAME: &[&str] = &[
+        "brand_name",
+        "quota_unknown",
+        "jobs_percent_unknown",
+        "start_field_hint",
+        "set_yt_path_hint",
+        "set_ui_lang_tr",
+        "set_ui_lang_en",
+    ];
+
+    #[test]
+    fn every_key_has_two_real_texts() {
+        for (k, tr, en) in Texts::pairs() {
+            assert!(!tr.trim().is_empty() && !en.trim().is_empty(), "{k}");
+        }
+        let same: Vec<_> = Texts::pairs()
+            .into_iter()
+            .filter(|(k, tr, en)| tr == en && !ALLOW_SAME.contains(k))
+            .map(|p| p.0)
+            .collect();
+        assert!(same.is_empty(), "not translated: {same:?}");
+    }
+
+    #[test]
+    fn english_has_no_turkish_letters() {
+        let bad: Vec<_> = Texts::pairs()
+            .into_iter()
+            .filter(|(k, _, en)| {
+                !ALLOW_SAME.contains(k) && en.chars().any(|c| "çğıöşüİÇĞÖŞÜ".contains(c))
+            })
+            .map(|p| p.0)
+            .collect();
+        assert!(bad.is_empty(), "Turkish letters in English text: {bad:?}");
+    }
+
+    #[test]
+    fn lang_names_follow_ui_language() {
+        {
+            let _g = test_lock(Lang::En);
+            assert_eq!(lang_name("tr"), "Turkish");
+            assert_eq!(lang_name("EN"), "English");
+            assert_eq!(lang_name("sv"), "SV");
+            assert_eq!(lang_ready("tr"), "Turkish ready");
+        }
+        let _g = test_lock(Lang::Tr);
+        assert_eq!(lang_name("tr"), "Türkçe");
+    }
+
+    #[test]
+    fn english_variable_texts() {
+        let _g = test_lock(Lang::En);
+        assert_eq!(resume_from(12 * 60 + 40), "Resume from 12:40");
+        assert_eq!(percent(40), "40%");
+        assert_eq!(quota_line(412, Some(500)), "412 / 500 left today");
+        assert_eq!(model_quality(7.94), "quality 7.9");
+        assert_eq!(
+            jobs_help(1, 2),
+            "Translating 1 video in the background, 2 queued. They continue where they left off even if you close the window."
+        );
+        assert_eq!(
+            quota_note("en-tr"),
+            "Change the order under Settings → Model order. Quality is EN→TR."
+        );
+    }
 
     #[test]
     fn language_names_and_unknown_codes() {

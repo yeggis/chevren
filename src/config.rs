@@ -732,7 +732,7 @@ impl Config {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            crate::private_file::write_private(path, messages::DEFAULT_CONFIG)?;
+            crate::private_file::write_private(path, messages::mx().default_config)?;
             Config::default()
         } else {
             let text = std::fs::read_to_string(path)?;

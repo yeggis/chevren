@@ -19,7 +19,7 @@ pub const SERVICE_FILE: &str = "chevren-watch.service";
 /// let a path inject extra keys into a `.desktop` file or unit; refuse them.
 fn check_exe_text(s: &str) -> Result<(), String> {
     if s.is_empty() || s.contains(['\n', '\r', '\0']) {
-        return Err(crate::messages::ERR_SETUP_BAD_EXE_PATH.to_string());
+        return Err(crate::messages::mx().err_setup_bad_exe_path.to_string());
     }
     Ok(())
 }

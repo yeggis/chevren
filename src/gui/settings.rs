@@ -63,9 +63,9 @@ pub fn source_of(broken: bool, app_has_engines: bool, file_engines: usize) -> So
 /// The one line that says which file is in effect.
 pub fn source_line(src: Source) -> &'static str {
     match src {
-        Source::App => text::SET_IN_EFFECT_APP,
-        Source::File => text::SET_IN_EFFECT_CONFIG,
-        Source::None => text::SET_IN_EFFECT_NONE,
+        Source::App => text::tx().set_in_effect_app,
+        Source::File => text::tx().set_in_effect_config,
+        Source::None => text::tx().set_in_effect_none,
         Source::Broken => "",
     }
 }
@@ -102,7 +102,7 @@ pub fn move_model(engines: &mut [EngineConfig], ei: usize, mi: usize, up: bool) 
 pub fn add_gemini_key(engines: &mut Vec<EngineConfig>, key: &str) -> Result<(), String> {
     let key = key.trim();
     if key.is_empty() {
-        return Err(text::SET_ACTION_FAILED.to_string());
+        return Err(text::tx().set_action_failed.to_string());
     }
     if engines.iter().any(|e| e.api_keys.iter().any(|k| k == key)) {
         return Ok(());
@@ -157,7 +157,7 @@ pub fn add_ollama_model(
 ) -> Result<(), String> {
     let model = model.trim();
     if model.is_empty() {
-        return Err(text::SET_ACTION_FAILED.to_string());
+        return Err(text::tx().set_action_failed.to_string());
     }
     let root = root.trim().trim_end_matches('/');
     if let Some(e) = engines.iter_mut().find(|e| is_ollama_for(e, root)) {
@@ -220,7 +220,7 @@ fn guard(p: &Path) -> std::io::Result<()> {
     } else {
         Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            text::SET_ACTION_FAILED,
+            text::tx().set_action_failed,
         ))
     }
 }
@@ -289,11 +289,11 @@ pub fn model_del_body(in_use: bool) -> String {
     if in_use {
         format!(
             "{} {}",
-            text::SET_MODEL_DEL_BODY,
-            text::SET_MODEL_DEL_IN_USE
+            text::tx().set_model_del_body,
+            text::tx().set_model_del_in_use
         )
     } else {
-        text::SET_MODEL_DEL_BODY.to_string()
+        text::tx().set_model_del_body.to_string()
     }
 }
 
@@ -389,15 +389,17 @@ enum Section {
     Look,
 }
 
-const SECTIONS: [(Section, &str); 7] = [
-    (Section::Connections, text::SET_CONNECTIONS),
-    (Section::Order, text::SET_ORDER),
-    (Section::Speech, text::SET_SPEECH),
-    (Section::Cache, text::SET_CACHE),
-    (Section::Playback, text::SET_PLAYBACK),
-    (Section::Youtube, text::SET_YOUTUBE),
-    (Section::Look, text::SET_LOOK),
-];
+fn sections() -> [(Section, &'static str); 7] {
+    [
+        (Section::Connections, text::tx().set_connections),
+        (Section::Order, text::tx().set_order),
+        (Section::Speech, text::tx().set_speech),
+        (Section::Cache, text::tx().set_cache),
+        (Section::Playback, text::tx().set_playback),
+        (Section::Youtube, text::tx().set_youtube),
+        (Section::Look, text::tx().set_look),
+    ]
+}
 
 /// What the page asks the window to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -570,7 +572,7 @@ impl Settings {
             return false;
         }
         if s.save(&self.app_path).is_err() {
-            self.say(text::SET_SAVE_FAILED, true);
+            self.say(text::tx().set_save_failed, true);
             return false;
         }
         self.reload();
@@ -583,7 +585,7 @@ impl Settings {
         f: impl FnOnce(&mut Vec<EngineConfig>) -> Result<(), String>,
     ) -> bool {
         if matches!(self.source, Source::File | Source::Broken) {
-            self.say(text::SET_LOCKED, true);
+            self.say(text::tx().set_locked, true);
             return false;
         }
         self.update(|s| {
@@ -637,12 +639,12 @@ impl Settings {
                 Ok(r) => {
                     self.deleting = None;
                     if r.is_err() {
-                        self.say(text::SET_ACTION_FAILED, true);
+                        self.say(text::tx().set_action_failed, true);
                     }
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.deleting = None;
-                    self.say(text::SET_ACTION_FAILED, true);
+                    self.say(text::tx().set_action_failed, true);
                 }
                 Err(TryRecvError::Empty) => {}
             }
@@ -659,7 +661,7 @@ impl Settings {
                 }
                 Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
                     self.watch = None;
-                    self.say(text::SET_ACTION_FAILED, true);
+                    self.say(text::tx().set_action_failed, true);
                 }
                 Err(TryRecvError::Empty) => {}
             }
@@ -678,15 +680,15 @@ impl Settings {
     /// The window has no session to clear through: the button frees again.
     pub fn clear_unavailable(&mut self) {
         self.clearing = false;
-        self.say(text::SET_ACTION_FAILED, true);
+        self.say(text::tx().set_action_failed, true);
     }
 
     /// The session's answer to the clear: videos removed, or the error.
     pub fn cleared(&mut self, r: Result<usize, String>) {
         self.clearing = false;
         match r {
-            Ok(_) => self.say(text::SET_CACHE_CLEARED, false),
-            Err(_) => self.say(text::SET_ACTION_FAILED, true),
+            Ok(_) => self.say(text::tx().set_cache_cleared, false),
+            Err(_) => self.say(text::tx().set_action_failed, true),
         }
         self.size = Size::Unknown;
         self.changed = true;
@@ -696,7 +698,7 @@ impl Settings {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
         if dl.take_failed() {
-            self.say(text::SET_DOWNLOAD_FAILED, true);
+            self.say(text::tx().set_download_failed, true);
         }
         let typing = ctx.wants_keyboard_input();
         if !self.any_modal() && !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -708,16 +710,19 @@ impl Settings {
                 ui.set_width(188.0);
                 ui.add_space(24.0);
                 if ui
-                    .add(egui::Button::new(RichText::new(text::BACK).color(t.text2)).frame(false))
+                    .add(
+                        egui::Button::new(RichText::new(text::tx().back).color(t.text2))
+                            .frame(false),
+                    )
                     .clicked()
                 {
                     self.back = true;
                 }
                 ui.add_space(12.0);
-                ui.label(text::title(text::SETTINGS));
+                ui.label(text::title(text::tx().settings));
                 ui.add_space(8.0);
                 let before = self.section;
-                for (s, name) in SECTIONS {
+                for (s, name) in sections() {
                     ui.selectable_value(&mut self.section, s, name);
                 }
                 if self.section != before && before == Section::Playback {
@@ -791,17 +796,17 @@ impl Settings {
         }
         ui.label(RichText::new(source_line(self.source)).color(t.text2));
         if self.source == Source::App && !self.file_engines.is_empty() {
-            ui.label(RichText::new(text::SET_CONFIG_IGNORED).color(t.text2));
+            ui.label(RichText::new(text::tx().set_config_ignored).color(t.text2));
         }
         if self.source == Source::File {
-            ui.label(RichText::new(text::SET_MOVE_NOTE).color(t.text2));
-            if ui.button(text::SET_MOVE).clicked() {
+            ui.label(RichText::new(text::tx().set_move_note).color(t.text2));
+            if ui.button(text::tx().set_move).clicked() {
                 let copy = self.file_engines.clone();
                 if self.update(|s| {
                     s.engines = Some(copy);
                     Ok(())
                 }) {
-                    self.say(text::SET_IN_EFFECT_APP, false);
+                    self.say(text::tx().set_in_effect_app, false);
                 }
             }
         }
@@ -809,7 +814,7 @@ impl Settings {
     }
 
     fn connections(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens) {
-        ui.label(text::title(text::SET_CONNECTIONS));
+        ui.label(text::title(text::tx().set_connections));
         ui.add_space(8.0);
         self.source_block(ui, t);
         let locked = self.is_locked();
@@ -818,7 +823,7 @@ impl Settings {
     }
 
     fn gemini_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens, locked: bool) {
-        ui.label(text::section(text::SET_GEMINI));
+        ui.label(text::section(text::tx().set_gemini));
         let keys: Vec<(usize, usize, String)> = self
             .cfg
             .engines
@@ -833,13 +838,13 @@ impl Settings {
             })
             .collect();
         if keys.is_empty() {
-            ui.label(RichText::new(text::SET_NO_KEYS).color(t.text2));
+            ui.label(RichText::new(text::tx().set_no_keys).color(t.text2));
         }
         for (ei, ki, masked) in keys {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(masked).monospace());
                 if ui
-                    .add_enabled(!locked, egui::Button::new(text::SET_DELETE))
+                    .add_enabled(!locked, egui::Button::new(text::tx().set_delete))
                     .clicked()
                 {
                     self.confirm_key = Some((ei, ki));
@@ -858,7 +863,7 @@ impl Settings {
                 [w, 32.0],
                 egui::TextEdit::singleline(&mut self.key)
                     .password(true)
-                    .hint_text(text::FIRST_KEY_HINT)
+                    .hint_text(text::tx().first_key_hint)
                     .vertical_align(egui::Align::Center),
             );
             if edit.changed() {
@@ -869,9 +874,9 @@ impl Settings {
             let go = ui.add_enabled(
                 !running && typed,
                 egui::Button::new(if running {
-                    text::FIRST_TRYING
+                    text::tx().first_trying
                 } else {
-                    text::FIRST_TRY
+                    text::tx().first_try
                 }),
             );
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -887,8 +892,8 @@ impl Settings {
             };
             let ok = typed && key_addable(result);
             if ui
-                .add_enabled(ok, egui::Button::new(text::SET_ADD))
-                .on_disabled_hover_text(text::SET_KEY_TEST_FIRST)
+                .add_enabled(ok, egui::Button::new(text::tx().set_add))
+                .on_disabled_hover_text(text::tx().set_key_test_first)
                 .clicked()
             {
                 let key = self.key.trim().to_string();
@@ -901,12 +906,12 @@ impl Settings {
         });
         match &self.key_test {
             KeyTest::Done(Ok(())) => {
-                ui.label(RichText::new(text::FIRST_KEY_OK).color(t.text));
+                ui.label(RichText::new(text::tx().first_key_ok).color(t.text));
             }
             KeyTest::Done(Err(e)) => {
                 ui.label(RichText::new(e.to_string()).color(t.danger));
                 if *e == ConnectError::Network {
-                    ui.label(RichText::new(text::SET_KEY_UNCHECKED).color(t.text2));
+                    ui.label(RichText::new(text::tx().set_key_unchecked).color(t.text2));
                 }
             }
             _ => {}
@@ -926,7 +931,7 @@ impl Settings {
     }
 
     fn ollama_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens, locked: bool) {
-        ui.label(text::section(text::SET_OLLAMA));
+        ui.label(text::section(text::tx().set_ollama));
         if matches!(self.ollama, Ollama::Idle) {
             self.probe_ollama(ctx);
         }
@@ -935,13 +940,13 @@ impl Settings {
             let edit = ui.add_sized(
                 [w, 32.0],
                 egui::TextEdit::singleline(&mut self.url)
-                    .hint_text(text::SET_OLLAMA_URL)
+                    .hint_text(text::tx().set_ollama_url)
                     .vertical_align(egui::Align::Center),
             );
             let checking = matches!(self.ollama, Ollama::Checking(_));
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui
-                .add_enabled(!checking, egui::Button::new(text::FIRST_TRY))
+                .add_enabled(!checking, egui::Button::new(text::tx().first_try))
                 .clicked()
                 || enter)
                 && !checking
@@ -951,21 +956,21 @@ impl Settings {
         });
         let root = self.url.trim().trim_end_matches('/').to_string();
         if !valid_ollama_url(&root) {
-            ui.label(RichText::new(text::SET_OLLAMA_BAD_URL).color(t.danger));
+            ui.label(RichText::new(text::tx().set_ollama_bad_url).color(t.danger));
             return;
         }
         match &self.ollama {
             Ollama::Idle | Ollama::Checking(_) => {
-                ui.label(RichText::new(text::FIRST_LOCAL_CHECKING).color(t.text2));
+                ui.label(RichText::new(text::tx().first_local_checking).color(t.text2));
             }
             Ollama::Failed => {
-                ui.label(RichText::new(text::FIRST_LOCAL_NONE).color(t.text2));
+                ui.label(RichText::new(text::tx().first_local_none).color(t.text2));
             }
             Ollama::Found(models) if models.is_empty() => {
-                ui.label(RichText::new(text::FIRST_LOCAL_EMPTY).color(t.text2));
+                ui.label(RichText::new(text::tx().first_local_empty).color(t.text2));
             }
             Ollama::Found(models) => {
-                ui.label(RichText::new(text::SET_OLLAMA_INSTALLED).color(t.text2));
+                ui.label(RichText::new(text::tx().set_ollama_installed).color(t.text2));
                 let models = models.clone();
                 for m in models {
                     let used = self
@@ -977,11 +982,14 @@ impl Settings {
                         ui.label(&m);
                         match used {
                             Some(ei) => {
-                                ui.label(RichText::new(text::SET_OLLAMA_USED).color(t.text2));
+                                ui.label(RichText::new(text::tx().set_ollama_used).color(t.text2));
                                 let mi = self.cfg.engines[ei].models.iter().position(|x| *x == m);
                                 if let Some(mi) = mi
                                     && ui
-                                        .add_enabled(!locked, egui::Button::new(text::SET_REMOVE))
+                                        .add_enabled(
+                                            !locked,
+                                            egui::Button::new(text::tx().set_remove),
+                                        )
                                         .clicked()
                                 {
                                     self.edit_engines(|e| {
@@ -992,7 +1000,10 @@ impl Settings {
                             }
                             None => {
                                 if ui
-                                    .add_enabled(!locked, egui::Button::new(text::SET_OLLAMA_USE))
+                                    .add_enabled(
+                                        !locked,
+                                        egui::Button::new(text::tx().set_ollama_use),
+                                    )
                                     .clicked()
                                 {
                                     let (r, m) = (root.clone(), m.clone());
@@ -1011,18 +1022,18 @@ impl Settings {
     // -----------------------------------------------------------------------
 
     fn order(&mut self, ui: &mut egui::Ui, t: &Tokens) {
-        ui.label(text::title(text::SET_ORDER));
+        ui.label(text::title(text::tx().set_order));
         ui.add_space(8.0);
-        ui.label(RichText::new(text::SET_ORDER_HINT).color(t.text2));
+        ui.label(RichText::new(text::tx().set_order_hint).color(t.text2));
         ui.add_space(8.0);
         let locked = self.is_locked();
         if self.source == Source::File {
-            ui.label(RichText::new(text::SET_LOCKED).color(t.text2));
+            ui.label(RichText::new(text::tx().set_locked).color(t.text2));
             ui.add_space(8.0);
         }
         let engines = self.cfg.engines.clone();
         if engines.iter().all(|e| e.models.is_empty()) {
-            ui.label(RichText::new(text::SET_ORDER_EMPTY).color(t.text2));
+            ui.label(RichText::new(text::tx().set_order_empty).color(t.text2));
             return;
         }
         let (from, to) = (self.cfg.source_lang.clone(), self.cfg.target_lang.clone());
@@ -1036,22 +1047,22 @@ impl Settings {
             Self::card(ui, t, |ui| {
                 ui.horizontal(|ui| {
                     let name = if e.profile() == Profile::Local {
-                        text::MODEL_LOCAL
+                        text::tx().model_local
                     } else {
-                        text::MODEL_CLOUD
+                        text::tx().model_cloud
                     };
                     ui.label(text::section(name));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add_enabled(!locked && ei < last, egui::Button::new("↓"))
-                            .on_hover_text(text::SET_MOVE_DOWN)
+                            .on_hover_text(text::tx().set_move_down)
                             .clicked()
                         {
                             engine_move = Some((ei, false));
                         }
                         if ui
                             .add_enabled(!locked && ei > 0, egui::Button::new("↑"))
-                            .on_hover_text(text::SET_MOVE_UP)
+                            .on_hover_text(text::tx().set_move_up)
                             .clicked()
                         {
                             engine_move = Some((ei, true));
@@ -1063,19 +1074,19 @@ impl Settings {
                     ui.horizontal(|ui| {
                         ui.label(m);
                         let q = quality_label(e.kind, m, &from, &to)
-                            .unwrap_or_else(|| text::SET_UNMEASURED.to_string());
+                            .unwrap_or_else(|| text::tx().set_unmeasured.to_string());
                         ui.label(RichText::new(q).color(t.text2));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .add_enabled(!locked && mi < lastm, egui::Button::new("↓"))
-                                .on_hover_text(text::SET_MOVE_DOWN)
+                                .on_hover_text(text::tx().set_move_down)
                                 .clicked()
                             {
                                 model_move = Some((ei, mi, false));
                             }
                             if ui
                                 .add_enabled(!locked && mi > 0, egui::Button::new("↑"))
-                                .on_hover_text(text::SET_MOVE_UP)
+                                .on_hover_text(text::tx().set_move_up)
                                 .clicked()
                             {
                                 model_move = Some((ei, mi, true));
@@ -1104,9 +1115,9 @@ impl Settings {
     // -----------------------------------------------------------------------
 
     fn speech(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens, dl: &mut Downloads) {
-        ui.label(text::title(text::SET_SPEECH));
+        ui.label(text::title(text::tx().set_speech));
         ui.add_space(8.0);
-        ui.label(RichText::new(text::SET_SPEECH_HINT).color(t.text2));
+        ui.label(RichText::new(text::tx().set_speech_hint).color(t.text2));
         ui.add_space(8.0);
         let in_use = self.cfg.whisper.model.clone();
         let dir = self.models_dir.clone();
@@ -1120,13 +1131,13 @@ impl Settings {
                     ui.label(info.name);
                     ui.label(RichText::new(size).color(t.text2));
                     if installed && info.name == in_use {
-                        ui.label(RichText::new(text::SET_SPEECH_IN_USE).color(t.text2));
+                        ui.label(RichText::new(text::tx().set_speech_in_use).color(t.text2));
                     } else if installed {
-                        ui.label(RichText::new(text::SET_SPEECH_INSTALLED).color(t.text2));
+                        ui.label(RichText::new(text::tx().set_speech_installed).color(t.text2));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if busy == Some(info.name) {
-                            if ui.button(text::SET_CANCEL_DOWNLOAD).clicked() {
+                            if ui.button(text::tx().set_cancel_download).clicked() {
                                 dl.cancel();
                             }
                             let f = partial_fraction(partial_bytes(&dir, info), info.size);
@@ -1135,13 +1146,15 @@ impl Settings {
                                     .color(t.text2),
                             );
                         } else if elsewhere {
-                            ui.label(RichText::new(text::SET_DOWNLOADING_ELSEWHERE).color(t.text2));
+                            ui.label(
+                                RichText::new(text::tx().set_downloading_elsewhere).color(t.text2),
+                            );
                         } else if installed {
-                            if ui.button(text::SET_DELETE).clicked() {
+                            if ui.button(text::tx().set_delete).clicked() {
                                 self.confirm_model = Some(info);
                             }
                         } else if ui
-                            .add_enabled(busy.is_none(), egui::Button::new(text::SET_DOWNLOAD))
+                            .add_enabled(busy.is_none(), egui::Button::new(text::tx().set_download))
                             .clicked()
                         {
                             self.note = None;
@@ -1162,7 +1175,7 @@ impl Settings {
     // -----------------------------------------------------------------------
 
     fn cache(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens) {
-        ui.label(text::title(text::SET_CACHE));
+        ui.label(text::title(text::tx().set_cache));
         ui.add_space(8.0);
         if matches!(self.size, Size::Unknown) && !self.clearing {
             let root = self.cache_root.clone();
@@ -1176,23 +1189,26 @@ impl Settings {
         }
         let label = match &self.size {
             Size::Known(n) => crate::uninstall::human_size(*n),
-            _ => text::SET_CACHE_MEASURING.to_string(),
+            _ => text::tx().set_cache_measuring.to_string(),
         };
         Self::card(ui, t, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(text::SET_CACHE_SIZE).color(t.text2));
+                ui.label(RichText::new(text::tx().set_cache_size).color(t.text2));
                 ui.label(label);
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(text::SET_CACHE_OPEN).clicked() {
+                if ui.button(text::tx().set_cache_open).clicked() {
                     let _ = std::fs::create_dir_all(&self.cache_root);
                     if super::launcher::open_folder(&self.cache_root).is_err() {
-                        self.say(text::SET_ACTION_FAILED, true);
+                        self.say(text::tx().set_action_failed, true);
                     }
                 }
                 if ui
-                    .add_enabled(!self.clearing, egui::Button::new(text::SET_CACHE_CLEAR))
+                    .add_enabled(
+                        !self.clearing,
+                        egui::Button::new(text::tx().set_cache_clear),
+                    )
                     .clicked()
                 {
                     self.confirm_clear = true;
@@ -1237,14 +1253,14 @@ impl Settings {
     }
 
     fn playback(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context, t: &Tokens) {
-        ui.label(text::title(text::SET_PLAYBACK));
+        ui.label(text::title(text::tx().set_playback));
         ui.add_space(8.0);
         if cfg!(target_os = "linux") {
             Self::card(ui, t, |ui| {
                 let mut on = self.app.clipboard_watch;
                 let busy = self.watch.is_some();
                 if ui
-                    .add_enabled(!busy, egui::Checkbox::new(&mut on, text::SET_WATCH))
+                    .add_enabled(!busy, egui::Checkbox::new(&mut on, text::tx().set_watch))
                     .changed()
                 {
                     let (tx, rx) = mpsc::channel();
@@ -1255,42 +1271,42 @@ impl Settings {
                     });
                     self.watch = Some((on, rx));
                 }
-                ui.label(RichText::new(text::SET_WATCH_NOTE).color(t.text2));
+                ui.label(RichText::new(text::tx().set_watch_note).color(t.text2));
             });
         }
         Self::card(ui, t, |ui| {
             let mut ext = self.app.external_player;
-            if ui.checkbox(&mut ext, text::SET_EXTERNAL).changed() {
+            if ui.checkbox(&mut ext, text::tx().set_external).changed() {
                 self.update(|s| {
                     s.external_player = ext;
                     Ok(())
                 });
             }
-            ui.label(RichText::new(text::SET_EXTERNAL_NOTE).color(t.text2));
+            ui.label(RichText::new(text::tx().set_external_note).color(t.text2));
         });
         Self::card(ui, t, |ui| {
-            ui.label(text::section(text::SET_DIRECTION));
+            ui.label(text::section(text::tx().set_direction));
             let mut save = false;
             ui.horizontal(|ui| {
-                ui.label(RichText::new(text::SET_DIRECTION_FROM).color(t.text2));
+                ui.label(RichText::new(text::tx().set_direction_from).color(t.text2));
                 let a = ui.add(egui::TextEdit::singleline(&mut self.from).desired_width(48.0));
                 if ui
                     .button(
                         RichText::new(egui_phosphor::regular::ARROWS_LEFT_RIGHT)
                             .family(egui::FontFamily::Name(super::theme::ICON_FAMILY.into())),
                     )
-                    .on_hover_text(text::MODEL_SWAP)
+                    .on_hover_text(text::tx().model_swap)
                     .clicked()
                 {
                     std::mem::swap(&mut self.from, &mut self.to);
                     save = true;
                 }
-                ui.label(RichText::new(text::SET_DIRECTION_TO).color(t.text2));
+                ui.label(RichText::new(text::tx().set_direction_to).color(t.text2));
                 let b = ui.add(egui::TextEdit::singleline(&mut self.to).desired_width(48.0));
                 save |= a.lost_focus() || b.lost_focus();
             });
             if !valid_lang(&self.from) || !valid_lang(&self.to) {
-                ui.label(RichText::new(text::SET_DIRECTION_BAD).color(t.danger));
+                ui.label(RichText::new(text::tx().set_direction_bad).color(t.danger));
             } else if save {
                 self.commit_direction();
             }
@@ -1302,9 +1318,9 @@ impl Settings {
     // -----------------------------------------------------------------------
 
     fn youtube(&mut self, ui: &mut egui::Ui, t: &Tokens) {
-        ui.label(text::title(text::SET_YOUTUBE));
+        ui.label(text::title(text::tx().set_youtube));
         ui.add_space(8.0);
-        ui.label(RichText::new(text::SET_YT_NOTE).color(t.text2));
+        ui.label(RichText::new(text::tx().set_yt_note).color(t.text2));
         ui.add_space(8.0);
         let locked = self.broken.is_some();
         let mut save = None;
@@ -1318,7 +1334,7 @@ impl Settings {
             })
         {
             self.yt.saved(&a);
-            self.say(text::SET_YT_SAVED, false);
+            self.say(text::tx().set_yt_saved, false);
         }
     }
 
@@ -1327,14 +1343,14 @@ impl Settings {
     // -----------------------------------------------------------------------
 
     fn look(&mut self, ui: &mut egui::Ui) {
-        ui.label(text::title(text::SET_LOOK));
+        ui.label(text::title(text::tx().set_look));
         ui.add_space(8.0);
-        ui.label(text::section(text::SET_THEME));
+        ui.label(text::section(text::tx().set_theme));
         let mut theme = self.app.theme;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut theme, Theme::System, text::SET_THEME_SYSTEM);
-            ui.selectable_value(&mut theme, Theme::Dark, text::SET_THEME_DARK);
-            ui.selectable_value(&mut theme, Theme::Light, text::SET_THEME_LIGHT);
+            ui.selectable_value(&mut theme, Theme::System, text::tx().set_theme_system);
+            ui.selectable_value(&mut theme, Theme::Dark, text::tx().set_theme_dark);
+            ui.selectable_value(&mut theme, Theme::Light, text::tx().set_theme_light);
         });
         if theme != self.app.theme {
             self.update(|s| {
@@ -1344,7 +1360,7 @@ impl Settings {
         }
         ui.add_space(12.0);
         let mut rm = self.app.reduce_motion;
-        if ui.checkbox(&mut rm, text::SET_REDUCE_MOTION).changed() {
+        if ui.checkbox(&mut rm, text::tx().set_reduce_motion).changed() {
             self.update(|s| {
                 s.reduce_motion = rm;
                 Ok(())
@@ -1367,7 +1383,7 @@ impl Settings {
             let title = text::set_key_del_title(&masked);
             let (mut yes, mut no) = (false, false);
             let m = egui::Modal::new(egui::Id::new("confirm-key")).show(ctx, |ui| {
-                ask(ui, &title, text::SET_KEY_DEL_BODY, &mut yes, &mut no);
+                ask(ui, &title, text::tx().set_key_del_body, &mut yes, &mut no);
             });
             if yes {
                 self.edit_engines(|e| {
@@ -1406,8 +1422,8 @@ impl Settings {
             let m = egui::Modal::new(egui::Id::new("confirm-clear")).show(ctx, |ui| {
                 ask(
                     ui,
-                    text::SET_CACHE_CLEAR_TITLE,
-                    text::SET_CACHE_CLEAR_BODY,
+                    text::tx().set_cache_clear_title,
+                    text::tx().set_cache_clear_body,
                     &mut yes,
                     &mut no,
                 );
@@ -1419,7 +1435,7 @@ impl Settings {
                     self.clearing = true;
                     self.clear_request = true;
                 } else {
-                    self.say(text::SET_ACTION_FAILED, true);
+                    self.say(text::tx().set_action_failed, true);
                 }
             }
             if yes || no || m.should_close() {
@@ -1440,8 +1456,8 @@ fn ask(ui: &mut egui::Ui, title: &str, body: &str, yes: &mut bool, no: &mut bool
     ui.label(body);
     ui.add_space(16.0);
     ui.horizontal(|ui| {
-        *yes = ui.button(text::DELETE_CONFIRM).clicked();
-        *no = ui.button(text::CANCEL).clicked();
+        *yes = ui.button(text::tx().delete_confirm).clicked();
+        *no = ui.button(text::tx().cancel).clicked();
     });
 }
 
@@ -1714,8 +1730,8 @@ mod tests {
     fn delete_dialog_texts_name_the_target_and_warn_when_in_use() {
         assert!(text::set_key_del_title(&mask_key("AIzaSyABCDEFGHIJ1234")).contains("1234"));
         assert!(text::set_model_del_title("tiny").contains("tiny"));
-        assert!(model_del_body(true).contains(text::SET_MODEL_DEL_IN_USE));
-        assert!(!model_del_body(false).contains(text::SET_MODEL_DEL_IN_USE));
+        assert!(model_del_body(true).contains(text::tx().set_model_del_in_use));
+        assert!(!model_del_body(false).contains(text::tx().set_model_del_in_use));
     }
 
     #[test]

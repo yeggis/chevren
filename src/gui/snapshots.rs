@@ -191,7 +191,7 @@ fn job_rows() -> (Vec<Listing>, Vec<JobView>) {
             "jjjjjjjjjj5",
             JobState::Failed,
             Some(10),
-            Some(crate::messages::ERR_YT_SIGN_IN),
+            Some(crate::messages::mx().err_yt_sign_in),
         ),
     ];
     (rows, jobs)

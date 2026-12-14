@@ -373,7 +373,7 @@ impl Publisher {
                 if first {
                     let d = self.started.elapsed();
                     *self.first_sub.lock().unwrap() = Some(d);
-                    eprintln!("{}: {:.1} sn", messages::INFO_FIRST_SUB, d.as_secs_f64());
+                    eprintln!("{}", messages::info_first_sub(d.as_secs_f64()));
                 }
                 drop(guard);
                 self.announce();
@@ -417,7 +417,7 @@ impl Publisher {
             None => true,
         };
         if !loaded {
-            eprintln!("{}", messages::WARN_LAST_RELOAD_FAILED);
+            eprintln!("{}", messages::mx().warn_last_reload_failed);
         }
         loaded
     }

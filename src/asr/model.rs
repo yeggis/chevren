@@ -133,9 +133,9 @@ pub fn format_list(dir: &Path) -> String {
     let mut out = String::new();
     for m in CATALOG {
         let status = if is_installed_in(dir, m) {
-            messages::MODEL_INSTALLED
+            messages::mx().model_installed
         } else {
-            messages::MODEL_NOT_INSTALLED
+            messages::mx().model_not_installed
         };
         let star = if m.name == DEFAULT_MODEL { " *" } else { "" };
         out.push_str(&format!(
@@ -202,7 +202,7 @@ impl PartLock {
                         .and_then(|t| t.elapsed().ok());
                     match age {
                         Some(a) if a < LOCK_STALE => {
-                            return Err(ModelError::Io(messages::MODEL_LOCKED.to_string()));
+                            return Err(ModelError::Io(messages::mx().model_locked.to_string()));
                         }
                         _ => {
                             let _ = std::fs::remove_file(&path);
@@ -212,7 +212,7 @@ impl PartLock {
                 Err(e) => return Err(e.into()),
             }
         }
-        Err(ModelError::Io(messages::MODEL_LOCKED.to_string()))
+        Err(ModelError::Io(messages::mx().model_locked.to_string()))
     }
 
     fn heartbeat(&mut self) {
@@ -392,7 +392,7 @@ async fn fetch_once(
             drop(file);
             let _ = tokio::fs::remove_file(part).await;
             return Err(Fail::Fatal(ModelError::Http(
-                messages::MODEL_TOO_LARGE.to_string(),
+                messages::mx().model_too_large.to_string(),
             )));
         }
         file.write_all(&chunk).await?;
@@ -574,10 +574,10 @@ mod tests {
         let out = format_list(dir.path());
         let tiny = out.lines().find(|l| l.starts_with("tiny\t")).unwrap();
         assert!(tiny.contains("78 MB"), "{tiny}");
-        assert!(tiny.ends_with(messages::MODEL_INSTALLED), "{tiny}");
+        assert!(tiny.ends_with(messages::mx().model_installed), "{tiny}");
         let big = out.lines().find(|l| l.starts_with("medium\t")).unwrap();
         assert!(big.contains("1.5 GB"), "{big}");
-        assert!(big.ends_with(messages::MODEL_NOT_INSTALLED), "{big}");
+        assert!(big.ends_with(messages::mx().model_not_installed), "{big}");
         let def = out.lines().find(|l| l.starts_with(DEFAULT_MODEL)).unwrap();
         assert!(def.starts_with(&format!("{DEFAULT_MODEL} *")));
         assert_eq!(out.lines().count(), CATALOG.len());

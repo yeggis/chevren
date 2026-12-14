@@ -166,35 +166,39 @@ fn describe(rows: &mut [ModelRow]) {
             let both = my_secs.is_some_and(|s| s <= fastest);
             format!(
                 "{} · {}",
-                text::MODEL_BEST,
+                text::tx().model_best,
                 if both {
-                    text::MODEL_BEST_QUALITY_SPEED
+                    text::tx().model_best_quality_speed
                 } else {
-                    text::MODEL_BEST_QUALITY
+                    text::tx().model_best_quality
                 }
             )
         } else {
             let slower = my_secs.zip(best_secs).is_some_and(|(m, b)| m > b);
             let lower = r.quality.zip(best_quality).is_some_and(|(m, b)| m < b);
             match (r.local, r.quality) {
-                (true, _) if slower => text::MODEL_SLOWER_OFFLINE.to_string(),
-                (true, None) => format!("{} · {}", text::MODEL_OFFLINE, text::MODEL_UNMEASURED),
-                (true, Some(_)) => text::MODEL_OFFLINE.to_string(),
-                (false, None) => text::MODEL_UNMEASURED.to_string(),
-                (false, Some(_)) if lower => text::MODEL_LOWER_QUALITY.to_string(),
+                (true, _) if slower => text::tx().model_slower_offline.to_string(),
+                (true, None) => format!(
+                    "{} · {}",
+                    text::tx().model_offline,
+                    text::tx().model_unmeasured
+                ),
+                (true, Some(_)) => text::tx().model_offline.to_string(),
+                (false, None) => text::tx().model_unmeasured.to_string(),
+                (false, Some(_)) if lower => text::tx().model_lower_quality.to_string(),
                 (false, Some(_)) => String::new(),
             }
         };
         let mut parts = vec![if r.local {
-            text::MODEL_LOCAL.to_string()
+            text::tx().model_local.to_string()
         } else {
-            text::MODEL_CLOUD.to_string()
+            text::tx().model_cloud.to_string()
         }];
         if let Some(s) = &r.secs {
             parts.push(text::model_secs(s));
         }
         match r.remaining {
-            Some(0) => parts.push(text::MODEL_QUOTA_SPENT.to_string()),
+            Some(0) => parts.push(text::tx().model_quota_spent.to_string()),
             Some(n) if !r.local => parts.push(text::model_quota_left(n)),
             _ => {}
         }
@@ -246,20 +250,22 @@ pub fn waiting_lines(w: &WaitInput) -> Option<Vec<String>> {
     if !w.first_sub {
         let (stage, secs) = w.stage.as_ref()?;
         let head = match stage {
-            Stage::Preparing { .. } => text::wait_with_secs(text::WAIT_PREPARING_SPEECH, *secs),
-            Stage::FetchingCaptions => text::wait_with_secs(text::WAIT_FETCHING, *secs),
-            Stage::Transcribing => text::wait_with_secs(text::WAIT_TRANSCRIBING, *secs),
+            Stage::Preparing { .. } => {
+                text::wait_with_secs(text::tx().wait_preparing_speech, *secs)
+            }
+            Stage::FetchingCaptions => text::wait_with_secs(text::tx().wait_fetching, *secs),
+            Stage::Transcribing => text::wait_with_secs(text::tx().wait_transcribing, *secs),
             Stage::Translating if w.model_local => text::wait_preparing_model(&w.model_name, *secs),
-            Stage::Translating => text::wait_with_secs(text::WAIT_TRANSLATING, *secs),
+            Stage::Translating => text::wait_with_secs(text::tx().wait_translating, *secs),
         };
         let mut lines = vec![head];
         let speech = matches!(stage, Stage::Preparing { .. } | Stage::Transcribing);
         if w.model_local {
             lines.push(
                 if speech {
-                    text::WAIT_VRAM
+                    text::tx().wait_vram
                 } else {
-                    text::WAIT_FIRST_LOCAL
+                    text::tx().wait_first_local
                 }
                 .to_string(),
             );
@@ -268,9 +274,9 @@ pub fn waiting_lines(w: &WaitInput) -> Option<Vec<String>> {
     }
     if w.translating && w.behind {
         let t = if w.jumped {
-            text::WAIT_JUMPED
+            text::tx().wait_jumped
         } else {
-            text::WAIT_BEHIND
+            text::tx().wait_behind
         };
         return Some(vec![t.to_string()]);
     }
@@ -790,7 +796,7 @@ impl PlayerUi {
         let pos_ms = (media.pos.max(0.0) * 1000.0) as u64;
         let preview = self.popover == Some(Pop::Look) && !is_covered(&self.ranges, pos_ms);
         let lines = if preview {
-            Some(vec![text::PREVIEW_LINE.to_string()])
+            Some(vec![text::tx().preview_line.to_string()])
         } else {
             // Where a translated line already stands there is nothing to wait for.
             waiting_lines(&self.wait_input(now, pos_ms))
@@ -887,11 +893,11 @@ impl PlayerUi {
                 // Top: back and title
                 let back =
                     Rect::from_min_size(pos2(win.left() + SIDE, win.top() + 12.0), vec2(BTN, BTN));
-                if icon_button(ui, t, back, "back", icon::ARROW_LEFT, text::BACK).clicked() {
+                if icon_button(ui, t, back, "back", icon::ARROW_LEFT, text::tx().back).clicked() {
                     out.push(Cmd::Back);
                 }
                 let title = if self.title.is_empty() && self.video_id.is_none() {
-                    text::OPENING.to_string()
+                    text::tx().opening.to_string()
                 } else {
                     self.title.clone()
                 };
@@ -996,20 +1002,20 @@ impl PlayerUi {
                 let row = |x: f32| Rect::from_min_size(pos2(x, row_y), vec2(BTN, BTN));
                 let mut x = win.left() + SIDE;
                 let (ic, label) = if media.paused {
-                    (icon::PLAY, text::PLAY)
+                    (icon::PLAY, text::tx().play)
                 } else {
-                    (icon::PAUSE, text::PAUSE)
+                    (icon::PAUSE, text::tx().pause)
                 };
                 if icon_button(ui, t, row(x), "play", ic, label).clicked() {
                     out.push(Cmd::TogglePause);
                 }
                 x += BTN + 4.0;
                 let (vic, vlabel) = if media.muted || media.volume <= 0.0 {
-                    (icon::SPEAKER_X, text::UNMUTE)
+                    (icon::SPEAKER_X, text::tx().unmute)
                 } else if media.volume < 50.0 {
-                    (icon::SPEAKER_LOW, text::MUTE)
+                    (icon::SPEAKER_LOW, text::tx().mute)
                 } else {
-                    (icon::SPEAKER_HIGH, text::MUTE)
+                    (icon::SPEAKER_HIGH, text::tx().mute)
                 };
                 if icon_button(ui, t, row(x), "mute", vic, vlabel).clicked() {
                     out.push(Cmd::ToggleMute);
@@ -1028,9 +1034,9 @@ impl PlayerUi {
                 // Right side, from the right: full screen, Aa, model.
                 let mut rx = win.right() - SIDE - BTN;
                 let (fic, flabel) = if media.fullscreen {
-                    (icon::CORNERS_IN, text::LEAVE_FULLSCREEN)
+                    (icon::CORNERS_IN, text::tx().leave_fullscreen)
                 } else {
-                    (icon::CORNERS_OUT, text::FULLSCREEN)
+                    (icon::CORNERS_OUT, text::tx().fullscreen)
                 };
                 if icon_button(ui, t, row(rx), "fullscreen", fic, flabel).clicked() {
                     out.push(Cmd::ToggleFullscreen);
@@ -1043,7 +1049,7 @@ impl PlayerUi {
                     aa,
                     "look",
                     icon::TEXT_AA,
-                    text::SUB_LOOK,
+                    text::tx().sub_look,
                     self.popover == Some(Pop::Look),
                 )
                 .clicked()
@@ -1102,12 +1108,16 @@ impl PlayerUi {
         if self.translating && dur_ms > 0 {
             let pct = coverage_percent(&self.ranges, dur_ms);
             if pct < 100 {
-                let stop_w = text_width(ui, text::STOP, label_font()) + 20.0;
+                let stop_w = text_width(ui, text::tx().stop, label_font()) + 20.0;
                 let stop = Rect::from_min_size(pos2(right - stop_w, cy - 14.0), vec2(stop_w, 28.0));
-                if pill_button(ui, t, stop, "stop", text::STOP, false).clicked() {
+                if pill_button(ui, t, stop, "stop", text::tx().stop, false).clicked() {
                     out.push(Cmd::StopTranslation);
                 }
-                let s = format!("{} · %{pct} ·", text::TRANSLATING);
+                let s = format!(
+                    "{} · {} ·",
+                    text::tx().translating,
+                    text::percent(pct.min(100) as u8)
+                );
                 let w = text_width(ui, &s, label_font());
                 ui.painter().text(
                     pos2(stop.left() - 8.0 - w, cy),
@@ -1118,11 +1128,11 @@ impl PlayerUi {
                 );
             }
         } else if self.stopped_note {
-            let w = text_width(ui, text::TRANSLATION_STOPPED, label_font());
+            let w = text_width(ui, text::tx().translation_stopped, label_font());
             ui.painter().text(
                 pos2(right - w, cy),
                 Align2::LEFT_CENTER,
-                text::TRANSLATION_STOPPED,
+                text::tx().translation_stopped,
                 label_font(),
                 t.text2,
             );
@@ -1205,7 +1215,7 @@ impl PlayerUi {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.label(if downloading {
-                    text::STRIP_DOWNLOADING
+                    text::tx().strip_downloading
                 } else {
                     s.text.as_str()
                 });
@@ -1214,26 +1224,26 @@ impl PlayerUi {
                 }
                 match &s.kind {
                     StripKind::Whisper { .. } => {
-                        if ui.button(text::STRIP_DOWNLOAD).clicked() {
+                        if ui.button(text::tx().strip_download).clicked() {
                             acts.push((i, StripAct::Download));
                         }
-                        if ui.button(text::STRIP_CLOSE).clicked() {
+                        if ui.button(text::tx().strip_close).clicked() {
                             acts.push((i, StripAct::Decline));
                         }
                     }
                     StripKind::Quota { .. } => {
-                        if ui.button(text::STOP).clicked() {
+                        if ui.button(text::tx().stop).clicked() {
                             acts.push((i, StripAct::Stop));
                         }
-                        if ui.button(text::STRIP_CLOSE).clicked() {
+                        if ui.button(text::tx().strip_close).clicked() {
                             acts.push((i, StripAct::Dismiss));
                         }
                     }
                     StripKind::Unreachable => {
-                        if ui.button(text::STRIP_RETRY).clicked() {
+                        if ui.button(text::tx().strip_retry).clicked() {
                             acts.push((i, StripAct::Retry(s.model.clone().unwrap_or_default())));
                         }
-                        if ui.button(text::STRIP_CLOSE).clicked() {
+                        if ui.button(text::tx().strip_close).clicked() {
                             acts.push((i, StripAct::Dismiss));
                         }
                     }
@@ -1427,7 +1437,7 @@ impl PlayerUi {
             Align2::LEFT_CENTER,
             format!(
                 "{}: {} → {}",
-                text::MODEL_DIRECTION,
+                text::tx().model_direction,
                 text::lang_name(from),
                 text::lang_name(to)
             ),
@@ -1435,7 +1445,16 @@ impl PlayerUi {
             t.text2,
         );
         let sw = Rect::from_min_size(pos2(rect.right() - BTN, rect.top() + 2.0), vec2(BTN, 32.0));
-        if icon_button(ui, t, sw, "swap", icon::ARROWS_LEFT_RIGHT, text::MODEL_SWAP).clicked() {
+        if icon_button(
+            ui,
+            t,
+            sw,
+            "swap",
+            icon::ARROWS_LEFT_RIGHT,
+            text::tx().model_swap,
+        )
+        .clicked()
+        {
             self.swap = !self.swap;
         }
         ui.add_space(8.0);
@@ -1446,7 +1465,7 @@ impl PlayerUi {
             .cloned();
         if let Some(sel) = sel {
             let label = match self.total {
-                0 => text::RETRANSLATE.to_string(),
+                0 => text::tx().retranslate.to_string(),
                 n => text::retranslate_with_cost(retranslate_cost(n, sel.batch)),
             };
             let (rect, resp) = ui.allocate_exact_size(vec2(width, 40.0), Sense::CLICK);
@@ -1482,7 +1501,7 @@ impl PlayerUi {
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                text::RESTORE_PREVIOUS,
+                text::tx().restore_previous,
                 label_font(),
                 t.text,
             );
@@ -1504,8 +1523,8 @@ impl PlayerUi {
         let mut dragging = false;
         let mut changed = false;
         for (label, value, lo, hi, id) in [
-            (text::AA_SIZE, &mut size_pct, size_lo, size_hi, "size"),
-            (text::AA_HEIGHT, &mut height_pct, h_lo, h_hi, "height"),
+            (text::tx().aa_size, &mut size_pct, size_lo, size_hi, "size"),
+            (text::tx().aa_height, &mut height_pct, h_lo, h_hi, "height"),
         ] {
             let (rect, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
             ui.painter().text(
@@ -1518,7 +1537,7 @@ impl PlayerUi {
             ui.painter().text(
                 rect.right_center(),
                 Align2::RIGHT_CENTER,
-                format!("%{:.1}", *value).replace('.', ","),
+                text::percent_dec(*value),
                 label_font(),
                 t.text,
             );
@@ -1548,16 +1567,20 @@ impl PlayerUi {
         ui.painter().text(
             rect.left_center(),
             Align2::LEFT_CENTER,
-            text::AA_BOX,
+            text::tx().aa_box,
             label_font(),
             t.text2,
         );
         let (srect, _) = ui.allocate_exact_size(vec2(width, BTN), Sense::hover());
         let level = box_level(self.style.background_opacity);
         let seg = (width - 8.0) / 3.0;
-        for (i, name) in [text::BOX_NONE, text::BOX_LIGHT, text::BOX_DARK]
-            .iter()
-            .enumerate()
+        for (i, name) in [
+            text::tx().box_none,
+            text::tx().box_light,
+            text::tx().box_dark,
+        ]
+        .iter()
+        .enumerate()
         {
             let r = Rect::from_min_size(
                 pos2(srect.left() + i as f32 * (seg + 4.0), srect.top()),
@@ -1610,7 +1633,7 @@ impl PlayerUi {
                 incoming_act = Some(false);
             } else {
                 ctx.request_repaint_after(left.min(Duration::from_secs(1)));
-                let label = format!("{}: {}", text::INCOMING, inc.label);
+                let label = format!("{}: {}", text::tx().incoming, inc.label);
                 let lay = layout_wrapped(ctx, &label, w - 24.0, t.text);
                 let h = 12.0 + lay.size().y + 8.0 + 32.0 + 12.0;
                 let rect = Rect::from_min_size(pos2(right - w, y), vec2(w, h));
@@ -1633,14 +1656,16 @@ impl PlayerUi {
                             t.text,
                         );
                         let by = rect.bottom() - 12.0 - 32.0;
-                        let bw1 = text_width(ui, text::INCOMING_NOW, label_font()) + 24.0;
+                        let bw1 = text_width(ui, text::tx().incoming_now, label_font()) + 24.0;
                         let b1 = Rect::from_min_size(pos2(rect.left() + 12.0, by), vec2(bw1, 32.0));
-                        if pill_button(ui, t, b1, "inc-now", text::INCOMING_NOW, true).clicked() {
+                        if pill_button(ui, t, b1, "inc-now", text::tx().incoming_now, true)
+                            .clicked()
+                        {
                             incoming_act = Some(true);
                         }
-                        let bw2 = text_width(ui, text::INCOMING_LATER, label_font()) + 24.0;
+                        let bw2 = text_width(ui, text::tx().incoming_later, label_font()) + 24.0;
                         let b2 = Rect::from_min_size(pos2(b1.right() + 8.0, by), vec2(bw2, 32.0));
-                        if pill_button(ui, t, b2, "inc-later", text::INCOMING_LATER, false)
+                        if pill_button(ui, t, b2, "inc-later", text::tx().incoming_later, false)
                             .clicked()
                         {
                             incoming_act = Some(false);
@@ -1673,7 +1698,7 @@ impl PlayerUi {
                     let h = pill_note(
                         ctx,
                         "player-already",
-                        text::ALREADY_OPEN,
+                        text::tx().already_open,
                         pos2(right, y),
                         true,
                         t,
@@ -1737,7 +1762,7 @@ impl PlayerUi {
             }
         );
         let body = if downloading {
-            text::STRIP_DOWNLOADING.to_string()
+            text::tx().strip_downloading.to_string()
         } else {
             s.text.clone()
         };
@@ -1780,34 +1805,34 @@ impl PlayerUi {
                 };
                 match &s.kind {
                     StripKind::Quota { .. } => {
-                        if add(ui, "stop", text::STOP, false) {
+                        if add(ui, "stop", text::tx().stop, false) {
                             acts.push((i, StripAct::Stop));
                         }
-                        if add(ui, "close", text::STRIP_CLOSE, false) {
+                        if add(ui, "close", text::tx().strip_close, false) {
                             acts.push((i, StripAct::Dismiss));
                         }
                     }
                     StripKind::Error => {
-                        if add(ui, "copy", text::STRIP_COPY_LOG, false) {
+                        if add(ui, "copy", text::tx().strip_copy_log, false) {
                             acts.push((i, StripAct::Copy(s.text.clone())));
                         }
-                        if add(ui, "close", text::STRIP_CLOSE, false) {
+                        if add(ui, "close", text::tx().strip_close, false) {
                             acts.push((i, StripAct::Dismiss));
                         }
                     }
                     StripKind::Unreachable => {
-                        if add(ui, "retry", text::STRIP_RETRY, true) {
+                        if add(ui, "retry", text::tx().strip_retry, true) {
                             acts.push((i, StripAct::Retry(s.model.clone().unwrap_or_default())));
                         }
-                        if add(ui, "close", text::STRIP_CLOSE, false) {
+                        if add(ui, "close", text::tx().strip_close, false) {
                             acts.push((i, StripAct::Dismiss));
                         }
                     }
                     StripKind::Whisper { .. } => {
-                        if add(ui, "download", text::STRIP_DOWNLOAD, true) {
+                        if add(ui, "download", text::tx().strip_download, true) {
                             acts.push((i, StripAct::Download));
                         }
-                        if add(ui, "close", text::STRIP_CLOSE, false) {
+                        if add(ui, "close", text::tx().strip_close, false) {
                             acts.push((i, StripAct::Decline));
                         }
                     }
@@ -2269,7 +2294,7 @@ mod tests {
             waiting_lines(&base).unwrap(),
             vec![
                 "Gemma 4 hazırlanıyor · 12 sn".to_string(),
-                text::WAIT_FIRST_LOCAL.to_string()
+                text::tx().wait_first_local.to_string()
             ]
         );
         // Cloud: no second line.
@@ -2283,7 +2308,7 @@ mod tests {
             stage: Some((Stage::Transcribing, 3)),
             ..base.clone()
         };
-        assert_eq!(waiting_lines(&speech).unwrap()[1], text::WAIT_VRAM);
+        assert_eq!(waiting_lines(&speech).unwrap()[1], text::tx().wait_vram);
         // A minute limit wins; it counts down.
         let limited = WaitInput {
             rate_left: Some(20),
@@ -2305,12 +2330,18 @@ mod tests {
             behind: true,
             ..base.clone()
         };
-        assert_eq!(waiting_lines(&behind).unwrap(), vec![text::WAIT_BEHIND]);
+        assert_eq!(
+            waiting_lines(&behind).unwrap(),
+            vec![text::tx().wait_behind]
+        );
         let jumped = WaitInput {
             jumped: true,
             ..behind.clone()
         };
-        assert_eq!(waiting_lines(&jumped).unwrap(), vec![text::WAIT_JUMPED]);
+        assert_eq!(
+            waiting_lines(&jumped).unwrap(),
+            vec![text::tx().wait_jumped]
+        );
         // Not translating any more (or silent): nothing is promised.
         let idle = WaitInput {
             translating: false,

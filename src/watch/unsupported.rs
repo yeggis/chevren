@@ -5,5 +5,5 @@ use crate::messages;
 pub async fn run_watch(
     _title_of: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
 ) -> Result<(), String> {
-    Err(messages::ERR_WATCH_UNSUPPORTED.to_string())
+    Err(messages::mx().err_watch_unsupported.to_string())
 }

@@ -100,7 +100,7 @@ pub fn show(
                 if wide {
                     ui.add_space(4.0);
                     ui.label(
-                        egui::RichText::new(text::BRAND_NAME)
+                        egui::RichText::new(text::tx().brand_name)
                             .font(super::ui::semibold(18.0))
                             .color(t.text),
                     );
@@ -111,22 +111,22 @@ pub fn show(
                 (
                     Route::Library,
                     ph::SQUARES_FOUR,
-                    text::NAV_LIBRARY,
-                    text::NAV_LIBRARY_TIP,
+                    text::tx().nav_library,
+                    text::tx().nav_library_tip,
                     0,
                 ),
                 (
                     Route::Jobs,
                     ph::LIST_DASHES,
-                    text::NAV_JOBS,
-                    text::NAV_JOBS_TIP,
+                    text::tx().nav_jobs,
+                    text::tx().nav_jobs_tip,
                     jobs,
                 ),
                 (
                     Route::Quota,
                     ph::GAUGE,
-                    text::NAV_QUOTA,
-                    text::NAV_QUOTA_TIP,
+                    text::tx().nav_quota,
+                    text::tx().nav_quota_tip,
                     0,
                 ),
             ];
@@ -150,7 +150,8 @@ pub fn show(
                     };
                     if let Some(left) = q.left {
                         if wide {
-                            let tp = tip(text::QUOTA_TIP_NAME, &text::quota_tip(left, q.total));
+                            let tp =
+                                tip(text::tx().quota_tip_name, &text::quota_tip(left, q.total));
                             quota_card(
                                 ui,
                                 t,
@@ -160,15 +161,20 @@ pub fn show(
                                 &tp,
                             );
                         } else {
-                            let tp = tip(text::QUOTA_TIP_NAME, &text::quota_tip(left, q.total));
+                            let tp =
+                                tip(text::tx().quota_tip_name, &text::quota_tip(left, q.total));
                             quota_ring(ui, t, frac, &tp);
                         }
                     }
                 }
                 let r = NavItem::new(
                     ph::SLIDERS_HORIZONTAL,
-                    text::NAV_SETTINGS,
-                    Tip::new(text::NAV_SETTINGS, text::NAV_SETTINGS_TIP.to_string()).key("Ctrl+,"),
+                    text::tx().nav_settings,
+                    Tip::new(
+                        text::tx().nav_settings,
+                        text::tx().nav_settings_tip.to_string(),
+                    )
+                    .key("Ctrl+,"),
                 )
                 .selected(state.route == Route::Settings)
                 .compact(!wide)

@@ -186,11 +186,11 @@ impl FirstRun {
             ui.add_space(64.0);
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_max_width(560.0);
-                ui.label(text::title(text::FIRST_TITLE));
+                ui.label(text::title(text::tx().first_title));
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.way, Way::Cloud, text::FIRST_CLOUD);
-                    ui.selectable_value(&mut self.way, Way::Local, text::FIRST_LOCAL);
+                    ui.selectable_value(&mut self.way, Way::Cloud, text::tx().first_cloud);
+                    ui.selectable_value(&mut self.way, Way::Local, text::tx().first_local);
                 });
                 ui.add_space(8.0);
                 egui::Frame::new()
@@ -217,11 +217,13 @@ impl FirstRun {
                     };
                     let save = ui.add_enabled(
                         can_save,
-                        egui::Button::new(RichText::new(text::FIRST_SAVE).color(if can_save {
-                            t.bg
-                        } else {
-                            t.text3
-                        }))
+                        egui::Button::new(
+                            RichText::new(text::tx().first_save).color(if can_save {
+                                t.bg
+                            } else {
+                                t.text3
+                            }),
+                        )
                         .fill(if can_save { t.text } else { t.surface }),
                     );
                     if save.clicked() {
@@ -232,7 +234,7 @@ impl FirstRun {
                     }
                     if ui
                         .add(
-                            egui::Button::new(RichText::new(text::FIRST_SKIP).color(t.text2))
+                            egui::Button::new(RichText::new(text::tx().first_skip).color(t.text2))
                                 .frame(false),
                         )
                         .clicked()
@@ -241,7 +243,7 @@ impl FirstRun {
                     }
                 });
                 ui.add_space(4.0);
-                ui.label(RichText::new(text::FIRST_SKIP_NOTE).color(t.text2));
+                ui.label(RichText::new(text::tx().first_skip_note).color(t.text2));
             });
         });
         outcome
@@ -252,19 +254,19 @@ impl FirstRun {
             Way::Cloud => gemini_engine(&self.key),
             Way::Local => match &self.ollama {
                 Ollama::Found(m) if self.model < m.len() => ollama_engine(&m[self.model]),
-                _ => return Err(text::FIRST_SAVE_FAILED),
+                _ => return Err(text::tx().first_save_failed),
             },
         }
-        .map_err(|_| text::FIRST_SAVE_FAILED)?;
-        save_engine(settings_path, engine).map_err(|_| text::FIRST_SAVE_FAILED)?;
+        .map_err(|_| text::tx().first_save_failed)?;
+        save_engine(settings_path, engine).map_err(|_| text::tx().first_save_failed)?;
         // The key leaves memory with the screen; nothing else keeps it.
         self.key.clear();
         Ok(())
     }
 
     fn cloud(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens) {
-        ui.label(text::section(text::FIRST_CLOUD));
-        ui.label(RichText::new(text::FIRST_CLOUD_HINT).color(t.text2));
+        ui.label(text::section(text::tx().first_cloud));
+        ui.label(RichText::new(text::tx().first_cloud_hint).color(t.text2));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let running = matches!(self.test, KeyTest::Running(_));
@@ -273,7 +275,7 @@ impl FirstRun {
                 [w, 32.0],
                 egui::TextEdit::singleline(&mut self.key)
                     .password(true)
-                    .hint_text(text::FIRST_KEY_HINT)
+                    .hint_text(text::tx().first_key_hint)
                     .vertical_align(egui::Align::Center),
             );
             if edit.changed() {
@@ -283,9 +285,9 @@ impl FirstRun {
             let go = ui.add_enabled(
                 !running && !self.key.trim().is_empty(),
                 egui::Button::new(if running {
-                    text::FIRST_TRYING
+                    text::tx().first_trying
                 } else {
-                    text::FIRST_TRY
+                    text::tx().first_try
                 }),
             );
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -298,7 +300,7 @@ impl FirstRun {
         });
         match &self.test {
             KeyTest::Done(Ok(())) => {
-                ui.label(RichText::new(text::FIRST_KEY_OK).color(t.text));
+                ui.label(RichText::new(text::tx().first_key_ok).color(t.text));
             }
             KeyTest::Done(Err(e)) => {
                 ui.label(RichText::new(e.to_string()).color(t.danger));
@@ -308,22 +310,22 @@ impl FirstRun {
     }
 
     fn local(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tokens) {
-        ui.label(text::section(text::FIRST_LOCAL));
+        ui.label(text::section(text::tx().first_local));
         let mut retry = false;
         match &self.ollama {
             Ollama::Checking(_) => {
-                ui.label(RichText::new(text::FIRST_LOCAL_CHECKING).color(t.text2));
+                ui.label(RichText::new(text::tx().first_local_checking).color(t.text2));
             }
             Ollama::Missing => {
-                ui.label(RichText::new(text::FIRST_LOCAL_NONE).color(t.text2));
-                retry = ui.button(text::FIRST_RETRY).clicked();
+                ui.label(RichText::new(text::tx().first_local_none).color(t.text2));
+                retry = ui.button(text::tx().first_retry).clicked();
             }
             Ollama::Found(models) if models.is_empty() => {
-                ui.label(RichText::new(text::FIRST_LOCAL_EMPTY).color(t.text2));
-                retry = ui.button(text::FIRST_RETRY).clicked();
+                ui.label(RichText::new(text::tx().first_local_empty).color(t.text2));
+                retry = ui.button(text::tx().first_retry).clicked();
             }
             Ollama::Found(models) => {
-                ui.label(RichText::new(text::FIRST_LOCAL_FOUND).color(t.text2));
+                ui.label(RichText::new(text::tx().first_local_found).color(t.text2));
                 for (i, m) in models.iter().enumerate() {
                     ui.radio_value(&mut self.model, i, m);
                 }

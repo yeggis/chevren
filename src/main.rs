@@ -4,10 +4,10 @@ use chevren::app::{Deps, Outcome, RunOptions, run_until};
 use chevren::cache::Cache;
 use chevren::config::Config;
 use chevren::messages;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(version, about = messages::ABOUT, args_conflicts_with_subcommands = true)]
+#[command(version, args_conflicts_with_subcommands = true)]
 struct Cli {
     /// Video URL (or anything yt-dlp accepts)
     input: Option<String>,
@@ -158,7 +158,7 @@ fn fail_for(input: Option<&str>, msg: impl std::fmt::Display) -> ExitCode {
 }
 
 fn io_fail(e: std::io::Error) -> ExitCode {
-    fail(format!("dosya hatası: {e}"))
+    fail(messages::err_io(&e))
 }
 
 fn confirm(question: &str) -> bool {
@@ -176,7 +176,7 @@ fn confirm(question: &str) -> bool {
 fn cache_command(action: CacheAction) -> ExitCode {
     use std::io::IsTerminal;
     if matches!(action, CacheAction::Clear { yes: false }) && !std::io::stdin().is_terminal() {
-        return fail(messages::CACHE_CLEAR_NEEDS_YES);
+        return fail(messages::mx().cache_clear_needs_yes);
     }
     let cache = Cache::new(Cache::default_root());
     let result: std::io::Result<()> = (|| {
@@ -184,7 +184,7 @@ fn cache_command(action: CacheAction) -> ExitCode {
             CacheAction::List => {
                 let rows = cache.listing()?;
                 if rows.is_empty() {
-                    eprintln!("{}", messages::INFO_CACHE_EMPTY);
+                    eprintln!("{}", messages::mx().info_cache_empty);
                 } else {
                     print!("{}", chevren::cache::format_listing(&rows));
                 }
@@ -202,12 +202,12 @@ fn cache_command(action: CacheAction) -> ExitCode {
                 }
             }
             CacheAction::Clear { yes } => {
-                if !yes && !confirm(messages::CACHE_ASK_CLEAR) {
-                    eprintln!("{}", messages::INFO_CACHE_ABORTED);
+                if !yes && !confirm(messages::mx().cache_ask_clear) {
+                    eprintln!("{}", messages::mx().info_cache_aborted);
                     return Ok(());
                 }
                 let n = cache.clear()?;
-                eprintln!("{}: {n}", messages::INFO_CACHE_CLEARED);
+                eprintln!("{}: {n}", messages::mx().info_cache_cleared);
             }
             CacheAction::Path { target } => {
                 let id = cache.resolve_id(&target)?;
@@ -270,27 +270,27 @@ fn uninstall_data(yes: bool) -> ExitCode {
     use chevren::uninstall as u;
     use std::io::IsTerminal;
     let Some(l) = u::Locations::from_env() else {
-        return fail(messages::ERR_SETUP_NO_HOME);
+        return fail(messages::mx().err_setup_no_home);
     };
     let items = u::plan(&l);
     let mime_has = std::fs::read_to_string(&l.mimeapps)
         .map(|t| u::strip_mime_lines(&t).1)
         .unwrap_or(false);
     if items.is_empty() && !mime_has {
-        eprintln!("{}", messages::UNINSTALL_NOTHING);
+        eprintln!("{}", messages::mx().uninstall_nothing);
         return ExitCode::SUCCESS;
     }
-    eprintln!("{}", messages::UNINSTALL_HEADER);
+    eprintln!("{}", messages::mx().uninstall_header);
     eprint!("{}", u::format_plan(&items));
     if mime_has {
         eprintln!("  {:<14} {:>9}  {}", "mimeapps", "-", l.mimeapps.display());
     }
     if !yes {
         if !std::io::stdin().is_terminal() {
-            return fail(messages::UNINSTALL_NEEDS_YES);
+            return fail(messages::mx().uninstall_needs_yes);
         }
-        if !confirm(messages::UNINSTALL_ASK) {
-            eprintln!("{}", messages::INFO_CACHE_ABORTED);
+        if !confirm(messages::mx().uninstall_ask) {
+            eprintln!("{}", messages::mx().info_cache_aborted);
             return ExitCode::SUCCESS;
         }
     }
@@ -310,10 +310,10 @@ fn uninstall_data(yes: bool) -> ExitCode {
                     .status();
             }
             if mime {
-                eprintln!("{}", messages::UNINSTALL_MIME_CLEANED);
+                eprintln!("{}", messages::mx().uninstall_mime_cleaned);
             }
             eprintln!("{}", messages::uninstall_done(n));
-            eprintln!("{}", messages::UNINSTALL_PACKAGE_HINT);
+            eprintln!("{}", messages::mx().uninstall_package_hint);
             ExitCode::SUCCESS
         }
         Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => fail(e),
@@ -321,9 +321,27 @@ fn uninstall_data(yes: bool) -> ExitCode {
     }
 }
 
+/// The interface language: `app.toml` when it can be read, otherwise the
+/// system language (an unreadable file never breaks the command line).
+fn init_language() {
+    let choice = chevren::app_settings::AppSettings::load(
+        &chevren::app_settings::AppSettings::path_beside(&Config::default_path()),
+    )
+    .map(|s| s.ui_lang)
+    .unwrap_or_default();
+    chevren::i18n::set(choice);
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
+    init_language();
+    // The `--help` description follows the interface language, so it is set at
+    // run time (after the language is known) rather than in the derive.
+    let matches = Cli::command().about(messages::mx().about).get_matches();
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(c) => c,
+        Err(e) => e.exit(),
+    };
     match cli.command {
         Some(Command::Config {
             action: ConfigAction::Path,
@@ -340,7 +358,7 @@ async fn main() -> ExitCode {
                 }
                 ModelAction::Get { name } => match model::download(&name).await {
                     Ok(p) => {
-                        eprintln!("{}: {}", messages::INFO_MODEL_READY, p.display());
+                        eprintln!("{}: {}", messages::mx().info_model_ready, p.display());
                         ExitCode::SUCCESS
                     }
                     Err(e) => fail(e),
@@ -386,7 +404,6 @@ async fn main() -> ExitCode {
                 return chevren::gui::run_gui(None);
                 #[cfg(not(feature = "gui"))]
                 {
-                    use clap::CommandFactory;
                     let _ = Cli::command().print_help();
                     return ExitCode::from(2);
                 }
@@ -446,12 +463,16 @@ async fn main() -> ExitCode {
             match run_until(&input, opts, &Deps::real(), stop).await {
                 Ok(Outcome::Finished(report)) => {
                     if report.untranslated > 0 {
-                        eprintln!("{}: {}", messages::INFO_UNTRANSLATED, report.untranslated);
+                        eprintln!(
+                            "{}: {}",
+                            messages::mx().info_untranslated,
+                            report.untranslated
+                        );
                     }
                     ExitCode::SUCCESS
                 }
                 Ok(Outcome::Interrupted) => {
-                    eprintln!("{}", messages::INFO_INTERRUPTED);
+                    eprintln!("{}", messages::mx().info_interrupted);
                     // Not a normal return: the runtime would wait for a
                     // blocking Whisper thread to finish its window.
                     std::process::exit(i32::from(signal_code.get()));

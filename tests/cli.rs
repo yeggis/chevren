@@ -6,6 +6,15 @@ use assert_cmd::Command;
 fn chevren() -> Command {
     let mut c = Command::cargo_bin("chevren").unwrap();
     c.env("PATH", "");
+    // The interface language follows the system locale and `app.toml`: pin
+    // Turkish and keep the real config folder out of reach (tests that need a
+    // config folder set `XDG_CONFIG_HOME` themselves, later and so winning).
+    c.env("LC_ALL", "tr_TR.UTF-8");
+    c.env("LANG", "tr_TR.UTF-8");
+    c.env(
+        "XDG_CONFIG_HOME",
+        std::env::temp_dir().join("chevren-cli-test-no-config"),
+    );
     c
 }
 
@@ -210,5 +219,48 @@ mod xdg_redirected {
             .code(1)
             .stderr(predicates::str::contains("chevren://"));
         assert!(std::fs::read_dir(cache.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn english_locale_gives_english_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path());
+        cached(dir.path())
+            .env("LC_ALL", "en_US.UTF-8")
+            .env("LANG", "en_US.UTF-8")
+            .args(["cache", "restore", "dQw4w9WgXcQ", "--lang", "tr"])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("has no previous"));
+        cached(dir.path())
+            .env("LC_ALL", "en_US.UTF-8")
+            .env("LANG", "en_US.UTF-8")
+            .arg("--help")
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("Translates YouTube subtitles"));
+    }
+
+    #[test]
+    fn app_toml_language_beats_the_system_locale() {
+        let cfg = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path());
+        std::fs::create_dir_all(cfg.path().join("chevren")).unwrap();
+        std::fs::write(cfg.path().join("chevren/app.toml"), "ui_lang = \"en\"\n").unwrap();
+        cached(dir.path())
+            .env("XDG_CONFIG_HOME", cfg.path())
+            .args(["cache", "restore", "dQw4w9WgXcQ", "--lang", "tr"])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("has no previous"));
+        // A broken file never breaks the command line: it follows the system.
+        std::fs::write(cfg.path().join("chevren/app.toml"), "ui_lang = [\n").unwrap();
+        cached(dir.path())
+            .env("XDG_CONFIG_HOME", cfg.path())
+            .args(["cache", "restore", "dQw4w9WgXcQ", "--lang", "tr"])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("önceki sürümü yok"));
     }
 }

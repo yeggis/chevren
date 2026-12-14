@@ -20,16 +20,16 @@ pub async fn run_watch(
     if !in_path("wl-paste") {
         return Err(messages::err_watch_missing(
             "wl-paste",
-            messages::HINT_WL_PASTE,
+            messages::mx().hint_wl_paste,
         ));
     }
     if !in_path("notify-send") {
         return Err(messages::err_watch_missing(
             "notify-send",
-            messages::HINT_NOTIFY_SEND,
+            messages::mx().hint_notify_send,
         ));
     }
-    let exe = std::env::current_exe().map_err(|e| format!("dosya hatası: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| messages::err_io(&e))?;
     let mut cmd = tokio::process::Command::new("wl-paste");
     cmd.args(["--type", "text", "--watch"])
         .arg(&exe)
@@ -43,17 +43,17 @@ pub async fn run_watch(
     let mut child = cmd
         .spawn()
         .map_err(|e| messages::err_setup_cmd("wl-paste", &e.to_string()))?;
-    let stdout = child.stdout.take().ok_or("wl-paste çıktısı alınamadı")?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| messages::err_wl_paste_output().to_string())?;
     let mut lines = BufReader::new(stdout).lines();
     let debounce = Arc::new(Mutex::new(new_debounce()));
     let spawned = Instant::now();
     let mut first = true;
-    eprintln!("{}", messages::INFO_WATCH_STARTED);
+    eprintln!("{}", messages::mx().info_watch_started);
     loop {
-        let line = lines
-            .next_line()
-            .await
-            .map_err(|e| format!("dosya hatası: {e}"))?;
+        let line = lines.next_line().await.map_err(|e| messages::err_io(&e))?;
         let Some(line) = line else { break };
         let startup = is_startup_event(first, spawned.elapsed());
         first = false;
@@ -71,7 +71,7 @@ pub async fn run_watch(
     let status = child.wait().await.map_err(|e| e.to_string())?;
     Err(messages::err_setup_cmd(
         "wl-paste",
-        &format!("beklenmedik şekilde kapandı ({status})"),
+        &messages::err_wl_paste_closed(&status),
     ))
 }
 

@@ -139,10 +139,10 @@ pub fn resets_label_at(resets_at_unix: i64, now_unix: i64, offset_secs: i32) -> 
 /// The big number's text.
 pub fn number_text(c: &QuotaCard) -> String {
     if c.local {
-        text::QUOTA_UNLIMITED.to_string()
+        text::tx().quota_unlimited.to_string()
     } else {
         c.left
-            .map_or_else(|| text::QUOTA_UNKNOWN.to_string(), |n| n.to_string())
+            .map_or_else(|| text::tx().quota_unknown.to_string(), |n| n.to_string())
     }
 }
 
@@ -154,7 +154,7 @@ pub fn warning_text(c: &QuotaCard) -> Option<String> {
     Some(
         match c.resets.split(" · ").next().filter(|s| !s.is_empty()) {
             Some(clock) => text::quota_exhausted(clock),
-            None => text::QUOTA_EXHAUSTED_NO_CLOCK.to_string(),
+            None => text::tx().quota_exhausted_no_clock.to_string(),
         },
     )
 }
@@ -171,24 +171,25 @@ pub fn columns(cw: f32) -> usize {
 fn quality_text(c: &QuotaCard) -> String {
     match (c.overall, c.rank) {
         (Some(o), Some(r)) => text::quota_quality(o, c.ranked, r),
-        _ => text::QUOTA_UNKNOWN.to_string(),
+        _ => text::tx().quota_unknown.to_string(),
     }
 }
 
 /// The table rows of a card, `(label, value)`.
 fn table(c: &QuotaCard) -> Vec<(&'static str, String)> {
-    let used = c
-        .used
-        .map_or_else(|| text::QUOTA_UNKNOWN.to_string(), text::quota_requests);
-    let mut rows = vec![(text::QUOTA_ROW_USED, used)];
+    let used = c.used.map_or_else(
+        || text::tx().quota_unknown.to_string(),
+        text::quota_requests,
+    );
+    let mut rows = vec![(text::tx().quota_row_used, used)];
     if !c.local {
         let rpm = c
             .rpm
-            .map_or_else(|| text::QUOTA_UNKNOWN.to_string(), text::quota_per_min);
-        rows.push((text::QUOTA_ROW_RPM, rpm));
-        rows.push((text::QUOTA_ROW_RESETS, c.resets.clone()));
+            .map_or_else(|| text::tx().quota_unknown.to_string(), text::quota_per_min);
+        rows.push((text::tx().quota_row_rpm, rpm));
+        rows.push((text::tx().quota_row_resets, c.resets.clone()));
     }
-    rows.push((text::QUOTA_ROW_QUALITY, quality_text(c)));
+    rows.push((text::tx().quota_row_quality, quality_text(c)));
     rows
 }
 
@@ -214,11 +215,11 @@ pub fn show(ui: &mut egui::Ui, t: &Tokens, report: Option<&UsageReport>) {
                     vec2(cw, 40.0),
                     Layout::left_to_right(Align::Center),
                     |ui| {
-                        ui.label(text::title(text::QUOTA_TITLE).color(t.text));
+                        ui.label(text::title(text::tx().quota_title).color(t.text));
                     },
                 );
                 ui.add_space(4.0);
-                ui.label(text::help(text::QUOTA_HELP).color(t.text2));
+                ui.label(text::help(text::tx().quota_help).color(t.text2));
                 let pair = report.map_or("", |r| r.quality_pair.as_str());
                 let narrow = cw < SINGLE_COL_W;
                 if narrow {
@@ -283,9 +284,9 @@ fn card(ui: &mut egui::Ui, t: &Tokens, c: &QuotaCard, slots: Slots, rect: Rect) 
     // Title and the kind pill.
     let title_slot = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), TITLE_H));
     let kind_label = if c.local {
-        text::QUOTA_LOCAL_CHIP
+        text::tx().quota_local_chip
     } else {
-        text::QUOTA_CLOUD
+        text::tx().quota_cloud
     };
     let pill_w = {
         let mut pill = ui.new_child(
@@ -322,7 +323,7 @@ fn card(ui: &mut egui::Ui, t: &Tokens, c: &QuotaCard, slots: Slots, rect: Rect) 
                 .max_rect(slot)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        status_chip(&mut chip, t, StatusKind::Live, text::QUOTA_NOW);
+        status_chip(&mut chip, t, StatusKind::Live, text::tx().quota_now);
     }
     if slots.status {
         y += STATUS_H + SLOT_GAP;
@@ -340,11 +341,11 @@ fn card(ui: &mut egui::Ui, t: &Tokens, c: &QuotaCard, slots: Slots, rect: Rect) 
     let bh = big.size().y;
     ui.painter().galley(pos2(bx, by), big, t.text);
     let small = if c.local {
-        Some(text::QUOTA_UNLIMITED_NOTE.to_string())
+        Some(text::tx().quota_unlimited_note.to_string())
     } else if let Some(total) = c.total {
         Some(text::quota_of_left(total))
     } else if c.left.is_none() {
-        Some(text::QUOTA_UNKNOWN_NOTE.to_string())
+        Some(text::tx().quota_unknown_note.to_string())
     } else {
         None
     };

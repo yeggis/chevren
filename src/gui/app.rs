@@ -234,8 +234,8 @@ fn open_command(r: Forwarded, langs: &(Option<String>, Option<String>)) -> Comma
 /// player: where the video is, or why there is none.
 fn default_status(p: &Playback) -> String {
     match p {
-        Playback::External => messages::INFO_VIDEO_EXTERNAL.to_string(),
-        Playback::Unsupported => text::NO_PLAYBACK.to_string(),
+        Playback::External => messages::mx().info_video_external.to_string(),
+        Playback::Unsupported => text::tx().no_playback.to_string(),
         Playback::Embedded(_) => String::new(),
     }
 }
@@ -390,7 +390,7 @@ impl GuiApp {
                 self.status_is_error = false;
                 self.send_open(open_command(r, &self.default_langs));
             }
-            None => self.launcher.set_error(text::BAD_LINK.to_string()),
+            None => self.launcher.set_error(text::tx().bad_link.to_string()),
         }
     }
 
@@ -540,7 +540,7 @@ impl GuiApp {
                     {
                         self.status = format!(
                             "{} {}",
-                            text::TRANSLATION_DONE,
+                            text::tx().translation_done,
                             default_status(&self.playback)
                         );
                     }
@@ -778,7 +778,7 @@ impl GuiApp {
                     .unwrap_or(false);
                 self.mpv(&["cycle", "mute"]);
                 if !was {
-                    self.ui.toast(text::TOAST_MUTED);
+                    self.ui.toast(text::tx().toast_muted);
                 }
             }
             Cmd::ToggleFullscreen => {
@@ -792,9 +792,9 @@ impl GuiApp {
                     .unwrap_or(true);
                 self.mpv(&["cycle", "sub-visibility"]);
                 self.ui.toast(if !was {
-                    text::TOAST_SUBS_ON
+                    text::tx().toast_subs_on
                 } else {
-                    text::TOAST_SUBS_OFF
+                    text::tx().toast_subs_off
                 });
             }
             Cmd::StopTranslation => {
@@ -1084,7 +1084,7 @@ impl GuiApp {
             }
             LibraryAction::OpenUrl(url) => {
                 if launcher::open_url(&url).is_err() {
-                    self.launcher.set_error(text::ACTION_FAILED);
+                    self.launcher.set_error(text::tx().action_failed);
                 }
             }
             LibraryAction::Menu(item, id) => self.library_menu(item, id),
@@ -1149,12 +1149,12 @@ impl GuiApp {
             return;
         };
         let Some(input) = launcher::open_input(&row) else {
-            self.launcher.set_error(text::ACTION_FAILED);
+            self.launcher.set_error(text::tx().action_failed);
             return;
         };
         if item == MenuItem::RestorePrev {
             let (Some(s), Some(lang)) = (&self.session, launcher::prev_lang(&row)) else {
-                self.launcher.set_error(text::ACTION_FAILED);
+                self.launcher.set_error(text::tx().action_failed);
                 return;
             };
             let from = self.default_langs.0.clone();
@@ -1212,7 +1212,7 @@ impl GuiApp {
                         self.send_open(cmd);
                     }
                 }
-                _ if !ok => self.launcher.set_error(text::SET_SAVE_FAILED),
+                _ if !ok => self.launcher.set_error(text::tx().set_save_failed),
                 _ => {}
             }
         }
@@ -1380,12 +1380,12 @@ impl GuiApp {
         let mut cmds = Vec::new();
         egui::TopBottomPanel::top("back").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.button(text::BACK).clicked() {
+                if ui.button(text::tx().back).clicked() {
                     self.close_video(ctx);
                 }
                 let t = self.tokens;
                 if !self.video_started {
-                    ui.label(egui::RichText::new(text::OPENING).color(t.text2));
+                    ui.label(egui::RichText::new(text::tx().opening).color(t.text2));
                 } else if !self.status.is_empty() {
                     let color = if self.status_is_error {
                         t.danger
@@ -1534,9 +1534,12 @@ mod status_tests {
     fn each_playback_without_a_window_player_explains_itself() {
         assert_eq!(
             default_status(&Playback::External),
-            messages::INFO_VIDEO_EXTERNAL
+            messages::mx().info_video_external
         );
-        assert_eq!(default_status(&Playback::Unsupported), text::NO_PLAYBACK);
+        assert_eq!(
+            default_status(&Playback::Unsupported),
+            text::tx().no_playback
+        );
     }
 }
 

@@ -29,6 +29,8 @@ pub struct AppSettings {
     pub youtube: crate::source::auth::YoutubeAuth,
     /// The first-run question about the session was answered.
     pub youtube_asked: bool,
+    /// Interface language; unknown values read as `System`.
+    pub ui_lang: crate::i18n::UiLang,
 }
 
 impl AppSettings {
@@ -55,9 +57,9 @@ impl AppSettings {
                     .filter(|b| **b == b'\n')
                     .count()
                     + 1;
-                format!("satır {line}")
+                crate::messages::settings_line(line)
             }
-            None => "geçersiz".to_string(),
+            None => crate::messages::settings_invalid().to_string(),
         })
     }
 
@@ -84,6 +86,31 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::UiLang;
+
+    #[test]
+    fn unknown_ui_lang_reads_as_system() {
+        let s: AppSettings = toml::from_str("ui_lang = \"de\"").unwrap();
+        assert_eq!(s.ui_lang, UiLang::System);
+        let s: AppSettings = toml::from_str("ui_lang = \"en\"").unwrap();
+        assert_eq!(s.ui_lang, UiLang::En);
+        assert_eq!(
+            toml::from_str::<AppSettings>("").unwrap().ui_lang,
+            UiLang::System
+        );
+    }
+
+    #[test]
+    fn ui_lang_survives_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.toml");
+        let s = AppSettings {
+            ui_lang: UiLang::Tr,
+            ..Default::default()
+        };
+        s.save(&path).unwrap();
+        assert_eq!(AppSettings::load(&path).unwrap().ui_lang, UiLang::Tr);
+    }
     use crate::config::{Config, ConfigError, EngineConfig};
 
     const ENGINE_CFG: &str = "[[engines]]\nkind = \"openai_compat\"\nmodels = [\"a\"]\nbase_url = \"http://localhost:11434/v1\"\n";

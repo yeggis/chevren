@@ -13,10 +13,10 @@ const OLLAMA_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConnectError {
     /// The service answered but refused the key.
-    #[error("{}", text::CONNECT_BAD_KEY)]
+    #[error("{}", text::tx().connect_bad_key)]
     BadKey,
     /// No answer, or an answer that is not what was expected.
-    #[error("{}", text::CONNECT_NETWORK)]
+    #[error("{}", text::tx().connect_network)]
     Network,
 }
 

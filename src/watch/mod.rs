@@ -109,7 +109,7 @@ pub fn notify_text_args(body: &str) -> Vec<String> {
 
 pub fn notify_args(question: &str) -> Vec<String> {
     let mut a = vec![
-        format!("--action=open={}", messages::WATCH_ACTION_LABEL),
+        format!("--action=open={}", messages::mx().watch_action_label),
         "--wait".into(),
         format!("--expire-time={}", OFFER_EXPIRE_SECS * 1000),
     ];

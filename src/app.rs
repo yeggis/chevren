@@ -67,24 +67,26 @@ impl AppError {
         )
     }
 
-    /// Turkish text shown to the user.
+    /// Text shown to the user, in the interface language.
     pub fn user_message(&self) -> String {
         match self {
-            AppError::Config(ConfigError::NoEngine) => messages::ERR_NO_ENGINE.into(),
-            AppError::Config(e) => format!("ayar hatası: {e}"),
-            AppError::Source(SourceError::YtDlpMissing) => messages::ERR_YTDLP_MISSING.into(),
+            AppError::Config(ConfigError::NoEngine) => messages::mx().err_no_engine.into(),
+            AppError::Config(e) => messages::err_config_text(e),
+            AppError::Source(SourceError::YtDlpMissing) => messages::mx().err_ytdlp_missing.into(),
             AppError::Source(SourceError::SignInRequired)
-            | AppError::Audio(AudioError::SignInRequired) => messages::ERR_YT_SIGN_IN.into(),
-            AppError::Source(e) => format!("video bilgisi alınamadı: {e}"),
-            AppError::NoCaptions => messages::ERR_NO_CAPTIONS.into(),
-            AppError::Player(PlayerError::MpvMissing) => messages::ERR_MPV_MISSING.into(),
-            AppError::Player(PlayerError::Unsupported) => messages::ERR_PLAYER_UNSUPPORTED.into(),
-            AppError::Player(e) => format!("oynatıcı hatası: {e}"),
-            AppError::Subtitle(e) => format!("altyazı okunamadı: {e}"),
+            | AppError::Audio(AudioError::SignInRequired) => messages::mx().err_yt_sign_in.into(),
+            AppError::Source(e) => messages::err_source_text(e),
+            AppError::NoCaptions => messages::mx().err_no_captions.into(),
+            AppError::Player(PlayerError::MpvMissing) => messages::mx().err_mpv_missing.into(),
+            AppError::Player(PlayerError::Unsupported) => {
+                messages::mx().err_player_unsupported.into()
+            }
+            AppError::Player(e) => messages::err_player_text(e),
+            AppError::Subtitle(e) => messages::err_subtitle_text(e),
             AppError::Model(e) => e.to_string(),
             AppError::Asr(e) => messages::err_asr(&e.to_string()),
             AppError::Audio(e) => messages::err_audio(&e.to_string()),
-            AppError::Io(e) => format!("dosya hatası: {e}"),
+            AppError::Io(e) => messages::err_io(e),
         }
     }
 }
@@ -492,7 +494,7 @@ async fn run_inner(input: &str, opts: RunOptions, deps: &Deps) -> Result<RunRepo
         None
     };
     if kept == Some(true) {
-        eprintln!("{}", messages::INFO_REFRESH_KEPT_PREV);
+        eprintln!("{}", messages::mx().info_refresh_kept_prev);
     }
     let mut report = RunReport {
         video_id: info.id.clone(),
@@ -2421,7 +2423,7 @@ mod tests {
             [
                 &RunEvent::SignInRequired,
                 &RunEvent::Error {
-                    message: messages::ERR_YT_SIGN_IN.into()
+                    message: messages::mx().err_yt_sign_in.into()
                 }
             ]
         );

@@ -25,15 +25,15 @@ pub struct OpenRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LinkError {
-    #[error("{}", messages::ERR_LINK_TOO_LONG)]
+    #[error("{}", messages::mx().err_link_too_long)]
     TooLong,
-    #[error("{}", messages::ERR_LINK_SHAPE)]
+    #[error("{}", messages::mx().err_link_shape)]
     Shape,
     #[error("{}", messages::err_link_param(.0))]
     Param(String),
-    #[error("{}", messages::ERR_LINK_ID)]
+    #[error("{}", messages::mx().err_link_id)]
     BadId,
-    #[error("{}", messages::ERR_LINK_TIME)]
+    #[error("{}", messages::mx().err_link_time)]
     BadTime,
 }
 

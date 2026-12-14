@@ -30,9 +30,9 @@ pub enum CardButton {
 impl CardButton {
     pub(super) fn label(self) -> &'static str {
         match self {
-            CardButton::Pause => text::CARD_PAUSE,
-            CardButton::Resume => text::CARD_RESUME,
-            CardButton::Cancel => text::CARD_CANCEL,
+            CardButton::Pause => text::tx().card_pause,
+            CardButton::Resume => text::tx().card_resume,
+            CardButton::Cancel => text::tx().card_cancel,
         }
     }
 
@@ -50,9 +50,9 @@ impl CardButton {
     /// What the button does, for its tooltip.
     pub(super) fn tip(self) -> &'static str {
         match self {
-            CardButton::Pause => text::CARD_PAUSE_TIP,
-            CardButton::Resume => text::CARD_RESUME_TIP,
-            CardButton::Cancel => text::CARD_CANCEL_TIP,
+            CardButton::Pause => text::tx().card_pause_tip,
+            CardButton::Resume => text::tx().card_resume_tip,
+            CardButton::Cancel => text::tx().card_cancel_tip,
         }
     }
 }
@@ -87,50 +87,50 @@ impl MenuItem {
     pub(super) fn label(self, l: &Listing) -> String {
         match self {
             MenuItem::Resume => text::resume_from(l.position_secs),
-            MenuItem::Restart => text::MENU_RESTART.into(),
-            MenuItem::BackgroundTranslate => text::MENU_BACKGROUND.into(),
-            MenuItem::Retranslate => text::MENU_RETRANSLATE.into(),
-            MenuItem::RewriteWhisper => text::MENU_REWRITE_WHISPER.into(),
-            MenuItem::RestorePrev => text::MENU_RESTORE_PREV.into(),
-            MenuItem::Export => text::MENU_EXPORT.into(),
-            MenuItem::OpenFolder => text::MENU_OPEN_FOLDER.into(),
-            MenuItem::OpenYouTube => text::MENU_YOUTUBE.into(),
-            MenuItem::OpenChannel => text::MENU_CHANNEL.into(),
-            MenuItem::Delete => text::MENU_DELETE.into(),
+            MenuItem::Restart => text::tx().menu_restart.into(),
+            MenuItem::BackgroundTranslate => text::tx().menu_background.into(),
+            MenuItem::Retranslate => text::tx().menu_retranslate.into(),
+            MenuItem::RewriteWhisper => text::tx().menu_rewrite_whisper.into(),
+            MenuItem::RestorePrev => text::tx().menu_restore_prev.into(),
+            MenuItem::Export => text::tx().menu_export.into(),
+            MenuItem::OpenFolder => text::tx().menu_open_folder.into(),
+            MenuItem::OpenYouTube => text::tx().menu_youtube.into(),
+            MenuItem::OpenChannel => text::tx().menu_channel.into(),
+            MenuItem::Delete => text::tx().menu_delete.into(),
         }
     }
 
     /// The fixed name used in the tooltip (`Resume` has a dynamic label).
     pub(super) fn name(self) -> &'static str {
         match self {
-            MenuItem::Resume => text::CARD_RESUME,
-            MenuItem::Restart => text::MENU_RESTART,
-            MenuItem::BackgroundTranslate => text::MENU_BACKGROUND,
-            MenuItem::Retranslate => text::MENU_RETRANSLATE,
-            MenuItem::RewriteWhisper => text::MENU_REWRITE_WHISPER,
-            MenuItem::RestorePrev => text::MENU_RESTORE_PREV,
-            MenuItem::Export => text::MENU_EXPORT,
-            MenuItem::OpenFolder => text::MENU_OPEN_FOLDER,
-            MenuItem::OpenYouTube => text::MENU_YOUTUBE,
-            MenuItem::OpenChannel => text::MENU_CHANNEL,
-            MenuItem::Delete => text::MENU_DELETE,
+            MenuItem::Resume => text::tx().card_resume,
+            MenuItem::Restart => text::tx().menu_restart,
+            MenuItem::BackgroundTranslate => text::tx().menu_background,
+            MenuItem::Retranslate => text::tx().menu_retranslate,
+            MenuItem::RewriteWhisper => text::tx().menu_rewrite_whisper,
+            MenuItem::RestorePrev => text::tx().menu_restore_prev,
+            MenuItem::Export => text::tx().menu_export,
+            MenuItem::OpenFolder => text::tx().menu_open_folder,
+            MenuItem::OpenYouTube => text::tx().menu_youtube,
+            MenuItem::OpenChannel => text::tx().menu_channel,
+            MenuItem::Delete => text::tx().menu_delete,
         }
     }
 
     /// What the entry does (its tooltip).
     pub(super) fn tip(self) -> &'static str {
         match self {
-            MenuItem::Resume => text::MENU_RESUME_TIP,
-            MenuItem::Restart => text::MENU_RESTART_TIP,
-            MenuItem::BackgroundTranslate => text::MENU_BACKGROUND_TIP,
-            MenuItem::Retranslate => text::MENU_RETRANSLATE_TIP,
-            MenuItem::RewriteWhisper => text::MENU_REWRITE_TIP,
-            MenuItem::RestorePrev => text::MENU_RESTORE_TIP,
-            MenuItem::Export => text::MENU_EXPORT_TIP,
-            MenuItem::OpenFolder => text::MENU_OPEN_FOLDER_TIP,
-            MenuItem::OpenYouTube => text::MENU_YOUTUBE_TIP,
-            MenuItem::OpenChannel => text::MENU_CHANNEL_TIP,
-            MenuItem::Delete => text::MENU_DELETE_TIP,
+            MenuItem::Resume => text::tx().menu_resume_tip,
+            MenuItem::Restart => text::tx().menu_restart_tip,
+            MenuItem::BackgroundTranslate => text::tx().menu_background_tip,
+            MenuItem::Retranslate => text::tx().menu_retranslate_tip,
+            MenuItem::RewriteWhisper => text::tx().menu_rewrite_tip,
+            MenuItem::RestorePrev => text::tx().menu_restore_tip,
+            MenuItem::Export => text::tx().menu_export_tip,
+            MenuItem::OpenFolder => text::tx().menu_open_folder_tip,
+            MenuItem::OpenYouTube => text::tx().menu_youtube_tip,
+            MenuItem::OpenChannel => text::tx().menu_channel_tip,
+            MenuItem::Delete => text::tx().menu_delete_tip,
         }
     }
 
@@ -213,9 +213,9 @@ pub fn menu_items(l: &Listing, can_play: bool, target: &str) -> Vec<MenuItem> {
 /// The primary button of the link bar: playing is not possible everywhere.
 pub fn primary_label(can_play: bool) -> &'static str {
     if can_play {
-        text::OPEN
+        text::tx().open
     } else {
-        text::TRANSLATE_ONLY
+        text::tx().translate_only
     }
 }
 
@@ -324,10 +324,10 @@ pub fn export_io_error(e: &std::io::Error) -> String {
         eprintln!("[chevren] export: {e}");
     }
     let why = match e.kind() {
-        ErrorKind::PermissionDenied => text::EXPORT_ERR_DENIED,
-        ErrorKind::NotFound => text::EXPORT_ERR_MISSING,
-        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => text::EXPORT_ERR_FULL,
-        _ => text::ACTION_FAILED,
+        ErrorKind::PermissionDenied => text::tx().export_err_denied,
+        ErrorKind::NotFound => text::tx().export_err_missing,
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => text::tx().export_err_full,
+        _ => text::tx().action_failed,
     };
     text::export_failed(why)
 }
@@ -342,7 +342,7 @@ pub fn export_write(
     srt: &[u8],
 ) -> Result<PathBuf, String> {
     use std::io::Write;
-    let dir = downloads.ok_or_else(|| text::EXPORT_NO_DOWNLOADS.to_string())?;
+    let dir = downloads.ok_or_else(|| text::tx().export_no_downloads.to_string())?;
     for n in 1..=EXPORT_TRIES {
         let path = dir.join(export_name(title, lang, n));
         match std::fs::OpenOptions::new()
@@ -364,7 +364,7 @@ pub fn export_write(
             Err(e) => return Err(export_io_error(&e)),
         }
     }
-    Err(text::export_failed(text::ACTION_FAILED))
+    Err(text::export_failed(text::tx().action_failed))
 }
 
 /// The Downloads folder, when the system has one that exists.
@@ -397,7 +397,7 @@ pub fn row_title(l: &Listing) -> String {
         .as_ref()
         .map(|m| m.title.trim())
         .filter(|s| !s.is_empty())
-        .unwrap_or(text::UNTITLED)
+        .unwrap_or(text::tx().untitled)
         .to_string()
 }
 
@@ -449,7 +449,7 @@ pub(super) struct Notice {
 
 fn with_percent(label: &str, pct: Option<u8>) -> String {
     match pct {
-        Some(n) => format!("{label} · %{n}"),
+        Some(n) => format!("{label} · {}", text::percent(n)),
         None => label.to_string(),
     }
 }
@@ -463,29 +463,29 @@ pub fn card_status(l: &Listing, job: Option<&JobView>, queue_pos: Option<usize>)
     let (text, buttons, kind): (String, &'static [CardButton], StatusKind) = match job {
         Some(j) => match j.state {
             JobState::Running => (
-                with_percent(text::CARD_RUNNING, j.percent),
+                with_percent(text::tx().card_running, j.percent),
                 &[Pause, Cancel],
                 StatusKind::Live,
             ),
             JobState::Queued => (
-                queue_pos.map_or_else(|| text::CARD_QUEUED.to_string(), text::queued_at),
+                queue_pos.map_or_else(|| text::tx().card_queued.to_string(), text::queued_at),
                 &[Pause, Cancel],
                 StatusKind::Neutral,
             ),
             JobState::Paused => (
-                with_percent(text::CARD_PAUSED, j.percent),
+                with_percent(text::tx().card_paused, j.percent),
                 &[Resume, Cancel],
                 StatusKind::Paused,
             ),
             JobState::Cancelled => (
-                with_percent(text::CARD_CANCELLED, j.percent),
+                with_percent(text::tx().card_cancelled, j.percent),
                 &[Resume],
                 StatusKind::Paused,
             ),
             JobState::Failed => {
                 let why = j.error.as_deref().map(str::trim).filter(|e| !e.is_empty());
                 let why: String = why
-                    .unwrap_or(text::JOB_ERR_UNKNOWN)
+                    .unwrap_or(text::tx().job_err_unknown)
                     .lines()
                     .next()
                     .unwrap_or_default()
@@ -496,7 +496,7 @@ pub fn card_status(l: &Listing, job: Option<&JobView>, queue_pos: Option<usize>)
             }
         },
         None if l.langs.is_empty() => (
-            text::STATUS_NOT_TRANSLATED.to_string(),
+            text::tx().status_not_translated.to_string(),
             &[],
             StatusKind::Neutral,
         ),
@@ -504,7 +504,10 @@ pub fn card_status(l: &Listing, job: Option<&JobView>, queue_pos: Option<usize>)
             Some((lang, _)) => {
                 let covered = l.covered_secs.get(lang).copied().unwrap_or(0);
                 (
-                    with_percent(text::CARD_PAUSED, percent(covered, l.duration_secs, false)),
+                    with_percent(
+                        text::tx().card_paused,
+                        percent(covered, l.duration_secs, false),
+                    ),
                     &[Resume],
                     StatusKind::Paused,
                 )
@@ -1002,7 +1005,7 @@ impl Launcher {
         if ok {
             self.reload(ctx);
         } else {
-            self.error = Some(text::ACTION_FAILED.to_string());
+            self.error = Some(text::tx().action_failed.to_string());
         }
     }
 }
@@ -1130,7 +1133,7 @@ mod tests {
         assert!(
             st(jv(JobState::Failed, None, None))
                 .text
-                .contains(text::JOB_ERR_UNKNOWN)
+                .contains(text::tx().job_err_unknown)
         );
         // Complete: ready, nothing to press.
         let done = card_status(&listing(&[("tr", true)], None), None, None);
@@ -1142,7 +1145,7 @@ mod tests {
         let none = card_status(&listing(&[], None), None, None);
         assert_eq!(
             (none.text.as_str(), none.buttons),
-            (text::STATUS_NOT_TRANSLATED, &[][..])
+            (text::tx().status_not_translated, &[][..])
         );
         // Unfinished and without a job: behaves as paused, with its percent.
         let mut part = listing(&[("tr", false)], None);
@@ -1310,7 +1313,7 @@ mod tests {
         // No Downloads folder is an error, never the home directory.
         assert_eq!(
             export_write(None, "t", "tr", b"x"),
-            Err(text::EXPORT_NO_DOWNLOADS.to_string())
+            Err(text::tx().export_no_downloads.to_string())
         );
         let p = export_write(Some(tmp.clone()), "a/b:c", "tr", b"x").unwrap();
         assert_eq!(p.file_name().unwrap(), "a b c.tr.srt");
@@ -1406,7 +1409,7 @@ mod tests {
         }
         assert_eq!(
             export_write(None, "a", "tr", b""),
-            Err(text::EXPORT_NO_DOWNLOADS.to_string())
+            Err(text::tx().export_no_downloads.to_string())
         );
         std::fs::remove_dir_all(&tmp).ok();
     }
@@ -1415,9 +1418,9 @@ mod tests {
     fn export_errors_are_turkish() {
         use std::io::{Error, ErrorKind};
         let denied = export_io_error(&Error::from(ErrorKind::PermissionDenied));
-        assert_eq!(denied, text::export_failed(text::EXPORT_ERR_DENIED));
+        assert_eq!(denied, text::export_failed(text::tx().export_err_denied));
         let other = export_io_error(&Error::other("No space left on device (os error 28)"));
-        assert_eq!(other, text::export_failed(text::ACTION_FAILED));
+        assert_eq!(other, text::export_failed(text::tx().action_failed));
         assert!(!other.contains("os error"));
     }
 

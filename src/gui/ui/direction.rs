@@ -27,7 +27,7 @@ pub fn direction_picker(ui: &mut Ui, t: &Tokens, dir: &mut (String, String), id:
     ui.painter().text(
         pos2(cap.left() + 10.0, cap.center().y),
         Align2::LEFT_CENTER,
-        text::DIR_CAPTION,
+        text::tx().dir_caption,
         medium(13.0),
         t.text3,
     );
@@ -75,9 +75,12 @@ pub fn direction_picker(ui: &mut Ui, t: &Tokens, dir: &mut (String, String), id:
             t.text2,
         );
         let tp = if *side == 0 {
-            Tip::new(text::DIR_FROM_NAME, text::DIR_FROM_TIP.to_string())
+            Tip::new(
+                text::tx().dir_from_name,
+                text::tx().dir_from_tip.to_string(),
+            )
         } else {
-            Tip::new(text::DIR_TO_NAME, text::DIR_TO_TIP.to_string())
+            Tip::new(text::tx().dir_to_name, text::tx().dir_to_tip.to_string())
         };
         tip::attach(ui.ctx(), t, &resp, &tp);
         if resp.clicked() {
@@ -86,7 +89,10 @@ pub fn direction_picker(ui: &mut Ui, t: &Tokens, dir: &mut (String, String), id:
         x = r.right() + 8.0;
     }
     let swap_r = Rect::from_min_size(pos2(row.right() - 10.0 - 36.0, row.top()), vec2(36.0, 36.0));
-    let swap_tip = Tip::new(text::DIR_SWAP_NAME, text::DIR_SWAP_TIP.to_string());
+    let swap_tip = Tip::new(
+        text::tx().dir_swap_name,
+        text::tx().dir_swap_tip.to_string(),
+    );
     if IconBtn::new(ph::ARROWS_LEFT_RIGHT, swap_tip)
         .show_at(ui, t, swap_r, "dir-swap")
         .clicked()
@@ -128,7 +134,10 @@ pub fn direction_picker(ui: &mut Ui, t: &Tokens, dir: &mut (String, String), id:
                     t.accent,
                 );
             }
-            let tp = Tip::new(text::DIR_PICK_TIP_NAME, text::DIR_PICK_TIP.to_string());
+            let tp = Tip::new(
+                text::tx().dir_pick_tip_name,
+                text::tx().dir_pick_tip.to_string(),
+            );
             tip::attach(ui.ctx(), t, &resp, &tp);
             if resp.clicked() {
                 if side == 0 {

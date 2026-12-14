@@ -46,15 +46,27 @@ pub fn sign_in_action(s: &AppSettings, has_profiles: bool) -> SignInAction {
 /// The error line for a block: the plain one, or "the session did not help".
 pub fn sign_in_error_text(session_on: bool) -> &'static str {
     if session_on {
-        text::YT_SESSION_FAILED
+        text::tx().yt_session_failed
     } else {
-        crate::messages::ERR_YT_SIGN_IN
+        crate::messages::mx().err_yt_sign_in
     }
 }
 
-/// Error lines that Settings can fix (the launcher adds an "Ayarlar" button).
+/// The error lines that mean "YouTube wants a sign-in", in both interface
+/// languages: a message made under one language stays recognised after the
+/// language changes.
+pub fn sign_in_texts() -> [&'static str; 4] {
+    [
+        crate::messages::TR.err_yt_sign_in,
+        crate::messages::EN.err_yt_sign_in,
+        text::TR.yt_session_failed,
+        text::EN.yt_session_failed,
+    ]
+}
+
+/// Error lines that Settings can fix (the launcher adds a Settings button).
 pub fn is_sign_in_text(message: &str) -> bool {
-    message == crate::messages::ERR_YT_SIGN_IN || message == text::YT_SESSION_FAILED
+    sign_in_texts().contains(&message)
 }
 
 /// How long a failed embedded load waits for the block check before the
@@ -74,9 +86,9 @@ pub fn event_for_probe(r: &ProbeResult) -> Option<RunEvent> {
 /// One line for the "Dene" result. `Failed` texts are already scrubbed.
 pub fn probe_text(r: &ProbeResult) -> String {
     match r {
-        ProbeResult::Ok => text::YT_PROBE_OK.into(),
-        ProbeResult::SignInRequired => text::YT_PROBE_SIGN_IN.into(),
-        ProbeResult::YtDlpMissing => text::YT_PROBE_YTDLP_MISSING.into(),
+        ProbeResult::Ok => text::tx().yt_probe_ok.into(),
+        ProbeResult::SignInRequired => text::tx().yt_probe_sign_in.into(),
+        ProbeResult::YtDlpMissing => text::tx().yt_probe_ytdlp_missing.into(),
         ProbeResult::Failed(why) => {
             let line = why.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
             let short: String = line.trim().chars().take(140).collect();
@@ -132,12 +144,14 @@ pub fn candidate(
         Kind::Browser => profiles
             .get(selected)
             .map(|p| p.auth.clone())
-            .ok_or(text::SET_YT_NO_PROFILES),
+            .ok_or(text::tx().set_yt_no_profiles),
         Kind::File => {
             let a = YoutubeAuth::CookiesFile {
                 path: PathBuf::from(path.trim()),
             };
-            a.validate().map(|()| a).map_err(|_| text::SET_YT_BAD_PATH)
+            a.validate()
+                .map(|()| a)
+                .map_err(|_| text::tx().set_yt_bad_path)
         }
     }
 }
@@ -276,8 +290,10 @@ impl YoutubeForm {
                     self.probe = Probe::Done(probe_text(&r), ok);
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.probe =
-                        Probe::Done(text::yt_probe_failed(crate::messages::PROBE_FAILED), false);
+                    self.probe = Probe::Done(
+                        text::yt_probe_failed(crate::messages::mx().probe_failed),
+                        false,
+                    );
                 }
                 Err(TryRecvError::Empty) => {}
             }
@@ -295,9 +311,9 @@ impl YoutubeForm {
         ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
                 for (k, name) in [
-                    (Kind::Off, text::SET_YT_OFF),
-                    (Kind::Browser, text::SET_YT_BROWSER),
-                    (Kind::File, text::SET_YT_FILE),
+                    (Kind::Off, text::tx().set_yt_off),
+                    (Kind::Browser, text::tx().set_yt_browser),
+                    (Kind::File, text::tx().set_yt_file),
                 ] {
                     changed |= ui.selectable_value(&mut self.kind, k, name).changed();
                 }
@@ -320,17 +336,17 @@ impl YoutubeForm {
                             });
                     }
                     Profiles::Loaded(_) => {
-                        ui.label(RichText::new(text::SET_YT_NO_PROFILES).color(t.text2));
+                        ui.label(RichText::new(text::tx().set_yt_no_profiles).color(t.text2));
                     }
                     _ => {
-                        ui.label(RichText::new(text::SET_YT_PROFILES_LOADING).color(t.text2));
+                        ui.label(RichText::new(text::tx().set_yt_profiles_loading).color(t.text2));
                     }
                 },
                 Kind::File => {
                     changed |= ui
                         .add(
                             egui::TextEdit::singleline(&mut self.path)
-                                .hint_text(text::SET_YT_PATH_HINT)
+                                .hint_text(text::tx().set_yt_path_hint)
                                 .desired_width(420.0),
                         )
                         .changed();
@@ -361,7 +377,7 @@ impl YoutubeForm {
             if ui
                 .add_enabled(
                     usable.is_some() && !running,
-                    egui::Button::new(text::SET_YT_TEST),
+                    egui::Button::new(text::tx().set_yt_test),
                 )
                 .clicked()
                 && let Some(a) = usable.cloned()
@@ -372,13 +388,15 @@ impl YoutubeForm {
                         .build();
                     match rt {
                         Ok(rt) => rt.block_on(auth::probe(&a)),
-                        Err(_) => ProbeResult::Failed(crate::messages::PROBE_START_FAILED.into()),
+                        Err(_) => {
+                            ProbeResult::Failed(crate::messages::mx().probe_start_failed.into())
+                        }
                     }
                 }));
             }
             let dirty = usable.is_some_and(|a| *a != self.saved);
             if ui
-                .add_enabled(dirty, egui::Button::new(text::SET_YT_SAVE))
+                .add_enabled(dirty, egui::Button::new(text::tx().set_yt_save))
                 .clicked()
             {
                 to_save = usable.cloned();
@@ -387,7 +405,7 @@ impl YoutubeForm {
         // Own line: long texts wrap inside the card instead of widening it.
         match &self.probe {
             Probe::Running(_) => {
-                ui.label(RichText::new(text::SET_YT_TESTING).color(t.text2));
+                ui.label(RichText::new(text::tx().set_yt_testing).color(t.text2));
             }
             Probe::Done(line, ok) => {
                 ui.add(
@@ -537,7 +555,7 @@ impl SignInFlow {
         let (mut yes, mut no) = (false, false);
         let m = egui::Modal::new(egui::Id::new("yt-sign-in")).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(text::section(text::YT_ASK_TITLE));
+            ui.label(text::section(text::tx().yt_ask_title));
             ui.add_space(4.0);
             ui.label(text::yt_ask_body(&label));
             ui.add_space(8.0);
@@ -551,8 +569,8 @@ impl SignInFlow {
                 });
             ui.add_space(16.0);
             ui.horizontal(|ui| {
-                yes = ui.button(text::YT_ASK_YES).clicked();
-                no = ui.button(text::YT_ASK_NO).clicked();
+                yes = ui.button(text::tx().yt_ask_yes).clicked();
+                no = ui.button(text::tx().yt_ask_no).clicked();
             });
         });
         let answer = if yes {
@@ -688,7 +706,7 @@ mod tests {
             ProbeResult::Ok,
             ProbeResult::SignInRequired,
             ProbeResult::YtDlpMissing,
-            ProbeResult::Failed(crate::messages::PROBE_FAILED.into()),
+            ProbeResult::Failed(crate::messages::mx().probe_failed.into()),
         ] {
             assert!(!probe_text(&r).contains('/'));
         }
@@ -704,7 +722,7 @@ mod tests {
         assert_eq!(candidate(Kind::Browser, &list, 0, ""), Ok(zen()));
         assert_eq!(
             candidate(Kind::Browser, &[], 0, ""),
-            Err(text::SET_YT_NO_PROFILES)
+            Err(text::tx().set_yt_no_profiles)
         );
         let abs = if cfg!(windows) {
             r"C:\u\cookies.txt"
@@ -718,7 +736,7 @@ mod tests {
         for bad in ["cookies.txt", "", "/a/../b"] {
             assert_eq!(
                 candidate(Kind::File, &[], 0, bad),
-                Err(text::SET_YT_BAD_PATH)
+                Err(text::tx().set_yt_bad_path)
             );
         }
     }
@@ -751,13 +769,28 @@ mod tests {
         assert_eq!(f.rewrite(RunEvent::FirstSub), RunEvent::FirstSub);
         assert_eq!(
             f.rewrite(err("video yüklenemedi")),
-            err(text::YT_SESSION_FAILED)
+            err(text::tx().yt_session_failed)
         );
         assert_eq!(f.rewrite(err("sonraki")), err("sonraki"));
         f.rewrite_next = Some(false);
-        assert_eq!(f.rewrite(err("x")), err(crate::messages::ERR_YT_SIGN_IN));
-        assert!(is_sign_in_text(crate::messages::ERR_YT_SIGN_IN));
-        assert!(is_sign_in_text(text::YT_SESSION_FAILED));
+        assert_eq!(
+            f.rewrite(err("x")),
+            err(crate::messages::mx().err_yt_sign_in)
+        );
+        assert!(is_sign_in_text(crate::messages::mx().err_yt_sign_in));
+        assert!(is_sign_in_text(text::tx().yt_session_failed));
         assert!(!is_sign_in_text("başka"));
+    }
+
+    #[test]
+    fn sign_in_text_detected_in_both_languages() {
+        assert!(is_sign_in_text(crate::messages::TR.err_yt_sign_in));
+        assert!(is_sign_in_text(crate::messages::EN.err_yt_sign_in));
+        assert!(is_sign_in_text(text::TR.yt_session_failed));
+        assert!(is_sign_in_text(text::EN.yt_session_failed));
+        assert!(!is_sign_in_text("başka bir hata"));
+        // A message made in one language is still recognised in the other.
+        let _g = crate::i18n::test_lock(crate::i18n::Lang::En);
+        assert!(is_sign_in_text(crate::messages::TR.err_yt_sign_in));
     }
 }

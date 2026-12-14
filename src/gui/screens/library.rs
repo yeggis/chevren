@@ -82,18 +82,18 @@ const FILTERS: [Filter; 4] = [Filter::All, Filter::Running, Filter::Ready, Filte
 impl Filter {
     fn label(self) -> &'static str {
         match self {
-            Filter::All => text::FILTER_ALL,
-            Filter::Running => text::FILTER_RUNNING,
-            Filter::Ready => text::FILTER_READY,
-            Filter::Problem => text::FILTER_PROBLEM,
+            Filter::All => text::tx().filter_all,
+            Filter::Running => text::tx().filter_running,
+            Filter::Ready => text::tx().filter_ready,
+            Filter::Problem => text::tx().filter_problem,
         }
     }
     fn what(self) -> &'static str {
         match self {
-            Filter::All => text::FILTER_ALL_TIP,
-            Filter::Running => text::FILTER_RUNNING_TIP,
-            Filter::Ready => text::FILTER_READY_TIP,
-            Filter::Problem => text::FILTER_PROBLEM_TIP,
+            Filter::All => text::tx().filter_all_tip,
+            Filter::Running => text::tx().filter_running_tip,
+            Filter::Ready => text::tx().filter_ready_tip,
+            Filter::Problem => text::tx().filter_problem_tip,
         }
     }
     fn index(self) -> usize {
@@ -315,7 +315,10 @@ fn title_row(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, cw: f32) {
     ui.allocate_ui_with_layout(vec2(cw, 40.0), Layout::left_to_right(Align::Center), |ui| {
         if narrow && l.search_open {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let close = Tip::new(text::SEARCH_CLEAR, text::SEARCH_CLEAR_TIP.to_string());
+            let close = Tip::new(
+                text::tx().search_clear,
+                text::tx().search_clear_tip.to_string(),
+            );
             let w = cw - 40.0 - 8.0;
             let r = search_field(ui, t, &mut l.search, w);
             if l.want_search_focus {
@@ -328,10 +331,13 @@ fn title_row(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, cw: f32) {
             }
             return;
         }
-        ui.label(text::title(text::LIB_TITLE).color(t.text));
+        ui.label(text::title(text::tx().lib_title).color(t.text));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if narrow {
-                let tp = Tip::new(text::SEARCH_TIP_NAME, text::SEARCH_TIP.to_string());
+                let tp = Tip::new(
+                    text::tx().search_tip_name,
+                    text::tx().search_tip.to_string(),
+                );
                 if IconBtn::new(ph::MAGNIFYING_GLASS, tp)
                     .selected(!l.search.is_empty())
                     .show(ui, t)
@@ -352,21 +358,24 @@ fn link_bar(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Optio
     let clip_id = l.clipboard_id();
     let label = primary_label(env.can_play);
     let (icon, what) = if env.can_play {
-        (ph::PLAY, text::WATCH_TIP)
+        (ph::PLAY, text::tx().watch_tip)
     } else {
-        (ph::TRANSLATE, text::TRANSLATE_ONLY_TIP)
+        (ph::TRANSLATE, text::tx().translate_only_tip)
     };
     let split = SplitBtn::new(
         label,
         icon,
         Tip::new(label, what.to_string()).key("Enter"),
-        Tip::new(text::WATCH_OPTIONS, text::WATCH_OPTIONS_TIP.to_string()),
+        Tip::new(
+            text::tx().watch_options,
+            text::tx().watch_options_tip.to_string(),
+        ),
     )
     .open(l.watch_open);
     let out = LinkBar {
         value: &mut l.input,
-        hint: text::URL_HINT,
-        edit_tip: Tip::new(text::LINK_TIP_NAME, text::LINK_TIP.to_string()),
+        hint: text::tx().url_hint,
+        edit_tip: Tip::new(text::tx().link_tip_name, text::tx().link_tip.to_string()),
         cap: Some("Ctrl+V"),
         split,
     }
@@ -432,7 +441,7 @@ fn submit(
     } else if let Some(r) = single::parse_line(&typed) {
         (r.url, r.start_secs)
     } else {
-        l.error = Some(text::BAD_LINK.to_string());
+        l.error = Some(text::tx().bad_link.to_string());
         return None;
     };
     l.input.clear();
@@ -470,9 +479,9 @@ fn watch_menu(
         |m| {
             let label = primary_label(can_play);
             let (icon, what) = if can_play {
-                (ph::PLAY, text::WATCH_TIP)
+                (ph::PLAY, text::tx().watch_tip)
             } else {
-                (ph::TRANSLATE, text::TRANSLATE_ONLY_TIP)
+                (ph::TRANSLATE, text::tx().translate_only_tip)
             };
             if m.item(
                 Some(icon),
@@ -484,12 +493,12 @@ fn watch_menu(
             }
             if can_play {
                 let tp = Tip::new(
-                    text::WATCH_ONLY_TRANSLATE,
-                    text::WATCH_ONLY_TRANSLATE_TIP.to_string(),
+                    text::tx().watch_only_translate,
+                    text::tx().watch_only_translate_tip.to_string(),
                 );
                 if m.item(
                     Some(ph::TRANSLATE),
-                    text::WATCH_ONLY_TRANSLATE,
+                    text::tx().watch_only_translate,
                     tp,
                     Some("Shift+Enter"),
                 ) {
@@ -542,7 +551,7 @@ fn start_row(ui: &mut egui::Ui, t: &Tokens, text_in: &mut String) -> Option<u64>
     p.text(
         pos2(row.left() + 38.0, row.center().y),
         egui::Align2::LEFT_CENTER,
-        text::START_AT,
+        text::tx().start_at,
         crate::gui::ui::medium(14.0),
         t.text,
     );
@@ -562,10 +571,13 @@ fn start_row(ui: &mut egui::Ui, t: &Tokens, text_in: &mut String) -> Option<u64>
                 ui,
                 t,
                 text_in,
-                text::START_FIELD_HINT,
+                text::tx().start_field_hint,
                 None,
                 vec2(84.0, 32.0),
-                Tip::new(text::START_FIELD_NAME, text::START_FIELD_TIP.to_string()),
+                Tip::new(
+                    text::tx().start_field_name,
+                    text::tx().start_field_tip.to_string(),
+                ),
             )
         })
         .inner;
@@ -573,13 +585,13 @@ fn start_row(ui: &mut egui::Ui, t: &Tokens, text_in: &mut String) -> Option<u64>
         pos2(row.right() - 10.0 - btn_w, row.center().y - 18.0),
         vec2(btn_w, 36.0),
     );
-    let mut tp = Tip::new(text::START_GO, text::START_GO_TIP.to_string());
+    let mut tp = Tip::new(text::tx().start_go, text::tx().start_go_tip.to_string());
     if secs.is_none() {
-        tp = tp.disabled(text::START_BAD.to_string());
+        tp = tp.disabled(text::tx().start_bad.to_string());
     }
     let go = ui
         .scope_builder(UiBuilder::new().max_rect(btn_r), |ui| {
-            Btn::new(text::START_GO, tp)
+            Btn::new(text::tx().start_go, tp)
                 .kind(BtnKind::Primary)
                 .enabled(secs.is_some())
                 .show(ui, t)
@@ -602,15 +614,18 @@ fn note(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Option<Li
         // A block Settings can fix: the way there is one click.
         if crate::gui::youtube_ui::is_sign_in_text(e) {
             ui.add_space(4.0);
-            let tp = Tip::new(text::SETTINGS, text::SETTINGS_TIP.to_string());
-            if Btn::new(text::SETTINGS, tp).show(ui, t).clicked() {
+            let tp = Tip::new(text::tx().settings, text::tx().settings_tip.to_string());
+            if Btn::new(text::tx().settings, tp).show(ui, t).clicked() {
                 action = Some(LibraryAction::Settings);
             }
         }
     } else if let Some(id) = clip_id.filter(|_| l.input.trim().is_empty()) {
         ui.add_space(8.0);
-        let line = format!("{}: youtube.com/watch?v={id}", text::CLIPBOARD_OFFER);
-        let tp = Tip::new(text::CLIPBOARD_OFFER, text::CLIPBOARD_TIP.to_string());
+        let line = format!("{}: youtube.com/watch?v={id}", text::tx().clipboard_offer);
+        let tp = Tip::new(
+            text::tx().clipboard_offer,
+            text::tx().clipboard_tip.to_string(),
+        );
         let w = ui.available_width();
         ui.allocate_ui_with_layout(vec2(w, 28.0), Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -625,7 +640,7 @@ fn note(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Option<Li
             if link_text(ui, t, &line, max, tp).clicked() {
                 action = Some(env.open(crate::link::watch_url(&id), 0));
             }
-            key_cap(ui, t, text::CLIPBOARD_ENTER);
+            key_cap(ui, t, text::tx().clipboard_enter);
         });
     }
     action
@@ -679,11 +694,11 @@ fn grid_area(
                     ui,
                     t,
                     ph::WARNING_CIRCLE,
-                    text::LOAD_FAILED_TITLE,
-                    text::LOAD_FAILED_BODY,
+                    text::tx().load_failed_title,
+                    text::tx().load_failed_body,
                     |ui| {
-                        let tp = Tip::new(text::RETRY, text::RETRY_TIP.to_string());
-                        if Btn::new(text::RETRY, tp).show(ui, t).clicked() {
+                        let tp = Tip::new(text::tx().retry, text::tx().retry_tip.to_string());
+                        if Btn::new(text::tx().retry, tp).show(ui, t).clicked() {
                             l.reload(&ui.ctx().clone());
                         }
                     },
@@ -691,16 +706,23 @@ fn grid_area(
             }
             ListState::Ready => {
                 ui.add_space(72.0);
-                empty_state(ui, t, ph::LINK, text::EMPTY_TITLE, text::EMPTY_BODY, |ui| {
-                    key_hints(
-                        ui,
-                        t,
-                        &[
-                            ("Ctrl+V", text::EMPTY_PASTE),
-                            ("Ctrl+,", text::EMPTY_SETTINGS),
-                        ],
-                    );
-                });
+                empty_state(
+                    ui,
+                    t,
+                    ph::LINK,
+                    text::tx().empty_title,
+                    text::tx().empty_body,
+                    |ui| {
+                        key_hints(
+                            ui,
+                            t,
+                            &[
+                                ("Ctrl+V", text::tx().empty_paste),
+                                ("Ctrl+,", text::tx().empty_settings),
+                            ],
+                        );
+                    },
+                );
             }
         }
         return;
@@ -718,8 +740,8 @@ fn grid_area(
             ui,
             t,
             ph::MAGNIFYING_GLASS,
-            text::NO_MATCH_TITLE,
-            text::NO_MATCH_BODY,
+            text::tx().no_match_title,
+            text::tx().no_match_body,
             |_| {},
         );
         return;
@@ -762,7 +784,7 @@ fn card(
         .as_ref()
         .map(|m| m.title.trim())
         .filter(|s| !s.is_empty())
-        .unwrap_or(text::UNTITLED)
+        .unwrap_or(text::tx().untitled)
         .to_string();
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title.clone()));
     let menu_open = l.menu_for.is_some();
@@ -785,7 +807,7 @@ fn card(
     ui.painter().galley(title_rect.min, g, t.text);
     if cut {
         let r = ui.interact(title_rect, ui.id().with(("title", &row.id)), Sense::hover());
-        let tp = Tip::new(text::TITLE_TIP_NAME, title.clone());
+        let tp = Tip::new(text::tx().title_tip_name, title.clone());
         tip::attach(ui.ctx(), t, &r, &tp);
     }
 
@@ -810,14 +832,14 @@ fn card(
         let r = status_chip_max(ui, t, status.kind, &status.text, room);
         let cut = r.rect.width() >= room - 0.5;
         if status.kind == StatusKind::Failed || cut {
-            let tp = Tip::new(text::STATUS_TIP_NAME, status.text.clone());
+            let tp = Tip::new(text::tx().status_tip_name, status.text.clone());
             tip::attach(ui.ctx(), t, &r, &tp);
         }
     });
 
     let mut x = rect.right() - grid::ICON_BTN;
     let menu_rect = Rect::from_min_size(pos2(x, y), vec2(grid::ICON_BTN, grid::ICON_BTN));
-    let more = Tip::new(text::MENU_MORE, text::MENU_MORE_TIP.to_string());
+    let more = Tip::new(text::tx().menu_more, text::tx().menu_more_tip.to_string());
     let menu_resp = IconBtn::new(ph::DOTS_THREE, more)
         .small()
         .selected(l.menu_for.as_deref() == Some(row.id.as_str()))
@@ -878,7 +900,10 @@ fn channel_row(
             let max_w = (at.width() - 28.0).max(0.0);
             match row.channel_url.as_deref() {
                 Some(url) => {
-                    let tp = Tip::new(text::CHANNEL_TIP_NAME, text::CHANNEL_TIP.to_string());
+                    let tp = Tip::new(
+                        text::tx().channel_tip_name,
+                        text::tx().channel_tip.to_string(),
+                    );
                     if link_text(ui, t, name, max_w, tp).clicked() {
                         *action = Some(LibraryAction::OpenUrl(url.to_string()));
                     }
@@ -964,7 +989,7 @@ fn card_menu(
         MenuItem::Delete => *delete_ask = Some(row.id.clone()),
         MenuItem::OpenFolder => {
             if launcher::open_folder(&l.cache.video_dir_of(&row.id)).is_err() {
-                l.error = Some(text::ACTION_FAILED.to_string());
+                l.error = Some(text::tx().action_failed.to_string());
             }
         }
         MenuItem::Export => {
@@ -1002,26 +1027,29 @@ fn delete_dialog(l: &mut Launcher, ctx: &egui::Context, t: &Tokens) -> Option<Li
         ctx,
         t,
         egui::Id::new("confirm-delete"),
-        text::DELETE_TITLE,
+        text::tx().delete_title,
         |ui| {
             ui.label(RichText::new(text::delete_lead(&ask.title)).color(t.text));
             ui.add_space(4.0);
             let body = match (ask.langs.is_empty(), ask.outcome()) {
-                (true, _) => text::DELETE_BODY_RECORD,
-                (false, Some(DeleteWhat::Video)) => text::DELETE_BODY_ALL,
-                (false, _) => text::DELETE_BODY_SOME,
+                (true, _) => text::tx().delete_body_record,
+                (false, Some(DeleteWhat::Video)) => text::tx().delete_body_all,
+                (false, _) => text::tx().delete_body_some,
             };
             ui.label(RichText::new(body).color(t.text2));
             if !ask.langs.is_empty() {
                 ui.add_space(12.0);
                 ui.label(
-                    RichText::new(text::DELETE_WHAT)
+                    RichText::new(text::tx().delete_what)
                         .font(crate::gui::ui::medium(13.0))
                         .color(t.text3),
                 );
                 ui.add_space(4.0);
                 for (code, complete, on) in &mut ask.langs {
-                    let tp = Tip::new(text::DELETE_WHAT, text::DELETE_LANG_TIP.to_string());
+                    let tp = Tip::new(
+                        text::tx().delete_what,
+                        text::tx().delete_lang_tip.to_string(),
+                    );
                     check_row(ui, t, on, &text::delete_lang_row(code, *complete), tp);
                 }
             }
@@ -1030,11 +1058,14 @@ fn delete_dialog(l: &mut Launcher, ctx: &egui::Context, t: &Tokens) -> Option<Li
             let mut out = None;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let mut del = Tip::new(text::DELETE_DIALOG_TIP, text::DELETE_BODY.to_string());
+                let mut del = Tip::new(
+                    text::tx().delete_dialog_tip,
+                    text::tx().delete_body.to_string(),
+                );
                 if !can {
-                    del = del.disabled(text::DELETE_NONE_TIP.to_string());
+                    del = del.disabled(text::tx().delete_none_tip.to_string());
                 }
-                if Btn::new(text::DELETE_CONFIRM, del)
+                if Btn::new(text::tx().delete_confirm, del)
                     .kind(BtnKind::Danger)
                     .enabled(can)
                     .show(ui, t)
@@ -1042,8 +1073,8 @@ fn delete_dialog(l: &mut Launcher, ctx: &egui::Context, t: &Tokens) -> Option<Li
                 {
                     out = Some(DialogResult::Confirm);
                 }
-                let no = Tip::new(text::CANCEL, text::CANCEL_TIP.to_string());
-                if Btn::new(text::CANCEL, no)
+                let no = Tip::new(text::tx().cancel, text::tx().cancel_tip.to_string());
+                if Btn::new(text::tx().cancel, no)
                     .kind(BtnKind::Ghost)
                     .show(ui, t)
                     .clicked()
@@ -1084,15 +1115,18 @@ fn show_notice(l: &mut Launcher, ctx: &egui::Context, t: &Tokens) {
     let (message, folder) = (n.text.clone(), n.folder.clone());
     let act = folder.as_ref().map(|_| {
         (
-            text::EXPORT_FOLDER,
-            Tip::new(text::EXPORT_FOLDER, text::EXPORT_FOLDER_TIP.to_string()),
+            text::tx().export_folder,
+            Tip::new(
+                text::tx().export_folder,
+                text::tx().export_folder_tip.to_string(),
+            ),
         )
     });
     if toast(ctx, t, &message, act) {
         if let Some(f) = folder
             && launcher::open_folder(&f).is_err()
         {
-            l.error = Some(text::ACTION_FAILED.to_string());
+            l.error = Some(text::tx().action_failed.to_string());
         }
         l.notice = None;
     }

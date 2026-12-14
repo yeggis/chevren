@@ -1166,7 +1166,10 @@ fn background_whisper_missing_fails_job() {
     // The question was answered "no", with no model downloaded.
     assert!(!answered.recv_timeout(PATIENCE).unwrap());
     let job = s.jobs().into_iter().find(|j| j.video_id == A).unwrap();
-    assert_eq!(job.error.as_deref(), Some(text::JOB_ERR_WHISPER_MISSING));
+    assert_eq!(
+        job.error.as_deref(),
+        Some(text::tx().job_err_whisper_missing)
+    );
     assert_eq!(
         rig.cache
             .read_meta(A)
@@ -1645,7 +1648,7 @@ fn failed_delete_keeps_the_job_as_failed() {
     assert_eq!(s.take_deleted(), [(A.to_string(), false)]);
     let job = s.jobs().into_iter().find(|j| j.video_id == A).unwrap();
     assert_eq!(job.state, JobState::Failed);
-    assert_eq!(job.error.as_deref(), Some(text::JOB_ERR_DELETE));
+    assert_eq!(job.error.as_deref(), Some(text::tx().job_err_delete));
     drop(engine);
 }
 
@@ -1712,7 +1715,7 @@ fn enqueue_without_video_id_reports_error() {
     });
     s.flush();
     assert!(s.jobs().is_empty());
-    assert_eq!(s.take_notices(), [text::ENQUEUE_NO_ID.to_string()]);
+    assert_eq!(s.take_notices(), [text::tx().enqueue_no_id.to_string()]);
     assert!(s.take_notices().is_empty());
 }
 
