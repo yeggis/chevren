@@ -249,9 +249,9 @@ Keys: Space / K play-pause, Left / Right 5 s, J / L 10 s, Up / Down volume, M mu
 
 ### Settings
 
-Open with the **Settings** button in the sidebar, or Ctrl+, ; Esc goes back. Seven pages:
+Open with the **Settings** button in the sidebar, or Ctrl+, ; Esc goes back. The categories are a list on the left (wrapped chips above the content under 1300 px); **Advanced** is still empty. Pages:
 
-- **Connections:** Gemini keys are listed masked (last four characters at most); add one with **Try** first (the free model-list call, no quota), delete asks first. Ollama: the address (default `localhost:11434`), the installed models, and **Use** to add one. If only `config.toml` has connections, the page says so and offers **Move to the app**, which copies them into `app.toml` (`config.toml` is never touched); a line always says which file is in effect (`app.toml` wins when it has connections).
+- **Connections:** Gemini keys are listed masked (last four characters at most); a line under each says today's request count; the key field hides what you type, and **Try** (the free model-list call, no quota) comes before **Add**; delete asks first. Ollama: the address (default `localhost:11434`), the installed models, and **Use** to add one. If only `config.toml` has connections, the page says so and offers **Move to the app**, which copies them into `app.toml` (`config.toml` is never touched); a line always says which file is in effect (`app.toml` wins when it has connections).
 - **Model order:** connections and models with up/down; each model shows its measured translation score (labelled "measured", from `assets/model-quality.json`). Scores appear nowhere else.
 - **Speech recognition:** the Whisper models with size, install state, **Download** (progress from the partial file size) and **Delete** (asks first).
 - **Cache:** total size, open the folder, **Clear cache** (asks first; speech models stay).

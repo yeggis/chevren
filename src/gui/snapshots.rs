@@ -10,9 +10,9 @@ use egui_kittest::Harness;
 
 use super::launcher::{DeleteAsk, Launcher, ListState};
 use super::screens::library::{self, Env};
+use super::screens::settings::{Downloads, Ollama, SettingsCtx, SettingsScreen, SettingsSection};
 use super::screens::{jobs, quota};
 use super::session::JobView;
-use super::settings::{Downloads, Settings};
 use super::shell::{self, QuotaSummary, ShellState};
 use super::theme;
 use crate::cache::{JobState, Listing, Meta};
@@ -32,14 +32,16 @@ enum Mode {
     Jobs,
     /// The Kota page with fake usage.
     Quota,
-    /// The old settings page inside the new shell.
-    ShellSettings,
+    /// Settings, Connections category (two keys, three local models).
+    SettingsConnections,
+    /// Settings, Model order category.
+    SettingsOrder,
     /// Library over a bright test pattern with the window background at 60 %.
     Alpha60,
 }
 
 /// File-name stem of each snapshot state: `<screen>-<state>`.
-const STATES: [(&str, Mode); 10] = [
+const STATES: [(&str, Mode); 11] = [
     ("library-default", Mode::Default),
     ("library-empty", Mode::Empty),
     ("library-loading", Mode::Loading),
@@ -48,7 +50,8 @@ const STATES: [(&str, Mode); 10] = [
     ("library-delete", Mode::Delete),
     ("jobs-default", Mode::Jobs),
     ("quota-default", Mode::Quota),
-    ("shell-settings", Mode::ShellSettings),
+    ("settings-connections", Mode::SettingsConnections),
+    ("settings-order", Mode::SettingsOrder),
     ("library-default-alpha60", Mode::Alpha60),
 ];
 
@@ -354,6 +357,40 @@ fn rows() -> (Vec<Listing>, Vec<JobView>) {
     (rows, jobs)
 }
 
+const SNAP_KEYS: [&str; 2] = [
+    "AIzaSyFAKEFAKEFAKEFAKEFAKEk3Fq",
+    "AIzaSyFAKEFAKEFAKEFAKEFAKE9wLm",
+];
+
+/// Two fake keys and one local model, written where the page reads them.
+fn seed_settings(dir: &std::path::Path) {
+    let toml = format!(
+        "[[engines]]\nkind = \"gemini\"\nmodels = [\"gemini-3.5-flash-lite\"]\napi_keys = [\"{}\", \"{}\"]\n\n[[engines]]\nkind = \"openai_compat\"\nbase_url = \"http://localhost:11434/v1\"\nmodels = [\"gemma4:e4b\"]\n",
+        SNAP_KEYS[0], SNAP_KEYS[1]
+    );
+    std::fs::write(dir.join("app.toml"), toml).expect("seed app.toml");
+}
+
+/// Request counts: 88 today for the first key, none for the second.
+fn settings_usage() -> crate::usage::UsageReport {
+    use crate::translate::limit::key_hash;
+    let mut r = fake_usage();
+    r.models.clear();
+    r.models.push(crate::usage::ModelUsage {
+        engine: "gemini".into(),
+        profile: "cloud".into(),
+        model: "gemini-3.5-flash-lite".into(),
+        key: key_hash(SNAP_KEYS[0]),
+        used: Some(88),
+        rpd: Some(500),
+        rpm: Some(15),
+        remaining: Some(412),
+        exhausted: false,
+        quality: None,
+    });
+    r
+}
+
 #[test]
 #[ignore = "needs a GPU/Vulkan adapter; run explicitly"]
 fn ui_snapshots() {
@@ -387,7 +424,7 @@ fn ui_snapshots() {
                 }
                 let scratch = scratch.clone();
                 let mut launcher: Option<Launcher> = None;
-                let mut settings: Option<Settings> = None;
+                let mut settings: Option<SettingsScreen> = None;
                 let mut downloads = Downloads::default();
                 let mut installed = false;
                 let mut shell_state = ShellState::default();
@@ -452,7 +489,9 @@ fn ui_snapshots() {
                         shell_state.route = match mode {
                             Mode::Jobs => shell::Route::Jobs,
                             Mode::Quota => shell::Route::Quota,
-                            Mode::ShellSettings => shell::Route::Settings,
+                            Mode::SettingsConnections | Mode::SettingsOrder => {
+                                shell::Route::Settings
+                            }
                             _ => shell::Route::Library,
                         };
                         shell::show(&ctx, &tokens, &mut shell_state, 2, quota);
@@ -473,17 +512,31 @@ fn ui_snapshots() {
                                 let usage = fake_usage();
                                 panel().show(&ctx, |ui| quota::show(ui, &tokens, Some(&usage)));
                             }
-                            Mode::ShellSettings => {
+                            Mode::SettingsConnections | Mode::SettingsOrder => {
                                 let page = settings.get_or_insert_with(|| {
-                                    let mut s = Settings::new(
+                                    seed_settings(&scratch);
+                                    let mut s = SettingsScreen::new(
                                         scratch.join("config.toml"),
                                         scratch.join("cache"),
                                     );
                                     s.entered();
+                                    s.ollama = Ollama::Found(vec![
+                                        "gemma4:e4b".to_string(),
+                                        "qwen3:8b".to_string(),
+                                        "translategemma:4b".to_string(),
+                                    ]);
+                                    if mode == Mode::SettingsOrder {
+                                        s.section = SettingsSection::Order;
+                                    }
                                     s
                                 });
+                                let usage = settings_usage();
                                 panel().show(&ctx, |ui| {
-                                    page.show(ui, &tokens, &mut downloads);
+                                    let mut sc = SettingsCtx {
+                                        downloads: &mut downloads,
+                                        usage: Some(&usage),
+                                    };
+                                    page.show(ui, &tokens, &mut sc);
                                 });
                             }
                             _ => {

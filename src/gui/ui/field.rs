@@ -25,6 +25,32 @@ pub fn field(
     size: Vec2,
     tip: Tip,
 ) -> Response {
+    field_inner(ui, t, value, hint, icon, size, tip, false)
+}
+
+/// Like [`field`], but the typed text is hidden (an API key).
+pub fn secret_field(
+    ui: &mut Ui,
+    t: &Tokens,
+    value: &mut String,
+    hint: &str,
+    size: Vec2,
+    tip: Tip,
+) -> Response {
+    field_inner(ui, t, value, hint, None, size, tip, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn field_inner(
+    ui: &mut Ui,
+    t: &Tokens,
+    value: &mut String,
+    hint: &str,
+    icon: Option<&'static str>,
+    size: Vec2,
+    tip: Tip,
+    secret: bool,
+) -> Response {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let frame = ui.painter().add(Shape::Noop);
     let lead = if icon.is_some() {
@@ -45,7 +71,7 @@ pub fn field(
         pos2(rect.left() + lead, rect.top()),
         pos2(rect.right() - 12.0, rect.bottom()),
     );
-    let resp = field_edit(ui, t, value, hint, inner);
+    let resp = field_edit(ui, t, value, hint, inner, secret);
     let stroke = if resp.has_focus() { t.accent } else { t.line };
     ui.painter().set(
         frame,
@@ -71,11 +97,13 @@ pub(super) fn field_edit(
     value: &mut String,
     hint: &str,
     inner: egui::Rect,
+    secret: bool,
 ) -> Response {
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
         ui.add_sized(
             inner.size(),
             TextEdit::singleline(value)
+                .password(secret)
                 .hint_text(egui::RichText::new(hint).font(medium(14.0)).color(t.text3))
                 .font(egui::FontId::new(
                     14.0,

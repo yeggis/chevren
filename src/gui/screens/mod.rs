@@ -3,6 +3,7 @@
 pub mod jobs;
 pub mod library;
 pub mod quota;
+pub mod settings;
 
 #[cfg(test)]
 mod tests {

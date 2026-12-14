@@ -79,6 +79,14 @@ impl Btn {
         self
     }
 
+    /// Width a button with this label takes (for rows that right-align it).
+    pub fn width_of(ui: &Ui, label: &str, with_icon: bool) -> f32 {
+        let g = ui
+            .painter()
+            .layout_no_wrap(label.to_string(), medium(14.0), egui::Color32::WHITE);
+        g.size().x + if with_icon { 18.0 + 8.0 } else { 0.0 } + 28.0
+    }
+
     pub fn show(self, ui: &mut Ui, t: &Tokens) -> Response {
         let font = medium(14.0);
         let (_, _, fg0, _) = colours(t, self.kind, self.enabled);

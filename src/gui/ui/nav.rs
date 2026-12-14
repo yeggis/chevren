@@ -104,6 +104,26 @@ impl NavItem {
     }
 }
 
+/// A text-only row of a vertical list (the settings categories): 40 px, the
+/// selected one tinted with the accent.
+pub fn list_nav_item(ui: &mut Ui, t: &Tokens, label: &str, selected: bool, tip: Tip) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), NAV_H), Sense::click());
+    let hov = anim(ui.ctx(), resp.id, resp.hovered(), T_SELECT);
+    let sel = anim(ui.ctx(), resp.id.with("sel"), selected, T_SELECT);
+    let base = mix(egui::Color32::TRANSPARENT, t.raised, sel);
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(RADIUS), mix(base, t.hover, hov));
+    p.text(
+        pos2(rect.left() + 12.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        medium(14.0),
+        mix(t.text2, t.text, sel),
+    );
+    tip::attach(ui.ctx(), t, &resp, &tip);
+    resp
+}
+
 /// Footer card of the wide sidebar: model, thin bar, one line of numbers.
 /// `frac` is the share left (`None`: no bar).
 pub fn quota_card(

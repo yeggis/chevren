@@ -251,6 +251,36 @@ pub fn set_model_del_title(name: &str) -> String {
     }
 }
 
+/// "Bulundu · 3 model".
+pub fn set_found_n(n: usize) -> String {
+    match lang() {
+        Lang::Tr => format!("Bulundu · {n} model"),
+        Lang::En => format!("Found · {n} {}", plural(n, "model", "models")),
+    }
+}
+
+/// Status line of a saved key: only what the request counter knows.
+pub fn set_key_status(used: Option<u32>, exhausted: bool) -> String {
+    match (lang(), used, exhausted) {
+        (Lang::Tr, _, true) => "Günlük hak doldu".to_string(),
+        (Lang::En, _, true) => "Daily allowance used up".to_string(),
+        (Lang::Tr, Some(n), _) if n > 0 => format!("Bugün {n} istek"),
+        (Lang::En, Some(n), _) if n > 0 => {
+            format!("{n} {} today", plural(n as usize, "request", "requests"))
+        }
+        (Lang::Tr, _, _) => "Bugün istek yok".to_string(),
+        (Lang::En, _, _) => "No requests today".to_string(),
+    }
+}
+
+/// Tooltip of a settings category.
+pub fn set_nav_tip(label: &str) -> String {
+    match lang() {
+        Lang::Tr => format!("{label} ayarlarını göster"),
+        Lang::En => format!("Show the {label} settings"),
+    }
+}
+
 // YouTube session (settings and the one-time question).
 pub fn yt_probe_failed(why: &str) -> String {
     match lang() {
@@ -641,6 +671,28 @@ texts! {
     set_cache: "Önbellek", "Cache";
     set_playback: "Oynatma", "Playback";
     set_look: "Görünüm", "Appearance";
+    set_advanced: "Gelişmiş", "Advanced";
+    set_ui_lang_help: "Menüler ve mesajlar bu dilde görünür", "Menus and messages appear in this language";
+    set_tip_cancel: "Vazgeçer; hiçbir şey silinmez", "Cancels; nothing is deleted";
+    set_gemini_help: "Bulutta çeviri için. Google AI Studio'dan ücretsiz alınır; birden çok anahtar eklersen sırayla kullanılır.", "For cloud translation. Free from Google AI Studio; with several keys they are used in turn.";
+    set_ollama_title: "Ollama · bu bilgisayarda", "Ollama · on this computer";
+    set_ollama_help: "İnternetsiz çeviri. Ollama açıksa modeller kendiliğinden bulunur.", "Offline translation. When Ollama is running, its models are found automatically.";
+    set_key_hint: "Yeni anahtarı yapıştır", "Paste a new key";
+    set_key_field_tip: "Anahtar yazarken gizlenir, ekranda hep maskeli görünür ve günlüğe yazılmaz", "The key is hidden while you type, always shown masked and never written to the log";
+    set_rescan: "Yeniden ara", "Search again";
+    set_rescan_tip: "Ollama'yı bu adreste yeniden arar", "Looks for Ollama at this address again";
+    set_ollama_notfound: "Bulunamadı", "Not found";
+    set_ollama_url_tip: "Ollama'nın çalıştığı adres", "The address Ollama is running at";
+    set_tip_key_delete: "Anahtarı bu bilgisayardan kaldırır", "Removes the key from this computer";
+    set_tip_try: "Anahtarı Google'a sorarak dener; eklemez", "Checks the key with Google; does not add it";
+    set_tip_add: "Denenen anahtarı listeye ekler", "Adds the tested key to the list";
+    set_tip_use: "Bu modeli çeviri sırasına ekler", "Adds this model to the translation order";
+    set_tip_unuse: "Bu modeli çeviri sırasından çıkarır", "Takes this model out of the translation order";
+    set_tip_up: "Çeviri sırasında bir yukarı alır", "Moves it one place up in the translation order";
+    set_tip_down: "Çeviri sırasında bir aşağı alır", "Moves it one place down in the translation order";
+    set_tip_move: "app.toml'a kopyalar; config.toml'a dokunmaz", "Copies them to app.toml; config.toml is not touched";
+    set_conn_footer_app: "Bağlantılar app.toml'da saklanır (yalnız senin okuyabildiğin dosya).", "Connections are stored in app.toml (a file only you can read).";
+    set_section_pending: "Bu bölüm bir sonraki adımda yenileniyor.", "This section is being redone in a later step.";
     set_save_failed: "Ayar dosyası yazılamadı.", "The settings file could not be written.";
     set_action_failed: "İşlem yapılamadı.", "The action failed.";
     set_in_effect_app: "Geçerli bağlantılar: app.toml", "Connections in effect: app.toml";

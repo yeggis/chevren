@@ -32,11 +32,11 @@ pub use chip::{STATUS_CHIP_H, StatusKind, chip, chip_width, status_chip, status_
 pub use dialog::{DialogResult, dialog};
 pub use direction::direction_picker;
 pub use empty::{empty_state, key_cap, key_hints};
-pub use field::{field, search_field};
+pub use field::{field, search_field, secret_field};
 pub use link::link_text;
 pub use linkbar::{BAR_H, LinkBar};
 pub use menu::{Menu, menu_rect};
-pub use nav::{NavItem, quota_card, quota_ring};
+pub use nav::{NavItem, list_nav_item, quota_card, quota_ring};
 pub use progress::progress_bar;
 pub use segmented::segmented;
 pub use split::SplitBtn;

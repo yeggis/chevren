@@ -249,9 +249,9 @@ Tuşlar: Boşluk / K oynat-duraklat, Sol / Sağ 5 sn, J / L 10 sn, Yukarı / Aş
 
 ### Ayarlar
 
-Kenar çubuğundaki **Ayarlar** düğmesiyle ya da Ctrl+, ile açılır; Esc geri döner. Yedi sayfa:
+Kenar çubuğundaki **Ayarlar** düğmesiyle ya da Ctrl+, ile açılır; Esc geri döner. Kategoriler solda bir liste (1300 px'ten darsa içeriğin üstünde sarılı çipler); **Gelişmiş** henüz boş. Sayfalar:
 
-- **Bağlantılar:** Gemini anahtarları maskeli listelenir (en çok son dört karakter); eklemeden önce **Dene** (kota yemeyen model listesi çağrısı), silmeden önce sorulur. Ollama: adres (varsayılan `localhost:11434`), yüklü modeller ve eklemek için **Kullan**. Bağlantılar yalnız `config.toml`'daysa sayfa bunu söyler ve **Uygulamaya taşı** sunar; bu, bağlantıları `app.toml`'a kopyalar (`config.toml`'a dokunulmaz). Hangi dosyanın geçerli olduğu hep bir satırda yazar (bağlantısı varsa `app.toml` kazanır).
+- **Bağlantılar:** Gemini anahtarları maskeli listelenir (en çok son dört karakter); her birinin altında bugünkü istek sayısı yazar; anahtar alanı yazdığını gizler, **Ekle**'den önce **Dene** (kota yemeyen model listesi çağrısı) gelir, silmeden önce sorulur. Ollama: adres (varsayılan `localhost:11434`), yüklü modeller ve eklemek için **Kullan**. Bağlantılar yalnız `config.toml`'daysa sayfa bunu söyler ve **Uygulamaya taşı** sunar; bu, bağlantıları `app.toml`'a kopyalar (`config.toml`'a dokunulmaz). Hangi dosyanın geçerli olduğu hep bir satırda yazar (bağlantısı varsa `app.toml` kazanır).
 - **Model sırası:** bağlantılar ve modeller yukarı/aşağı ile sıralanır; her modelde ölçülmüş çeviri puanı ("ölçüm" etiketiyle, `assets/model-quality.json`) görünür. Puanlar başka hiçbir yerde gösterilmez.
 - **Konuşma tanıma:** Whisper modelleri; boyut, kurulu mu, **İndir** (ilerleme kısmi dosya boyutundan) ve **Sil** (önce sorar).
 - **Önbellek:** toplam boyut, klasörü aç, **Önbelleği temizle** (önce sorar; konuşma modelleri kalır).

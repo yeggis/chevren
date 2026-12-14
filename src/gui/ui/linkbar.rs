@@ -68,7 +68,7 @@ impl LinkBar<'_> {
             pos2(rect.left() + 16.0 + 18.0 + 10.0, rect.top()),
             pos2(right.max(rect.left() + 60.0), rect.bottom()),
         );
-        let edit = field_edit(ui, t, self.value, self.hint, inner);
+        let edit = field_edit(ui, t, self.value, self.hint, inner, false);
         tip::attach(ui.ctx(), t, &edit, &self.edit_tip);
         let stroke = if edit.has_focus() { t.accent } else { t.line };
         ui.painter().set(

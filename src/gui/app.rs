@@ -16,8 +16,8 @@ use super::player_ui::{Cmd, Env, Media, PlayerUi, models_from_config, overlay_as
 use super::screens::jobs as jobs_screen;
 use super::screens::library::{self, LibraryAction};
 use super::screens::quota as quota_screen;
+use super::screens::settings::{self, SettingsAction, SettingsCtx, SettingsScreen};
 use super::session::{Command, PlayerCommand, Session, embedded_deps, gui_socket_path};
-use super::settings::{self, Settings};
 use super::shell::{self, QuotaSummary, Route, ShellState};
 use super::single::{self, Forwarded, Listen};
 use super::video::EmbeddedMpv;
@@ -126,7 +126,7 @@ struct GuiApp {
     /// Shown instead of the launcher until a way to translate is set (or skipped).
     first_run: Option<FirstRun>,
     /// The settings page, while it is open.
-    settings: Option<Settings>,
+    settings: Option<SettingsScreen>,
     /// Sidebar route (library, jobs, quota, settings).
     shell: ShellState,
     /// The sidebar footer's numbers, read now and then.
@@ -1240,19 +1240,23 @@ impl GuiApp {
         let cache_root = Cache::default_root();
         let page = self
             .settings
-            .get_or_insert_with(|| Settings::new(self.config_path.clone(), cache_root));
+            .get_or_insert_with(|| SettingsScreen::new(self.config_path.clone(), cache_root));
         page.entered();
     }
 
     /// The settings page; Esc or its back button returns to the launcher.
     fn settings_screen(&mut self, ctx: &egui::Context) {
         let t = self.tokens;
-        let mut outcome = settings::Outcome::Stay;
+        let mut outcome = None;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg))
             .show(ctx, |ui| {
                 if let Some(page) = &mut self.settings {
-                    outcome = page.show(ui, &t, &mut self.downloads);
+                    let mut sc = SettingsCtx {
+                        downloads: &mut self.downloads,
+                        usage: self.usage.as_ref(),
+                    };
+                    outcome = page.show(ui, &t, &mut sc);
                     if page.take_clear_request() {
                         match &self.session {
                             Some(s) => s.send(Command::ClearCache),
@@ -1262,9 +1266,9 @@ impl GuiApp {
                 }
             });
         match outcome {
-            settings::Outcome::Stay => {}
-            settings::Outcome::Changed => self.apply_settings(ctx),
-            settings::Outcome::Back => {
+            None => {}
+            Some(SettingsAction::Changed) => self.apply_settings(ctx),
+            Some(SettingsAction::Back) => {
                 // A change made on the last frame (or a direction typed just
                 // before leaving) still counts.
                 self.apply_settings(ctx);
