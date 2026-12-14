@@ -315,6 +315,47 @@ pub fn yt_ask_body(label: &str) -> String {
     }
 }
 
+// YouTube session page.
+/// "Bu bilgisayarda bulunanlar (n)".
+pub fn yt_found(n: usize) -> String {
+    match lang() {
+        Lang::Tr => format!("Bu bilgisayarda bulunanlar ({n})"),
+        Lang::En => format!("Found on this computer ({n})"),
+    }
+}
+/// "Firefox ailesi · profil: Default".
+pub fn yt_detail_profile(family: &str, profile: &str) -> String {
+    match lang() {
+        Lang::Tr => format!("{family} · profil: {profile}"),
+        Lang::En => format!("{family} · profile: {profile}"),
+    }
+}
+/// "Firefox ailesi · 2 profil".
+pub fn yt_detail_count(family: &str, n: usize) -> String {
+    match lang() {
+        Lang::Tr => format!("{family} · {n} profil"),
+        Lang::En => format!("{family} · {n} {}", plural(n, "profile", "profiles")),
+    }
+}
+/// "2 dk önce denendi" for a trial `secs` seconds ago.
+pub fn yt_tried_ago(secs: u64) -> String {
+    let (m, h, d) = (secs / 60, secs / 3600, secs / 86_400);
+    match lang() {
+        Lang::Tr => match secs {
+            0..=59 => "az önce denendi".to_string(),
+            60..=3599 => format!("{m} dk önce denendi"),
+            3600..=86_399 => format!("{h} sa önce denendi"),
+            _ => format!("{d} gün önce denendi"),
+        },
+        Lang::En => match secs {
+            0..=59 => "tried just now".to_string(),
+            60..=3599 => format!("tried {m} min ago"),
+            3600..=86_399 => format!("tried {h} h ago"),
+            _ => format!("tried {d} d ago"),
+        },
+    }
+}
+
 // Jobs screen.
 pub fn jobs_help(running: usize, queued: usize) -> String {
     let tail = tx().jobs_help_tail;
@@ -771,10 +812,7 @@ texts! {
     set_ui_lang_tr: "Türkçe", "Türkçe";
     set_ui_lang_en: "English", "English";
     set_youtube: "YouTube oturumu", "YouTube session";
-    set_yt_note: "YouTube bazı videolarda giriş ister. Tarayıcında açık oturumu kullanırsan video açılır. Çerezler okunmaz, kopyalanmaz; yalnız yt-dlp ve mpv'ye hangi tarayıcı olduğu söylenir.", "YouTube asks for a sign-in on some videos. If you use the session already open in your browser, the video opens. Cookies are not read or copied; yt-dlp and mpv are only told which browser it is.";
     set_yt_off: "Kapalı", "Off";
-    set_yt_browser: "Tarayıcıdan al", "Take from a browser";
-    set_yt_file: "cookies.txt dosyası", "cookies.txt file";
     set_yt_profiles_loading: "Tarayıcılar aranıyor…", "Looking for browsers…";
     set_yt_no_profiles: "Tarayıcı oturumu bulunamadı.", "No browser session found.";
     set_yt_path_hint: "/tam/yol/cookies.txt", "/full/path/cookies.txt";
@@ -783,6 +821,30 @@ texts! {
     set_yt_testing: "Deneniyor…", "Testing…";
     set_yt_save: "Kaydet", "Save";
     set_yt_saved: "YouTube oturumu kaydedildi.", "YouTube session saved.";
+    set_yt_help: "YouTube “bot değilim” dediğinde senin tarayıcındaki oturum kullanılır. chevren çerezleri okumaz, kopyalamaz; yalnız yt-dlp'ye hangi tarayıcı olduğunu söyler.", "When YouTube asks you to prove you are not a bot, the session in your browser is used. chevren does not read or copy cookies; it only tells yt-dlp which browser it is.";
+    set_yt_family_chromium: "Chromium ailesi", "Chromium family";
+    set_yt_family_firefox: "Firefox ailesi", "Firefox family";
+    set_yt_radio_name: "Oturum", "Session";
+    set_yt_radio_tip: "Bu tarayıcının oturumunu kullanır.", "Uses this browser's session.";
+    set_yt_test_tip: "Bu oturumla YouTube'a kısa bir istek yapar.", "Makes one short request to YouTube with this session.";
+    set_yt_profile: "Profil", "Profile";
+    set_yt_profile_tip_name: "Profil seç", "Choose a profile";
+    set_yt_profile_tip: "Bu tarayıcının hangi profilini kullanacağını seçer.", "Chooses which profile of this browser is used.";
+    set_yt_untested: "Bu tarayıcıyla henüz denenmedi; Dene ile bir kez yokla.", "Not tried with this browser yet; use Test to try it once.";
+    set_yt_other_title: "Listede yok mu?", "Not in the list?";
+    set_yt_other_help: "Başka bir tarayıcı (Flatpak, Snap, taşınabilir kurulum): profil klasörünün yolunu yaz, ailesini biz anlarız.", "Another browser (Flatpak, Snap, portable install): type the path of its profile folder and we work out the family.";
+    set_yt_folder_hint: "/tam/yol/profil-klasörü", "/full/path/profile-folder";
+    set_yt_folder_name: "Profil klasörü", "Profile folder";
+    set_yt_folder_tip: "Tarayıcının profil klasörünün tam yolu. İçindeki dosyalar açılmaz; yalnız çerez dosyasının var olduğuna bakılır.", "The full path of the browser's profile folder. Its files are not opened; only the presence of the cookie file is checked.";
+    set_yt_add: "Ekle", "Add";
+    set_yt_add_tip: "Klasörü listeye ekler ve oturumu olarak seçer.", "Adds the folder to the list and selects it as the session.";
+    set_yt_file_title: "cookies.txt dosyası", "cookies.txt file";
+    set_yt_file_help: "Tarayıcıdan dışa aktardığın bir çerez dosyası. İçeriğini açmayız; yalnız yolunu veririz.", "A cookie file you exported from a browser. We do not open it; only its path is handed over.";
+    set_yt_file_name: "Çerez dosyası", "Cookie file";
+    set_yt_file_tip: "cookies.txt dosyasının tam yolu.", "The full path of the cookies.txt file.";
+    set_yt_off_help: "Oturum kullanılmaz; YouTube engellerse kartta “YouTube giriş istiyor” görünür.", "No session is used; if YouTube blocks, the card shows “YouTube asks for a sign-in”.";
+    yt_chip_failed: "Çalışmadı", "Did not work";
+    yt_cookie_locked: "Tarayıcıyı kapatıp yeniden dene", "Close the browser and try again";
     set_playback_help: "Pano, oynatıcı ve çeviri yönü.", "Clipboard, player and translation direction.";
     set_look_help: "Tema, dil ve hareket.", "Theme, language and motion.";
     set_adv_help: "Komut satırındaki her şey burada da var.", "Everything on the command line is here too.";

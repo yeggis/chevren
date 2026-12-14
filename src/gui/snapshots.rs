@@ -17,6 +17,7 @@ use super::screens::{jobs, quota};
 use super::session::JobView;
 use super::shell::{self, QuotaSummary, ShellState};
 use super::theme;
+use super::youtube_ui::{Attempt, YoutubeForm};
 use crate::cache::{JobState, Listing, Meta};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -42,6 +43,8 @@ enum Mode {
     SettingsSpeech,
     /// Settings, Speech recognition category on a machine without a GPU.
     SettingsSpeechWeak,
+    /// Settings, YouTube session category (fake browser list, trials, a refused folder).
+    SettingsYoutube,
     /// Settings, Playback category.
     SettingsPlayback,
     /// Settings, Appearance category.
@@ -59,7 +62,7 @@ enum Mode {
 }
 
 /// File-name stem of each snapshot state: `<screen>-<state>`.
-const STATES: [(&str, Mode); 19] = [
+const STATES: [(&str, Mode); 20] = [
     ("library-default", Mode::Default),
     ("library-empty", Mode::Empty),
     ("library-loading", Mode::Loading),
@@ -72,6 +75,7 @@ const STATES: [(&str, Mode); 19] = [
     ("settings-order", Mode::SettingsOrder),
     ("settings-speech", Mode::SettingsSpeech),
     ("settings-speech-weak", Mode::SettingsSpeechWeak),
+    ("settings-youtube", Mode::SettingsYoutube),
     ("settings-playback", Mode::SettingsPlayback),
     ("settings-look", Mode::SettingsLook),
     ("settings-look-light", Mode::SettingsLookLight),
@@ -87,6 +91,7 @@ fn settings_section(mode: Mode) -> Option<SettingsSection> {
         Mode::SettingsConnections => SettingsSection::Connections,
         Mode::SettingsOrder => SettingsSection::Order,
         Mode::SettingsSpeech | Mode::SettingsSpeechWeak => SettingsSection::Speech,
+        Mode::SettingsYoutube => SettingsSection::Youtube,
         Mode::SettingsPlayback => SettingsSection::Playback,
         Mode::SettingsLook | Mode::SettingsLookLight => SettingsSection::Look,
         Mode::SettingsCache => SettingsSection::Cache,
@@ -411,6 +416,105 @@ fn seed_settings(dir: &std::path::Path) {
     std::fs::write(dir.join("app.toml"), toml).expect("seed app.toml");
 }
 
+/// The YouTube page's fake machine: Zen is the saved session and works,
+/// Brave Origin was tried a minute ago and failed, a custom folder is listed.
+fn fake_youtube() -> (
+    Vec<crate::source::browsers::BrowserProfile>,
+    Vec<(String, Attempt)>,
+    crate::source::auth::YoutubeAuth,
+) {
+    use crate::source::auth::{ProbeResult, YoutubeAuth};
+    use crate::source::browsers::{BrowserFamily, BrowserProfile};
+    use std::time::{Duration, SystemTime};
+    let mk = |label: &str, browser: &str, family, id: &str, n: usize, tested: bool| {
+        let (name, _) = label.split_once(" · ").unwrap_or((label, ""));
+        BrowserProfile {
+            label: label.to_string(),
+            auth: YoutubeAuth::Browser {
+                browser: id.to_string(),
+                profile: Some(format!("/fake/{label}")),
+                label: name.to_string(),
+            },
+            family,
+            browser: browser.to_string(),
+            profile_count: n,
+            tested,
+        }
+    };
+    use BrowserFamily::{Chromium, Firefox};
+    let list = vec![
+        mk(
+            "Zen · Default (release)",
+            "Zen",
+            Firefox,
+            "firefox",
+            1,
+            true,
+        ),
+        mk(
+            "Brave Origin · Default",
+            "Brave Origin",
+            Chromium,
+            "brave",
+            1,
+            false,
+        ),
+        mk("Helium · Default", "Helium", Chromium, "chromium", 1, false),
+        mk(
+            "LibreWolf · default-default",
+            "LibreWolf",
+            Firefox,
+            "firefox",
+            1,
+            false,
+        ),
+        mk(
+            "Firefox · default-release",
+            "Firefox",
+            Firefox,
+            "firefox",
+            2,
+            true,
+        ),
+        mk("Firefox · work", "Firefox", Firefox, "firefox", 2, true),
+        mk(
+            "Chromium · Default",
+            "Chromium",
+            Chromium,
+            "chromium",
+            1,
+            true,
+        ),
+        mk(
+            &format!("{} · profil-ev", crate::messages::custom_folder_label()),
+            crate::messages::custom_folder_label(),
+            Chromium,
+            "chromium",
+            1,
+            false,
+        ),
+    ];
+    let saved = list[0].auth.clone();
+    let ago = |s: u64| SystemTime::now() - Duration::from_secs(s);
+    let attempts = vec![
+        (
+            list[0].label.clone(),
+            Attempt {
+                at: ago(125),
+                result: ProbeResult::Ok,
+            },
+        ),
+        (
+            list[1].label.clone(),
+            Attempt {
+                at: ago(65),
+                result: ProbeResult::SignInRequired,
+            },
+        ),
+    ];
+    (list, attempts, saved)
+}
+
 /// The machine the Speech states pretend to run on.
 fn fake_hardware(mode: Mode) -> crate::hardware::Hardware {
     use crate::hardware::{Gpu, Hardware, Vendor};
@@ -625,6 +729,13 @@ fn ui_snapshots() {
                                         Mode::SettingsSpeech | Mode::SettingsSpeechWeak
                                     ) {
                                         seed_models(&scratch, &mut s);
+                                    }
+                                    if mode == Mode::SettingsYoutube {
+                                        let (list, attempts, saved) = fake_youtube();
+                                        s.app.youtube = saved.clone();
+                                        s.yt = YoutubeForm::preset(list, attempts, &saved);
+                                        s.yt.folder_err =
+                                            Some(crate::messages::err_profile_dir_unknown());
                                     }
                                     if mode == Mode::SettingsCache {
                                         seed_cache(&scratch.join("cache"));

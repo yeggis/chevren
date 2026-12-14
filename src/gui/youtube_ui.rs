@@ -5,18 +5,19 @@
 //! the `app.toml` writes run on their own threads and report through
 //! channels. Profile paths stay inside [`YoutubeAuth`]; the UI shows labels.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::SystemTime;
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
 use super::session::Command;
 use super::text;
-use super::theme::Tokens;
 use crate::app_settings::AppSettings;
 use crate::events::RunEvent;
 use crate::source::auth::{self, ProbeResult, YoutubeAuth};
-use crate::source::browsers::{self, BrowserProfile};
+use crate::source::browsers::{self, BrowserFamily, BrowserProfile};
 
 // ---------------------------------------------------------------------------
 // Pure logic (unit tested)
@@ -78,6 +79,17 @@ pub fn should_probe(input: &str, load_failed: bool) -> bool {
     load_failed && crate::source::youtube::video_id_from_url(input).is_some()
 }
 
+/// A locked cookie store: the "close the browser" hint is only true (and only
+/// shown) on Windows, where an open Chromium browser holds its cookies; on
+/// other systems it reads as a plain failure.
+pub fn cookie_locked_text(windows: bool) -> String {
+    if windows {
+        text::tx().yt_cookie_locked.into()
+    } else {
+        text::yt_probe_failed(crate::messages::mx().probe_failed)
+    }
+}
+
 /// The run event a probe result leads to (only a block is news).
 pub fn event_for_probe(r: &ProbeResult) -> Option<RunEvent> {
     matches!(r, ProbeResult::SignInRequired).then_some(RunEvent::SignInRequired)
@@ -89,6 +101,7 @@ pub fn probe_text(r: &ProbeResult) -> String {
         ProbeResult::Ok => text::tx().yt_probe_ok.into(),
         ProbeResult::SignInRequired => text::tx().yt_probe_sign_in.into(),
         ProbeResult::YtDlpMissing => text::tx().yt_probe_ytdlp_missing.into(),
+        ProbeResult::CookieLocked => cookie_locked_text(cfg!(windows)),
         ProbeResult::Failed(why) => {
             let line = why.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
             let short: String = line.trim().chars().take(140).collect();
@@ -116,43 +129,63 @@ pub fn decline_sign_in(cur: &AppSettings) -> AppSettings {
     s
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Kind {
-    #[default]
-    Off,
-    Browser,
-    File,
+/// A cookies.txt path as a session, or why it cannot be used.
+pub fn file_candidate(path: &str) -> Result<YoutubeAuth, &'static str> {
+    let a = YoutubeAuth::CookiesFile {
+        path: PathBuf::from(path.trim()),
+    };
+    a.validate()
+        .map(|()| a)
+        .map_err(|_| text::tx().set_yt_bad_path)
 }
 
-pub fn kind_of(a: &YoutubeAuth) -> Kind {
-    match a {
-        YoutubeAuth::Off => Kind::Off,
-        YoutubeAuth::Browser { .. } => Kind::Browser,
-        YoutubeAuth::CookiesFile { .. } => Kind::File,
-    }
+/// Why a browser may not work yet: a hint on every entry that no live trial
+/// has proven.
+pub fn untested_tip(p: &BrowserProfile) -> Option<&'static str> {
+    (!p.tested).then(|| text::tx().set_yt_untested)
 }
 
-/// What the form's choice stands for, or why it cannot be used.
-pub fn candidate(
-    kind: Kind,
-    profiles: &[BrowserProfile],
-    selected: usize,
-    path: &str,
-) -> Result<YoutubeAuth, &'static str> {
-    match kind {
-        Kind::Off => Ok(YoutubeAuth::Off),
-        Kind::Browser => profiles
-            .get(selected)
-            .map(|p| p.auth.clone())
-            .ok_or(text::tx().set_yt_no_profiles),
-        Kind::File => {
-            let a = YoutubeAuth::CookiesFile {
-                path: PathBuf::from(path.trim()),
-            };
-            a.validate()
-                .map(|()| a)
-                .map_err(|_| text::tx().set_yt_bad_path)
+/// "2 dk önce denendi": how long ago a trial was, from the real trial time.
+/// `now` is passed in so the text can be tested.
+pub fn tried_ago_text(now: SystemTime, at: SystemTime) -> String {
+    let secs = now.duration_since(at).map_or(0, |d| d.as_secs());
+    text::yt_tried_ago(secs)
+}
+
+/// A browser of the list: its profiles are indices into the profile list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// "Zen", "Firefox (Flatpak)".
+    pub name: String,
+    pub profiles: Vec<usize>,
+}
+
+/// A list label split into the browser and the profile (`"Zen · Default"`).
+pub fn label_parts(label: &str) -> (&str, &str) {
+    label.split_once(" · ").unwrap_or((label, ""))
+}
+
+/// The list grouped by browser, in order of first appearance.
+pub fn group_profiles(list: &[BrowserProfile]) -> Vec<Group> {
+    let mut out: Vec<Group> = Vec::new();
+    for (i, p) in list.iter().enumerate() {
+        let name = label_parts(&p.label).0;
+        match out.iter_mut().find(|g| g.name == name) {
+            Some(g) => g.profiles.push(i),
+            None => out.push(Group {
+                name: name.to_string(),
+                profiles: vec![i],
+            }),
         }
+    }
+    out
+}
+
+/// "Firefox ailesi" / "Chromium ailesi".
+pub fn family_name(f: BrowserFamily) -> &'static str {
+    match f {
+        BrowserFamily::Firefox => text::tx().set_yt_family_firefox,
+        BrowserFamily::Chromium => text::tx().set_yt_family_chromium,
     }
 }
 
@@ -209,7 +242,7 @@ pub fn save_in_background(
 }
 
 // ---------------------------------------------------------------------------
-// Settings section
+// Settings section (drawn by `screens::settings::youtube`)
 // ---------------------------------------------------------------------------
 
 enum Profiles {
@@ -218,33 +251,44 @@ enum Profiles {
     Loaded(Vec<BrowserProfile>),
 }
 
-enum Probe {
-    Idle,
-    Running(Receiver<ProbeResult>),
-    Done(String, bool),
+/// One finished trial of a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attempt {
+    pub at: SystemTime,
+    pub result: ProbeResult,
 }
+
+/// Key of the cookies.txt row in the trial table (a profile's key is its label).
+pub const FILE_KEY: &str = "cookies.txt";
 
 /// The "YouTube oturumu" section's state.
 pub struct YoutubeForm {
-    kind: Kind,
     profiles: Profiles,
-    selected: usize,
-    path: String,
-    probe: Probe,
-    bad: Option<&'static str>,
-    /// The saved session the form was filled from (to know "unsaved").
+    attempts: HashMap<String, Attempt>,
+    probe: Option<(String, Receiver<ProbeResult>)>,
+    /// The typed profile folder of "Listede yok mu?" and why it was refused.
+    pub folder: String,
+    pub folder_err: Option<&'static str>,
+    /// The typed cookies.txt path.
+    pub file_path: String,
+    pub file_err: Option<&'static str>,
+    /// The profile menu open for this browser (index into the groups).
+    pub menu: Option<usize>,
+    /// The saved session the form was filled from.
     saved: YoutubeAuth,
 }
 
 impl Default for YoutubeForm {
     fn default() -> Self {
         YoutubeForm {
-            kind: Kind::Off,
             profiles: Profiles::NotLoaded,
-            selected: 0,
-            path: String::new(),
-            probe: Probe::Idle,
-            bad: None,
+            attempts: HashMap::new(),
+            probe: None,
+            folder: String::new(),
+            folder_err: None,
+            file_path: String::new(),
+            file_err: None,
+            menu: None,
             saved: YoutubeAuth::Off,
         }
     }
@@ -254,8 +298,7 @@ impl YoutubeForm {
     /// The page was (re)opened: start from what is saved and look again.
     pub fn reset(&mut self, saved: &YoutubeAuth) {
         *self = YoutubeForm {
-            kind: kind_of(saved),
-            path: match saved {
+            file_path: match saved {
                 YoutubeAuth::CookiesFile { path } => path.display().to_string(),
                 _ => String::new(),
             },
@@ -264,159 +307,132 @@ impl YoutubeForm {
         };
     }
 
+    /// A finished list and trials for a picture of the page.
+    pub fn preset(
+        list: Vec<BrowserProfile>,
+        attempts: Vec<(String, Attempt)>,
+        saved: &YoutubeAuth,
+    ) -> Self {
+        let mut f = YoutubeForm::default();
+        f.reset(saved);
+        f.profiles = Profiles::Loaded(list);
+        f.attempts = attempts.into_iter().collect();
+        f
+    }
+
     /// The saved session changed (a save landed).
     pub fn saved(&mut self, saved: &YoutubeAuth) {
         self.saved = saved.clone();
     }
 
-    fn poll(&mut self) {
+    /// Takes in finished background work; starts the browser scan once.
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        if matches!(self.profiles, Profiles::NotLoaded) {
+            self.profiles = Profiles::Loading(background(ctx, discover_profiles));
+        }
         if let Profiles::Loading(rx) = &self.profiles {
             match rx.try_recv() {
                 Ok(mut list) => {
-                    self.selected = select_saved(&mut list, &self.saved);
+                    select_saved(&mut list, &self.saved);
                     self.profiles = Profiles::Loaded(list);
                 }
                 Err(TryRecvError::Disconnected) => self.profiles = Profiles::Loaded(Vec::new()),
                 Err(TryRecvError::Empty) => {}
             }
         }
-        if let Probe::Running(rx) = &self.probe {
-            match rx.try_recv() {
-                Ok(r) => {
-                    let ok = r == ProbeResult::Ok;
-                    self.probe = Probe::Done(probe_text(&r), ok);
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.probe = Probe::Done(
-                        text::yt_probe_failed(crate::messages::mx().probe_failed),
-                        false,
-                    );
-                }
-                Err(TryRecvError::Empty) => {}
+        if let Some((key, rx)) = &self.probe {
+            let result = match rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(TryRecvError::Disconnected) => Some(ProbeResult::Failed(
+                    crate::messages::mx().probe_failed.into(),
+                )),
+                Err(TryRecvError::Empty) => None,
+            };
+            if let Some(result) = result {
+                let at = SystemTime::now();
+                self.attempts.insert(key.clone(), Attempt { at, result });
+                self.probe = None;
             }
         }
     }
 
-    /// Draws the section; returns the session to save when "Kaydet" is pressed.
-    pub fn show(&mut self, ui: &mut egui::Ui, t: &Tokens, locked: bool) -> Option<YoutubeAuth> {
-        let ctx = ui.ctx().clone();
-        self.poll();
-        if matches!(self.profiles, Profiles::NotLoaded) {
-            self.profiles = Profiles::Loading(background(&ctx, discover_profiles));
+    /// The found browser sessions; `None` while the scan runs.
+    pub fn list(&self) -> Option<&[BrowserProfile]> {
+        match &self.profiles {
+            Profiles::Loaded(l) => Some(l),
+            _ => None,
         }
-        let mut changed = false;
-        ui.add_enabled_ui(!locked, |ui| {
-            ui.horizontal(|ui| {
-                for (k, name) in [
-                    (Kind::Off, text::tx().set_yt_off),
-                    (Kind::Browser, text::tx().set_yt_browser),
-                    (Kind::File, text::tx().set_yt_file),
-                ] {
-                    changed |= ui.selectable_value(&mut self.kind, k, name).changed();
-                }
-            });
-            ui.add_space(8.0);
-            match self.kind {
-                Kind::Off => {}
-                Kind::Browser => match &self.profiles {
-                    Profiles::Loaded(list) if !list.is_empty() => {
-                        let cur = list.get(self.selected).map_or("", |p| p.label.as_str());
-                        egui::ComboBox::from_id_salt("yt-profile")
-                            .selected_text(cur)
-                            .width(320.0)
-                            .show_ui(ui, |ui| {
-                                for (i, p) in list.iter().enumerate() {
-                                    changed |= ui
-                                        .selectable_value(&mut self.selected, i, &p.label)
-                                        .changed();
-                                }
-                            });
-                    }
-                    Profiles::Loaded(_) => {
-                        ui.label(RichText::new(text::tx().set_yt_no_profiles).color(t.text2));
-                    }
-                    _ => {
-                        ui.label(RichText::new(text::tx().set_yt_profiles_loading).color(t.text2));
-                    }
-                },
-                Kind::File => {
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.path)
-                                .hint_text(text::tx().set_yt_path_hint)
-                                .desired_width(420.0),
-                        )
-                        .changed();
-                }
+    }
+
+    pub fn attempt(&self, key: &str) -> Option<&Attempt> {
+        self.attempts.get(key)
+    }
+
+    /// A trial is running (only one at a time).
+    pub fn testing(&self) -> bool {
+        self.probe.is_some()
+    }
+
+    pub fn testing_key(&self, key: &str) -> bool {
+        self.probe.as_ref().is_some_and(|(k, _)| k == key)
+    }
+
+    /// Starts the one-request trial of `auth` on its own thread.
+    pub fn start_probe(&mut self, ctx: &egui::Context, key: &str, auth: YoutubeAuth) {
+        if self.probe.is_some() {
+            return;
+        }
+        let rx = background(ctx, move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            match rt {
+                Ok(rt) => rt.block_on(auth::probe(&auth)),
+                Err(_) => ProbeResult::Failed(crate::messages::mx().probe_start_failed.into()),
             }
         });
-        if changed {
-            self.probe = Probe::Idle;
-        }
-        let list: &[BrowserProfile] = match &self.profiles {
-            Profiles::Loaded(l) => l,
-            _ => &[],
+        self.probe = Some((key.to_string(), rx));
+    }
+
+    /// "Ekle": the typed folder becomes a list entry. Returns the session to
+    /// select; a refusal is kept in `folder_err`.
+    pub fn add_folder(&mut self) -> Option<YoutubeAuth> {
+        let Profiles::Loaded(list) = &mut self.profiles else {
+            return None;
         };
-        let cand = candidate(self.kind, list, self.selected, &self.path);
-        self.bad = cand
-            .as_ref()
-            .err()
-            .copied()
-            .filter(|_| self.kind == Kind::File && !self.path.trim().is_empty());
-        if let Some(b) = self.bad {
-            ui.label(RichText::new(b).color(t.danger));
-        }
-        ui.add_space(8.0);
-        let mut to_save = None;
-        ui.horizontal(|ui| {
-            let running = matches!(self.probe, Probe::Running(_));
-            let usable = cand.as_ref().ok().filter(|_| !locked);
-            if ui
-                .add_enabled(
-                    usable.is_some() && !running,
-                    egui::Button::new(text::tx().set_yt_test),
-                )
-                .clicked()
-                && let Some(a) = usable.cloned()
-            {
-                self.probe = Probe::Running(background(&ctx, move || {
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build();
-                    match rt {
-                        Ok(rt) => rt.block_on(auth::probe(&a)),
-                        Err(_) => {
-                            ProbeResult::Failed(crate::messages::mx().probe_start_failed.into())
+        let dir = PathBuf::from(self.folder.trim());
+        match browsers::custom_profile(&dir) {
+            Err(e) => {
+                self.folder_err = Some(e.message());
+                None
+            }
+            Ok(auth) => {
+                self.folder_err = None;
+                self.folder.clear();
+                if !list.iter().any(|p| p.auth == auth) {
+                    let name = dir
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let browser = crate::messages::custom_folder_label().to_string();
+                    let family = match &auth {
+                        YoutubeAuth::Browser { browser, .. } if browser == "firefox" => {
+                            BrowserFamily::Firefox
                         }
-                    }
-                }));
+                        _ => BrowserFamily::Chromium,
+                    };
+                    list.push(BrowserProfile {
+                        label: format!("{browser} · {name}"),
+                        auth: auth.clone(),
+                        family,
+                        browser,
+                        profile_count: 1,
+                        tested: false,
+                    });
+                }
+                Some(auth)
             }
-            let dirty = usable.is_some_and(|a| *a != self.saved);
-            if ui
-                .add_enabled(dirty, egui::Button::new(text::tx().set_yt_save))
-                .clicked()
-            {
-                to_save = usable.cloned();
-            }
-        });
-        // Own line: long texts wrap inside the card instead of widening it.
-        match &self.probe {
-            Probe::Running(_) => {
-                ui.label(RichText::new(text::tx().set_yt_testing).color(t.text2));
-            }
-            Probe::Done(line, ok) => {
-                ui.add(
-                    egui::Label::new(RichText::new(line).color(if *ok {
-                        t.text
-                    } else {
-                        t.danger
-                    }))
-                    .wrap(),
-                );
-            }
-            Probe::Idle => {}
         }
-        to_save
     }
 }
 
@@ -679,6 +695,7 @@ mod tests {
         for r in [
             ProbeResult::Ok,
             ProbeResult::YtDlpMissing,
+            ProbeResult::CookieLocked,
             ProbeResult::Failed("x".into()),
         ] {
             assert_eq!(event_for_probe(&r), None);
@@ -703,6 +720,7 @@ mod tests {
             ProbeResult::Ok,
             ProbeResult::SignInRequired,
             ProbeResult::YtDlpMissing,
+            ProbeResult::CookieLocked,
             ProbeResult::Failed(crate::messages::mx().probe_failed.into()),
         ] {
             assert!(!probe_text(&r).contains('/'));
@@ -710,29 +728,101 @@ mod tests {
     }
 
     #[test]
-    fn candidate_follows_the_choice() {
-        let list = vec![BrowserProfile::basic("Zen", zen())];
-        assert_eq!(candidate(Kind::Off, &[], 0, ""), Ok(YoutubeAuth::Off));
-        assert_eq!(candidate(Kind::Browser, &list, 0, ""), Ok(zen()));
-        assert_eq!(
-            candidate(Kind::Browser, &[], 0, ""),
-            Err(text::tx().set_yt_no_profiles)
-        );
+    fn file_candidate_needs_an_absolute_clean_path() {
         let abs = if cfg!(windows) {
             r"C:\u\cookies.txt"
         } else {
             "/u/cookies.txt"
         };
         assert_eq!(
-            candidate(Kind::File, &[], 0, abs),
+            file_candidate(abs),
             Ok(YoutubeAuth::CookiesFile { path: abs.into() })
         );
         for bad in ["cookies.txt", "", "/a/../b"] {
-            assert_eq!(
-                candidate(Kind::File, &[], 0, bad),
-                Err(text::tx().set_yt_bad_path)
-            );
+            assert_eq!(file_candidate(bad), Err(text::tx().set_yt_bad_path));
         }
+    }
+
+    #[test]
+    fn cookie_lock_hint_is_shown_only_on_windows() {
+        let _g = crate::i18n::test_lock(crate::i18n::Lang::Tr);
+        assert_eq!(cookie_locked_text(true), "Tarayıcıyı kapatıp yeniden dene");
+        assert!(cookie_locked_text(false).starts_with("Olmadı"));
+        assert!(!probe_text(&ProbeResult::CookieLocked).is_empty());
+    }
+
+    #[test]
+    fn tried_ago_text() {
+        use std::time::Duration;
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let ago = |s: u64| super::tried_ago_text(now, now - Duration::from_secs(s));
+        {
+            let _g = crate::i18n::test_lock(crate::i18n::Lang::Tr);
+            assert_eq!(ago(120), "2 dk önce denendi");
+            assert_eq!(ago(5), "az önce denendi");
+            assert_eq!(ago(3 * 3600), "3 sa önce denendi");
+            assert_eq!(ago(2 * 86_400), "2 gün önce denendi");
+        }
+        let _g = crate::i18n::test_lock(crate::i18n::Lang::En);
+        assert_eq!(ago(120), "tried 2 min ago");
+        assert_eq!(ago(5), "tried just now");
+        // A clock that went backwards reads as "just now", never panics.
+        assert_eq!(
+            super::tried_ago_text(now - Duration::from_secs(9), now),
+            "tried just now"
+        );
+    }
+
+    #[test]
+    fn untested_browser_has_tip() {
+        let mut p = BrowserProfile::basic("Helium", zen());
+        assert!(!p.tested);
+        assert_eq!(untested_tip(&p), Some(text::tx().set_yt_untested));
+        p.tested = true;
+        assert_eq!(untested_tip(&p), None);
+    }
+
+    #[test]
+    fn profiles_group_by_browser() {
+        let mk = |label: &str| BrowserProfile::basic(label, zen());
+        let list = vec![
+            mk("Zen · Default (release)"),
+            mk("Firefox · a"),
+            mk("Zen · Default (alpha)"),
+            mk("Firefox (Flatpak) · a"),
+        ];
+        let g = group_profiles(&list);
+        assert_eq!(g.len(), 3);
+        assert_eq!(g[0].profiles, vec![0, 2]);
+        assert_eq!(g[1].name, "Firefox");
+        assert_eq!(g[2].name, "Firefox (Flatpak)");
+        assert_eq!(label_parts("Zen · Default"), ("Zen", "Default"));
+        assert_eq!(label_parts("Brave"), ("Brave", ""));
+    }
+
+    #[test]
+    fn a_refused_folder_adds_nothing_and_says_why() {
+        let mut f = YoutubeForm::preset(Vec::new(), Vec::new(), &YoutubeAuth::Off);
+        f.folder = "relative/dir".into();
+        assert_eq!(f.add_folder(), None);
+        assert!(f.folder_err.is_some());
+        assert!(f.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_good_folder_joins_the_list_once() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("cookies.sqlite"), b"").unwrap();
+        let mut f = YoutubeForm::preset(Vec::new(), Vec::new(), &YoutubeAuth::Off);
+        f.folder = d.path().display().to_string();
+        let a = f.add_folder().expect("accepted");
+        assert!(matches!(&a, YoutubeAuth::Browser { browser, .. } if browser == "firefox"));
+        assert_eq!(f.list().unwrap().len(), 1);
+        assert_eq!(f.list().unwrap()[0].family, BrowserFamily::Firefox);
+        assert!(f.folder.is_empty() && f.folder_err.is_none());
+        f.folder = d.path().display().to_string();
+        f.add_folder();
+        assert_eq!(f.list().unwrap().len(), 1, "same folder is listed once");
     }
 
     #[test]

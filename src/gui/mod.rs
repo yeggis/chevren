@@ -14,7 +14,6 @@ pub mod props;
 pub mod queue;
 pub mod screens;
 pub mod session;
-pub mod settings;
 pub mod shell;
 pub mod single;
 #[cfg(all(test, feature = "ui-snapshots"))]

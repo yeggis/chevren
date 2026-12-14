@@ -4,9 +4,6 @@
 //! on their own threads; the page only polls their results. Gemini keys are
 //! shown masked (last four characters at most), never logged, and written
 //! only through `AppSettings` (0600). `config.toml` is never written.
-//!
-//! The YouTube section is still drawn by the old code in `gui::settings`
-//! until its own task replaces it.
 
 mod advanced;
 mod cache;
@@ -16,6 +13,7 @@ mod look;
 mod order;
 mod playback;
 mod speech;
+mod youtube;
 
 pub use advanced::delete_confirmed;
 pub use speech::HardwareProbe;

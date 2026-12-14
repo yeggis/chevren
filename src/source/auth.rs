@@ -156,6 +156,13 @@ pub fn is_sign_in_block(stderr: &str) -> bool {
     s.contains("sign in to confirm you're not a bot")
 }
 
+/// yt-dlp could not read the browser's cookie store because the browser
+/// holds it open (typical for Chromium-family browsers on Windows).
+pub fn is_cookie_locked(stderr: &str) -> bool {
+    let s = stderr.to_lowercase();
+    s.contains("could not copy chrome cookie database") || s.contains("database is locked")
+}
+
 /// Lower-cased text with `\\` and `\` turned into `/` (runs collapsed), so a
 /// Windows path matches however Python escaped it.
 fn norm(s: &str) -> String {
@@ -218,6 +225,8 @@ pub enum ProbeResult {
     Ok,
     SignInRequired,
     YtDlpMissing,
+    /// The browser keeps its cookie store locked (close it and try again).
+    CookieLocked,
     /// Scrubbed failure text.
     Failed(String),
 }
@@ -279,6 +288,9 @@ async fn probe_with(
     let stderr = String::from_utf8_lossy(&out.stderr);
     if is_sign_in_block(&stderr) {
         return ProbeResult::SignInRequired;
+    }
+    if is_cookie_locked(&stderr) {
+        return ProbeResult::CookieLocked;
     }
     if stderr.contains("No video formats found") {
         return ProbeResult::Failed(crate::messages::mx().probe_no_formats.into());
@@ -579,6 +591,31 @@ mod probe_tests {
             probe_with(&missing, &[], &a, Duration::from_secs(10)).await,
             ProbeResult::YtDlpMissing
         );
+    }
+
+    #[test]
+    fn cookie_lock_detected() {
+        assert!(is_cookie_locked(
+            "ERROR: Could not copy Chrome cookie database. See  https://github.com/yt-dlp/yt-dlp/issues/7271  for more info"
+        ));
+        assert!(is_cookie_locked(
+            "sqlite3.OperationalError: database is locked"
+        ));
+        assert!(!is_cookie_locked(
+            "ERROR: Sign in to confirm you're not a bot"
+        ));
+        assert!(!is_cookie_locked(""));
+    }
+
+    #[tokio::test]
+    async fn probe_reports_a_locked_cookie_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = fake(
+            dir.path(),
+            "lock",
+            "echo 'ERROR: Could not copy Chrome cookie database.' >&2; exit 1",
+        );
+        assert_eq!(run(&s, &YoutubeAuth::Off).await, ProbeResult::CookieLocked);
     }
 
     #[tokio::test]

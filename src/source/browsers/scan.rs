@@ -185,12 +185,17 @@ pub fn linux_entries(home: &Path, config_home: &Path) -> Vec<Entry> {
                 cfg("com.brave.Browser", "BraveSoftware/Brave-Browser"),
             ],
         ),
-        chromium(
-            "Brave Origin",
-            "brave",
-            false,
-            vec![c("BraveSoftware/Brave-Origin")],
-        ),
+        // Live trial 2026-12-14 (Linux, yt-dlp one-request probe with the
+        // absolute profile folder): works.
+        Entry {
+            tested: true,
+            ..chromium(
+                "Brave Origin",
+                "brave",
+                false,
+                vec![c("BraveSoftware/Brave-Origin")],
+            )
+        },
         chromium(
             "Vivaldi",
             "vivaldi",
@@ -545,7 +550,14 @@ mod tests {
             if let Kind::Chromium { ytdlp, .. } = e.kind {
                 assert!(crate::source::auth::BROWSERS.contains(&ytdlp), "{}", e.name);
             }
-            assert!(!e.tested, "{}: only a live trial sets this", e.name);
+            // Only a live trial sets this flag; Brave Origin was tried on a real
+            // Linux machine (Helium and Thorium were not installed there).
+            assert_eq!(
+                e.tested,
+                e.name == "Brave Origin",
+                "{}: only a live trial sets this",
+                e.name
+            );
             assert!(!e.roots.is_empty());
         }
     }

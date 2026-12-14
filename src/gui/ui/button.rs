@@ -55,6 +55,8 @@ pub struct Btn {
     label: String,
     tip: Tip,
     icon: Option<&'static str>,
+    /// The icon follows the label (a `⌄` that opens a menu).
+    icon_after: bool,
     kind: BtnKind,
     enabled: bool,
     height: f32,
@@ -66,6 +68,7 @@ impl Btn {
             label: label.to_string(),
             tip,
             icon: None,
+            icon_after: false,
             kind: BtnKind::Secondary,
             enabled: true,
             height: BTN_H,
@@ -73,6 +76,12 @@ impl Btn {
     }
     pub fn icon(mut self, icon: &'static str) -> Btn {
         self.icon = Some(icon);
+        self
+    }
+    /// An icon after the label (a `⌄` that opens a menu).
+    pub fn icon_after(mut self, icon: &'static str) -> Btn {
+        self.icon = Some(icon);
+        self.icon_after = true;
         self
     }
     pub fn kind(mut self, kind: BtnKind) -> Btn {
@@ -118,21 +127,26 @@ impl Btn {
             p.rect_stroke(rect, r, Stroke::new(1.0_f32, s), StrokeKind::Inside);
         }
         let mut x = rect.left() + 14.0;
-        if let Some(ic) = self.icon {
-            p.text(
-                egui::pos2(x + 9.0, rect.center().y),
-                Align2::CENTER_CENTER,
-                ic,
-                icon_font(18.0),
-                fg,
-            );
+        let icon_at = |x: f32| egui::pos2(x + 9.0, rect.center().y);
+        if let Some(ic) = self.icon.filter(|_| !self.icon_after) {
+            p.text(icon_at(x), Align2::CENTER_CENTER, ic, icon_font(18.0), fg);
             x += icon_w;
         }
+        let label_w = galley.size().x;
         p.galley(
             egui::pos2(x, rect.center().y - galley.size().y / 2.0),
             galley,
             fg,
         );
+        if let Some(ic) = self.icon.filter(|_| self.icon_after) {
+            p.text(
+                icon_at(x + label_w + 8.0),
+                Align2::CENTER_CENTER,
+                ic,
+                icon_font(18.0),
+                fg,
+            );
+        }
         tip::attach(ui.ctx(), t, &resp, &self.tip);
         resp
     }
