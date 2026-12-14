@@ -11,6 +11,7 @@ pub mod events;
 pub mod flow;
 #[cfg(feature = "gui")]
 pub mod gui;
+pub mod hardware;
 pub mod i18n;
 pub mod link;
 pub mod merge;

@@ -811,6 +811,7 @@ dependencies = [
  "tokio",
  "toml",
  "whisper-rs",
+ "windows-sys 0.59.0",
  "wiremock",
 ]
 

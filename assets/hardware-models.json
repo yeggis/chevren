@@ -1,0 +1,201 @@
+{
+ "schema": 1,
+ "need_rule": "Ollama: need_vram_mb = ceil(size_mb * 1.2) + 512 (size_mb in MiB, as nvidia-smi reports memory; 512 MiB context allowance). Whisper tiny/base/small/medium: whisper.cpp README memory table (273/388/852/2100 MB); other whisper entries use the same rule as Ollama. quality_ref = openai_compat model name in assets/model-quality.json; weak = measured/observed not to hold the output format or to distort meaning.",
+ "models": [
+  {
+   "name": "gemma4:e2b",
+   "source": "ollama",
+   "size_mb": 4375,
+   "need_vram_mb": 5762,
+   "weak": false,
+   "quality_ref": null,
+   "verified": {
+    "date": "2026-12-14",
+    "source": "registry.ollama.ai manifest",
+    "url": "https://registry.ollama.ai/v2/library/gemma4/manifests/e2b"
+   }
+  },
+  {
+   "name": "gemma4:e4b",
+   "source": "ollama",
+   "size_mb": 6279,
+   "need_vram_mb": 8047,
+   "weak": false,
+   "quality_ref": "gemma4:e4b",
+   "verified": {
+    "date": "2026-12-14",
+    "source": "registry.ollama.ai manifest",
+    "url": "https://registry.ollama.ai/v2/library/gemma4/manifests/e4b"
+   }
+  },
+  {
+   "name": "gemma4:26b",
+   "source": "ollama",
+   "size_mb": 17863,
+   "need_vram_mb": 21948,
+   "weak": false,
+   "quality_ref": null,
+   "verified": {
+    "date": "2026-12-14",
+    "source": "registry.ollama.ai manifest",
+    "url": "https://registry.ollama.ai/v2/library/gemma4/manifests/26b"
+   }
+  },
+  {
+   "name": "qwen3.5:9b",
+   "source": "ollama",
+   "size_mb": 6247,
+   "need_vram_mb": 8009,
+   "weak": false,
+   "quality_ref": "qwen3.5:9b",
+   "verified": {
+    "date": "2026-12-14",
+    "source": "registry.ollama.ai manifest",
+    "url": "https://registry.ollama.ai/v2/library/qwen3.5/manifests/9b"
+   }
+  },
+  {
+   "name": "aya-expanse:8b",
+   "source": "ollama",
+   "size_mb": 4823,
+   "need_vram_mb": 6300,
+   "weak": false,
+   "quality_ref": "aya-expanse:8b",
+   "verified": {
+    "date": "2026-12-14",
+    "source": "registry.ollama.ai manifest",
+    "url": "https://registry.ollama.ai/v2/library/aya-expanse/manifests/8b"
+   }
+  },
+  {
+   "name": "glm4:9b",
+   "source": "ollama",
+   "size_mb": 5203,
+   "need_vram_mb": 6756,
+   "weak": true,
+   "quality_ref": "glm4:9b",
+   "verified": {
+    "date": "2026-12-14",
+    "source": "registry.ollama.ai manifest",
+    "url": "https://registry.ollama.ai/v2/library/glm4/manifests/9b"
+   }
+  },
+  {
+   "name": "qwen3:8b",
+   "source": "ollama",
+   "size_mb": 4983,
+   "need_vram_mb": 6492,
+   "weak": true,
+   "quality_ref": null,
+   "verified": {
+    "date": "2026-12-14",
+    "source": "registry.ollama.ai manifest",
+    "url": "https://registry.ollama.ai/v2/library/qwen3/manifests/8b"
+   }
+  },
+  {
+   "name": "translategemma:4b",
+   "source": "ollama",
+   "size_mb": 3146,
+   "need_vram_mb": 4288,
+   "weak": true,
+   "quality_ref": null,
+   "verified": {
+    "date": "2026-12-14",
+    "source": "registry.ollama.ai manifest",
+    "url": "https://registry.ollama.ai/v2/library/translategemma/manifests/4b"
+   }
+  },
+  {
+   "name": "tiny",
+   "source": "whisper",
+   "size_mb": 74,
+   "need_vram_mb": 273,
+   "weak": false,
+   "quality_ref": null,
+   "verified": {
+    "date": "2026-11-29",
+    "source": "huggingface.co ggerganov/whisper.cpp file metadata",
+    "url": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main"
+   }
+  },
+  {
+   "name": "base",
+   "source": "whisper",
+   "size_mb": 141,
+   "need_vram_mb": 388,
+   "weak": false,
+   "quality_ref": null,
+   "verified": {
+    "date": "2026-11-29",
+    "source": "huggingface.co ggerganov/whisper.cpp file metadata",
+    "url": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main"
+   }
+  },
+  {
+   "name": "small",
+   "source": "whisper",
+   "size_mb": 465,
+   "need_vram_mb": 852,
+   "weak": false,
+   "quality_ref": null,
+   "verified": {
+    "date": "2026-11-29",
+    "source": "huggingface.co ggerganov/whisper.cpp file metadata",
+    "url": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main"
+   }
+  },
+  {
+   "name": "small-q5_1",
+   "source": "whisper",
+   "size_mb": 181,
+   "need_vram_mb": 730,
+   "weak": false,
+   "quality_ref": null,
+   "verified": {
+    "date": "2026-11-29",
+    "source": "huggingface.co ggerganov/whisper.cpp file metadata",
+    "url": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main"
+   }
+  },
+  {
+   "name": "medium",
+   "source": "whisper",
+   "size_mb": 1463,
+   "need_vram_mb": 2100,
+   "weak": false,
+   "quality_ref": null,
+   "verified": {
+    "date": "2026-11-29",
+    "source": "huggingface.co ggerganov/whisper.cpp file metadata",
+    "url": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main"
+   }
+  },
+  {
+   "name": "large-v3-turbo",
+   "source": "whisper",
+   "size_mb": 1549,
+   "need_vram_mb": 2371,
+   "weak": false,
+   "quality_ref": null,
+   "verified": {
+    "date": "2026-11-29",
+    "source": "huggingface.co ggerganov/whisper.cpp file metadata",
+    "url": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main"
+   }
+  },
+  {
+   "name": "large-v3-turbo-q5_0",
+   "source": "whisper",
+   "size_mb": 547,
+   "need_vram_mb": 1169,
+   "weak": false,
+   "quality_ref": null,
+   "verified": {
+    "date": "2026-11-29",
+    "source": "huggingface.co ggerganov/whisper.cpp file metadata",
+    "url": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main"
+   }
+  }
+ ]
+}
