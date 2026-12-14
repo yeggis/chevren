@@ -12,7 +12,9 @@ use std::sync::RwLock;
 use serde::{Deserialize, Serialize};
 
 /// Browsers yt-dlp can read cookies from.
-pub const BROWSERS: &[&str] = &["firefox", "chrome", "chromium", "brave", "vivaldi", "edge"];
+pub const BROWSERS: &[&str] = &[
+    "firefox", "chrome", "chromium", "brave", "vivaldi", "edge", "opera", "whale",
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -383,6 +385,25 @@ mod tests {
             label: String::new(),
         };
         assert!(dotdot.validate().is_err());
+    }
+
+    #[test]
+    fn chromium_absolute_profile_validates() {
+        let mk = |p: &str| YoutubeAuth::Browser {
+            browser: "chromium".into(),
+            profile: Some(p.into()),
+            label: "Helium".into(),
+        };
+        assert!(mk("/abs/Helium/Default").validate().is_ok());
+        assert!(mk("/a/../b").validate().is_err());
+        for b in ["opera", "whale"] {
+            let a = YoutubeAuth::Browser {
+                browser: b.into(),
+                profile: None,
+                label: String::new(),
+            };
+            assert!(a.validate().is_ok(), "{b}");
+        }
     }
 
     #[test]

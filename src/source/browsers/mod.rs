@@ -8,8 +8,16 @@ use std::path::Path;
 
 use super::auth::YoutubeAuth;
 
+mod family;
+mod scan;
+
+pub use family::{BrowserFamily, ProfileDirError, custom_profile, family_of_dir};
+pub use scan::{Entry, Kind, Root, discover_entries, linux_entries, windows_roots};
+
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod windows;
 
 /// One selectable browser session. `label` is what the UI shows
 /// (e.g. `"Zen · Default (release)"`).
@@ -17,18 +25,54 @@ mod linux;
 pub struct BrowserProfile {
     pub label: String,
     pub auth: YoutubeAuth,
+    pub family: BrowserFamily,
+    /// The browser's display name ("Zen").
+    pub browser: String,
+    /// Profiles found for this browser (0 for a hand-made entry).
+    pub profile_count: usize,
+    /// Proven with yt-dlp on a real machine; `false` shows a hint.
+    pub tested: bool,
 }
 
-/// Installed browser profiles, in the order Zen, Firefox, LibreWolf,
-/// Chromium, Chrome, Brave, Vivaldi; each browser's default profile first.
+impl BrowserProfile {
+    /// A hand-made entry (saved session no longer found, plain default).
+    pub fn basic(label: impl Into<String>, auth: YoutubeAuth) -> Self {
+        let (family, browser) = match &auth {
+            YoutubeAuth::Browser { browser, label, .. } => (
+                if browser == "firefox" {
+                    BrowserFamily::Firefox
+                } else {
+                    BrowserFamily::Chromium
+                },
+                if label.is_empty() { browser } else { label }.clone(),
+            ),
+            _ => (BrowserFamily::Chromium, String::new()),
+        };
+        Self {
+            label: label.into(),
+            auth,
+            family,
+            browser,
+            profile_count: 0,
+            tested: false,
+        }
+    }
+}
+
+/// Installed browser profiles; each browser's default profile first.
 #[cfg(target_os = "linux")]
 pub fn discover(home: &Path) -> Vec<BrowserProfile> {
     linux::discover(home)
 }
 
+#[cfg(windows)]
+pub fn discover(_home: &Path) -> Vec<BrowserProfile> {
+    windows::discover()
+}
+
 /// Without profile discovery on this OS: yt-dlp's own default profile of each
 /// browser.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn discover(_home: &Path) -> Vec<BrowserProfile> {
     [
         ("firefox", "Firefox"),
@@ -37,13 +81,15 @@ pub fn discover(_home: &Path) -> Vec<BrowserProfile> {
         ("brave", "Brave"),
     ]
     .into_iter()
-    .map(|(browser, name)| BrowserProfile {
-        label: name.into(),
-        auth: YoutubeAuth::Browser {
-            browser: browser.into(),
-            profile: None,
-            label: name.into(),
-        },
+    .map(|(browser, name)| {
+        BrowserProfile::basic(
+            name,
+            YoutubeAuth::Browser {
+                browser: browser.into(),
+                profile: None,
+                label: name.into(),
+            },
+        )
     })
     .collect()
 }
@@ -225,6 +271,137 @@ mod tests {
         let found = discover(home.path());
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].label, "Chromium · ok");
+    }
+
+    #[test]
+    fn flatpak_and_snap_roots_found() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home
+            .path()
+            .join(".var/app/org.mozilla.firefox/.mozilla/firefox");
+        fs::create_dir_all(root.join("x.default")).unwrap();
+        write(
+            &root.join("profiles.ini"),
+            "[Profile0]\nName=default\nIsRelative=1\nPath=x.default\nDefault=1\n",
+        );
+        write(
+            &home
+                .path()
+                .join("snap/chromium/common/chromium/Local State"),
+            r#"{"profile":{"info_cache":{"Default":{"name":"Ben"}}}}"#,
+        );
+        let found = discover(home.path());
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].label, "Firefox (Flatpak) · default");
+        assert_eq!(found[1].label, "Chromium (Snap) · Ben");
+        assert_eq!(found[1].family, BrowserFamily::Chromium);
+        // A sandboxed root cannot be found by yt-dlp from a folder name.
+        let snap_dir = home.path().join("snap/chromium/common/chromium/Default");
+        match &found[1].auth {
+            YoutubeAuth::Browser {
+                browser, profile, ..
+            } => {
+                assert_eq!(browser, "chromium");
+                assert_eq!(profile.as_deref(), snap_dir.to_str());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(found[1].auth.validate().is_ok());
+    }
+
+    #[test]
+    fn firefox_forks_and_flatpak_only_browsers() {
+        let home = tempfile::tempdir().unwrap();
+        for (root, name) in [
+            (".floorp", "a"),
+            (".waterfox", "b"),
+            (".var/app/net.mullvad.MullvadBrowser/.mullvad-browser", "c"),
+        ] {
+            let r = home.path().join(root);
+            fs::create_dir_all(r.join(name)).unwrap();
+            write(
+                &r.join("profiles.ini"),
+                &format!("[Profile0]\nName={name}\nIsRelative=1\nPath={name}\nDefault=1\n"),
+            );
+        }
+        let found = discover(home.path());
+        let labels: Vec<&str> = found.iter().map(|b| b.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Floorp · a",
+                "Waterfox · b",
+                "Mullvad Browser (Flatpak) · c"
+            ]
+        );
+        assert!(found.iter().all(|b| b.family == BrowserFamily::Firefox));
+        assert!(found.iter().all(|b| b.profile_count == 1 && !b.tested));
+    }
+
+    #[test]
+    fn chromium_forks_use_absolute_profiles() {
+        let home = tempfile::tempdir().unwrap();
+        let state = r#"{"profile":{"info_cache":{"Default":{"name":"P"}}}}"#;
+        write(
+            &home.path().join(".config/net.imput.helium/Local State"),
+            state,
+        );
+        write(&home.path().join(".config/thorium/Local State"), state);
+        write(
+            &home
+                .path()
+                .join(".config/BraveSoftware/Brave-Origin/Local State"),
+            state,
+        );
+        let found = discover(home.path());
+        let names: Vec<&str> = found.iter().map(|b| b.browser.as_str()).collect();
+        assert_eq!(names, ["Brave Origin", "Helium", "Thorium"]);
+        for b in &found {
+            match &b.auth {
+                YoutubeAuth::Browser {
+                    browser, profile, ..
+                } => {
+                    assert!(["brave", "chromium"].contains(&browser.as_str()));
+                    assert!(Path::new(profile.as_deref().unwrap()).is_absolute());
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(b.auth.validate().is_ok());
+        }
+    }
+
+    #[test]
+    fn opera_is_one_profile_without_argument() {
+        let home = tempfile::tempdir().unwrap();
+        write(&home.path().join(".config/opera/Cookies"), "");
+        let found = discover(home.path());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, "Opera");
+        assert_eq!(
+            found[0].auth,
+            YoutubeAuth::Browser {
+                browser: "opera".into(),
+                profile: None,
+                label: "Opera".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn discovered_labels_carry_no_paths() {
+        let home = tempfile::tempdir().unwrap();
+        write(
+            &home
+                .path()
+                .join("snap/chromium/common/chromium/Local State"),
+            r#"{"profile":{"info_cache":{"Default":{"name":"Ben"}}}}"#,
+        );
+        write(&home.path().join(".config/opera/Cookies"), "");
+        for b in discover(home.path()) {
+            assert!(!b.label.contains(['/', '\\']), "{}", b.label);
+            assert!(!b.browser.contains(['/', '\\']));
+            assert!(!b.auth.log_label().contains(home.path().to_str().unwrap()));
+        }
     }
 
     #[test]

@@ -166,10 +166,7 @@ pub fn select_saved(profiles: &mut Vec<BrowserProfile>, saved: &YoutubeAuth) -> 
         return i;
     }
     let label = if label.is_empty() { browser } else { label };
-    profiles.push(BrowserProfile {
-        label: label.clone(),
-        auth: saved.clone(),
-    });
+    profiles.push(BrowserProfile::basic(label.clone(), saved.clone()));
     profiles.len() - 1
 }
 
@@ -714,10 +711,7 @@ mod tests {
 
     #[test]
     fn candidate_follows_the_choice() {
-        let list = vec![BrowserProfile {
-            label: "Zen".into(),
-            auth: zen(),
-        }];
+        let list = vec![BrowserProfile::basic("Zen", zen())];
         assert_eq!(candidate(Kind::Off, &[], 0, ""), Ok(YoutubeAuth::Off));
         assert_eq!(candidate(Kind::Browser, &list, 0, ""), Ok(zen()));
         assert_eq!(
@@ -743,14 +737,14 @@ mod tests {
 
     #[test]
     fn a_saved_profile_that_vanished_is_still_listed() {
-        let mut list = vec![BrowserProfile {
-            label: "Brave".into(),
-            auth: YoutubeAuth::Browser {
+        let mut list = vec![BrowserProfile::basic(
+            "Brave",
+            YoutubeAuth::Browser {
                 browser: "brave".into(),
                 profile: None,
                 label: "Brave".into(),
             },
-        }];
+        )];
         let first = list[0].auth.clone();
         assert_eq!(select_saved(&mut list, &first), 0);
         assert_eq!(select_saved(&mut list, &zen()), 1);

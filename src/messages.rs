@@ -817,6 +817,30 @@ pub fn err_auth_profile() -> &'static str {
         Lang::En => "invalid browser profile",
     }
 }
+pub fn err_profile_dir_not_absolute() -> &'static str {
+    match crate::i18n::lang() {
+        Lang::Tr => "klasör yolu mutlak olmalı ve `..` içermemeli",
+        Lang::En => "the folder path must be absolute and must not contain `..`",
+    }
+}
+pub fn err_profile_dir_missing() -> &'static str {
+    match crate::i18n::lang() {
+        Lang::Tr => "böyle bir klasör yok",
+        Lang::En => "that folder does not exist",
+    }
+}
+pub fn err_profile_dir_unknown() -> &'static str {
+    match crate::i18n::lang() {
+        Lang::Tr => "klasörde tarayıcı çerez deposu bulunamadı (cookies.sqlite ya da Cookies)",
+        Lang::En => "no browser cookie store found in the folder (cookies.sqlite or Cookies)",
+    }
+}
+pub fn custom_folder_label() -> &'static str {
+    match crate::i18n::lang() {
+        Lang::Tr => "Özel klasör",
+        Lang::En => "Custom folder",
+    }
+}
 pub fn err_auth_cookies_path() -> &'static str {
     match crate::i18n::lang() {
         Lang::Tr => "çerez dosyası yolu mutlak olmalı ve `..` içermemeli",
