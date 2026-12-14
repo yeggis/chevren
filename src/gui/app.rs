@@ -308,7 +308,7 @@ impl GuiApp {
             .unwrap_or_default();
         crate::i18n::set(settings.ui_lang);
         let dark = is_dark(settings.theme, cc.egui_ctx.system_theme());
-        let tokens = theme::Tokens::for_mode(dark);
+        let tokens = theme::Tokens::for_mode(dark).with_bg_alpha(settings.window_alpha());
         theme::install(&cc.egui_ctx, &tokens, dark);
 
         // The embedded player reads the session at every load.
@@ -1186,7 +1186,7 @@ impl GuiApp {
         let s = AppSettings::load(&AppSettings::path_beside(&self.config_path)).unwrap_or_default();
         crate::i18n::set(s.ui_lang);
         let dark = is_dark(s.theme, ctx.system_theme());
-        self.tokens = theme::Tokens::for_mode(dark);
+        self.tokens = theme::Tokens::for_mode(dark).with_bg_alpha(s.window_alpha());
         theme::install(ctx, &self.tokens, dark);
         self.reduce_motion = s.reduce_motion;
         // The embedded player reads the session at every load.
@@ -1268,6 +1268,9 @@ impl GuiApp {
         match outcome {
             None => {}
             Some(SettingsAction::Changed) => self.apply_settings(ctx),
+            // Everything personal is gone; leaving through `on_exit` would
+            // save the playhead and recreate the cache, so end right here.
+            Some(SettingsAction::Wiped) => std::process::exit(0),
             Some(SettingsAction::Back) => {
                 // A change made on the last frame (or a direction typed just
                 // before leaving) still counts.

@@ -5,12 +5,18 @@
 //! shown masked (last four characters at most), never logged, and written
 //! only through `AppSettings` (0600). `config.toml` is never written.
 //!
-//! Sections not yet redone (speech, YouTube, playback, look, cache) are drawn
-//! by the old code in `gui::settings` until their own task replaces them.
+//! Sections not yet redone (speech, YouTube) are drawn by the old code in
+//! `gui::settings` until their own task replaces them.
 
+mod advanced;
+mod cache;
 mod connections;
 pub mod logic;
+mod look;
 mod order;
+mod playback;
+
+pub use advanced::delete_confirmed;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -30,9 +36,8 @@ use crate::gui::shell::{self, Route};
 use crate::gui::text;
 use crate::gui::theme::Tokens;
 use crate::gui::ui::{
-    Btn, BtnKind, DialogResult, Tip, chip, dialog, icon_font, list_nav_item, medium, segmented,
+    Btn, BtnKind, DialogResult, Tip, chip, dialog, icon_font, list_nav_item, medium,
 };
-use crate::i18n::UiLang;
 use crate::usage::UsageReport;
 
 /// The eight categories, in the order the list shows them.
@@ -88,6 +93,8 @@ pub enum SettingsAction {
     Changed,
     /// Esc: back to the library.
     Back,
+    /// All personal data was deleted: the window must end without saving anything.
+    Wiped,
 }
 
 /// What the window lends the page for one frame.
@@ -153,6 +160,19 @@ pub struct SettingsScreen {
     pub(crate) to: String,
     // YouTube session
     pub(crate) yt: crate::gui::youtube_ui::YoutubeForm,
+    // Look
+    /// The transparency knob's value while it is being dragged.
+    pub(crate) alpha_live: Option<f32>,
+    // Playback: which side's language list is open (0 source, 1 target).
+    pub(crate) dir_menu: Option<u8>,
+    // Advanced
+    /// `chevren://` registration in progress (`true` = removing).
+    pub(crate) proto: Option<(bool, Receiver<Result<(), String>>)>,
+    /// Where chevren's personal files are; `None` disables "delete all".
+    pub(crate) locations: Option<crate::uninstall::Locations>,
+    pub(crate) wipe: Option<advanced::Wipe>,
+    /// The deletion finished.
+    pub(crate) wiped: bool,
 }
 
 pub(crate) fn tip(name: &'static str, what: &str) -> Tip {
@@ -161,7 +181,9 @@ pub(crate) fn tip(name: &'static str, what: &str) -> Tip {
 
 impl SettingsScreen {
     pub fn new(config_path: PathBuf, cache_root: PathBuf) -> Self {
-        Self::with_dirs(config_path, cache_root, model::models_dir())
+        let mut s = Self::with_dirs(config_path, cache_root, model::models_dir());
+        s.locations = crate::uninstall::Locations::from_env();
+        s
     }
 
     pub(crate) fn with_dirs(
@@ -198,6 +220,14 @@ impl SettingsScreen {
             from: String::new(),
             to: String::new(),
             yt: crate::gui::youtube_ui::YoutubeForm::default(),
+            alpha_live: None,
+            dir_menu: None,
+            proto: None,
+            // Only `new` points at the real folders; tests and snapshots
+            // that go through `with_dirs` can never delete them.
+            locations: None,
+            wipe: None,
+            wiped: false,
         };
         s.reload();
         s.from = s
@@ -300,14 +330,17 @@ impl SettingsScreen {
     }
 
     fn any_modal(&self) -> bool {
-        self.confirm_key.is_some() || self.confirm_model.is_some() || self.confirm_clear
+        self.confirm_key.is_some()
+            || self.confirm_model.is_some()
+            || self.confirm_clear
+            || self.wipe.is_some()
     }
 
     // -----------------------------------------------------------------------
     // Polling background work
     // -----------------------------------------------------------------------
 
-    pub(crate) fn poll(&mut self, _ctx: &egui::Context) {
+    pub(crate) fn poll(&mut self, ctx: &egui::Context) {
         if let KeyTest::Running(rx) = &self.key_test {
             // A worker that died without answering is a failed test.
             match rx.try_recv() {
@@ -364,6 +397,8 @@ impl SettingsScreen {
                 Err(TryRecvError::Empty) => {}
             }
         }
+        self.poll_proto();
+        self.poll_wipe(ctx);
     }
 
     // -----------------------------------------------------------------------
@@ -469,6 +504,9 @@ impl SettingsScreen {
             }
         });
         self.dialogs(&ctx, t);
+        if self.wiped {
+            return Some(SettingsAction::Wiped);
+        }
         if self.back {
             self.back = false;
             self.leave();
@@ -484,6 +522,7 @@ impl SettingsScreen {
                 self.commit_direction();
             }
             self.section = s;
+            self.dir_menu = None;
         }
     }
 
@@ -524,15 +563,10 @@ impl SettingsScreen {
             SettingsSection::Order => self.order(ui, t),
             SettingsSection::Speech => self.speech(ui, ctx, t, sc.downloads),
             SettingsSection::Youtube => self.youtube(ui, t),
-            SettingsSection::Playback => self.playback(ui, ctx, t),
-            SettingsSection::Look => {
-                self.language_row(ui, t);
-                self.look(ui);
-            }
+            SettingsSection::Playback => self.playback(ui, t),
+            SettingsSection::Look => self.look(ui, t),
             SettingsSection::Cache => self.cache(ui, ctx, t),
-            SettingsSection::Advanced => {
-                ui.label(text::help(text::tx().set_section_pending).color(t.text2));
-            }
+            SettingsSection::Advanced => self.advanced(ui, t),
         }
         if let Some((msg, err)) = &self.note {
             ui.add_space(12.0);
@@ -542,58 +576,12 @@ impl SettingsScreen {
         ui.add_space(32.0);
     }
 
-    /// "Arayüz dili": stays here (new kit) until the Look section is redone.
-    fn language_row(&mut self, ui: &mut egui::Ui, t: &Tokens) {
-        card(ui, t, |ui| {
-            card_pad(ui, t, false, |ui| {
-                let mut idx = match self.app.ui_lang {
-                    UiLang::System => 0,
-                    UiLang::Tr => 1,
-                    UiLang::En => 2,
-                };
-                setting_row(
-                    ui,
-                    t,
-                    text::tx().set_ui_lang,
-                    text::tx().set_ui_lang_help,
-                    |ui| {
-                        let items = [
-                            (
-                                text::tx().set_theme_system,
-                                tip(text::tx().set_theme_system, text::tx().set_ui_lang_help),
-                            ),
-                            (
-                                text::tx().set_ui_lang_tr,
-                                tip(text::tx().set_ui_lang_tr, text::tx().set_ui_lang_help),
-                            ),
-                            (
-                                text::tx().set_ui_lang_en,
-                                tip(text::tx().set_ui_lang_en, text::tx().set_ui_lang_help),
-                            ),
-                        ];
-                        let before = idx;
-                        segmented(ui, t, &items, &mut idx);
-                        if idx != before {
-                            let choice = [UiLang::System, UiLang::Tr, UiLang::En][idx];
-                            if self.update(|s| {
-                                s.ui_lang = choice;
-                                Ok(())
-                            }) {
-                                crate::i18n::set(choice);
-                                ui.ctx().request_repaint();
-                            }
-                        }
-                    },
-                );
-            });
-        });
-    }
-
     // -----------------------------------------------------------------------
     // Confirmation dialogs
     // -----------------------------------------------------------------------
 
     fn dialogs(&mut self, ctx: &egui::Context, t: &Tokens) {
+        self.wipe_dialog(ctx, t);
         if let Some((ei, ki)) = self.confirm_key {
             let masked = self
                 .cfg
@@ -824,6 +812,16 @@ pub(crate) fn list_row(
     let y2 = y + g1.size().y + 2.0;
     p.galley(pos2(text_left, y), g1, t.text);
     p.galley(pos2(text_left, y2), g2, t.text2);
+}
+
+/// The parts of a control row in the order to draw them so that index 0 ends
+/// up leftmost: reversed inside the right-to-left row of a wide
+/// [`setting_row`], as given inside the stacked (left-to-right) one.
+pub(crate) fn ordered<const N: usize>(ui: &egui::Ui, mut parts: [usize; N]) -> [usize; N] {
+    if ui.layout().main_dir() == egui::Direction::RightToLeft {
+        parts.reverse();
+    }
+    parts
 }
 
 /// A setting: title (14/500) and one help line (13 `text2`) on the left, the

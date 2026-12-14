@@ -36,12 +36,24 @@ enum Mode {
     SettingsConnections,
     /// Settings, Model order category.
     SettingsOrder,
+    /// Settings, Playback category.
+    SettingsPlayback,
+    /// Settings, Appearance category.
+    SettingsLook,
+    /// Settings, Appearance category on the light theme.
+    SettingsLookLight,
+    /// Settings, Cache category (a 214 MB cache).
+    SettingsCache,
+    /// Settings, Advanced category.
+    SettingsAdvanced,
+    /// Settings, Advanced category with the "delete all personal data" dialog.
+    SettingsAdvancedDelete,
     /// Library over a bright test pattern with the window background at 60 %.
     Alpha60,
 }
 
 /// File-name stem of each snapshot state: `<screen>-<state>`.
-const STATES: [(&str, Mode); 11] = [
+const STATES: [(&str, Mode); 17] = [
     ("library-default", Mode::Default),
     ("library-empty", Mode::Empty),
     ("library-loading", Mode::Loading),
@@ -52,8 +64,27 @@ const STATES: [(&str, Mode); 11] = [
     ("quota-default", Mode::Quota),
     ("settings-connections", Mode::SettingsConnections),
     ("settings-order", Mode::SettingsOrder),
+    ("settings-playback", Mode::SettingsPlayback),
+    ("settings-look", Mode::SettingsLook),
+    ("settings-look-light", Mode::SettingsLookLight),
+    ("settings-cache", Mode::SettingsCache),
+    ("settings-advanced", Mode::SettingsAdvanced),
+    ("settings-advanced-delete", Mode::SettingsAdvancedDelete),
     ("library-default-alpha60", Mode::Alpha60),
 ];
+
+/// The Settings category a state shows, `None` for the other screens.
+fn settings_section(mode: Mode) -> Option<SettingsSection> {
+    Some(match mode {
+        Mode::SettingsConnections => SettingsSection::Connections,
+        Mode::SettingsOrder => SettingsSection::Order,
+        Mode::SettingsPlayback => SettingsSection::Playback,
+        Mode::SettingsLook | Mode::SettingsLookLight => SettingsSection::Look,
+        Mode::SettingsCache => SettingsSection::Cache,
+        Mode::SettingsAdvanced | Mode::SettingsAdvancedDelete => SettingsSection::Advanced,
+        _ => return None,
+    })
+}
 
 /// Window sizes (spec §8): wide, medium, narrow.
 const WIDTHS: [(u32, u32); 3] = [(1900, 1080), (1100, 760), (700, 640)];
@@ -371,6 +402,31 @@ fn seed_settings(dir: &std::path::Path) {
     std::fs::write(dir.join("app.toml"), toml).expect("seed app.toml");
 }
 
+/// A 214 MB cache folder (a sparse file: only its size matters).
+fn seed_cache(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).expect("cache dir");
+    let f = std::fs::File::create(dir.join("videos.bin")).expect("cache file");
+    f.set_len(214 * 1024 * 1024).expect("size");
+}
+
+/// What the delete-all dialog lists (no real folder is read).
+fn wipe_items(root: &std::path::Path) -> Vec<crate::uninstall::Item> {
+    [
+        ("cache", 214 * 1024 * 1024),
+        ("models", 1_610_612_736),
+        ("config", 4096),
+        ("desktop entry", 180),
+        ("systemd unit", 230),
+    ]
+    .into_iter()
+    .map(|(label, bytes)| crate::uninstall::Item {
+        label,
+        path: root.join("chevren").join(label),
+        bytes,
+    })
+    .collect()
+}
+
 /// Request counts: 88 today for the first key, none for the second.
 fn settings_usage() -> crate::usage::UsageReport {
     use crate::translate::limit::key_hash;
@@ -411,7 +467,7 @@ fn ui_snapshots() {
                 let tokens = if mode == Mode::Alpha60 {
                     theme::Tokens::dark().with_bg_alpha(0.6)
                 } else {
-                    theme::Tokens::for_mode(true)
+                    theme::Tokens::for_mode(mode != Mode::SettingsLookLight)
                 };
                 let (mut rows, mut jobs) = if mode == Mode::Jobs {
                     job_rows()
@@ -437,7 +493,7 @@ fn ui_snapshots() {
                         // here frame 0 does it and the next ones draw.
                         if !installed {
                             installed = true;
-                            theme::install(ui.ctx(), &tokens, true);
+                            theme::install(ui.ctx(), &tokens, mode != Mode::SettingsLookLight);
                             ui.ctx().request_repaint();
                             return;
                         }
@@ -489,9 +545,7 @@ fn ui_snapshots() {
                         shell_state.route = match mode {
                             Mode::Jobs => shell::Route::Jobs,
                             Mode::Quota => shell::Route::Quota,
-                            Mode::SettingsConnections | Mode::SettingsOrder => {
-                                shell::Route::Settings
-                            }
+                            m if settings_section(m).is_some() => shell::Route::Settings,
                             _ => shell::Route::Library,
                         };
                         shell::show(&ctx, &tokens, &mut shell_state, 2, quota);
@@ -512,7 +566,7 @@ fn ui_snapshots() {
                                 let usage = fake_usage();
                                 panel().show(&ctx, |ui| quota::show(ui, &tokens, Some(&usage)));
                             }
-                            Mode::SettingsConnections | Mode::SettingsOrder => {
+                            m if settings_section(m).is_some() => {
                                 let page = settings.get_or_insert_with(|| {
                                     seed_settings(&scratch);
                                     let mut s = SettingsScreen::new(
@@ -525,8 +579,14 @@ fn ui_snapshots() {
                                         "qwen3:8b".to_string(),
                                         "translategemma:4b".to_string(),
                                     ]);
-                                    if mode == Mode::SettingsOrder {
-                                        s.section = SettingsSection::Order;
+                                    if let Some(sec) = settings_section(mode) {
+                                        s.section = sec;
+                                    }
+                                    if mode == Mode::SettingsCache {
+                                        seed_cache(&scratch.join("cache"));
+                                    }
+                                    if mode == Mode::SettingsAdvancedDelete {
+                                        s.wipe_for_snapshot(wipe_items(&scratch));
                                     }
                                     s
                                 });

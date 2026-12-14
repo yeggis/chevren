@@ -754,6 +754,13 @@ pub fn err_not_found() -> &'static str {
         Lang::En => "not found",
     }
 }
+/// "zaman aşımı" (a helper program ran too long and was stopped).
+pub fn err_timed_out() -> &'static str {
+    match crate::i18n::lang() {
+        Lang::Tr => "zaman aşımı",
+        Lang::En => "timed out",
+    }
+}
 /// "dosya hatası: ..." (an I/O failure).
 pub fn err_io(e: &dyn std::fmt::Display) -> String {
     match crate::i18n::lang() {

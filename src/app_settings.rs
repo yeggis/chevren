@@ -31,9 +31,23 @@ pub struct AppSettings {
     pub youtube_asked: bool,
     /// Interface language; unknown values read as `System`.
     pub ui_lang: crate::i18n::UiLang,
+    /// Window background opacity (1.0 = opaque). Read through
+    /// [`AppSettings::window_alpha`], which clamps it.
+    pub window_alpha: Option<f32>,
 }
 
+/// Lowest window opacity the settings allow (text stays readable).
+pub const MIN_WINDOW_ALPHA: f32 = 0.8;
+
 impl AppSettings {
+    /// Window opacity: 1.0 when unset or not a number, else `0.8..=1.0`.
+    pub fn window_alpha(&self) -> f32 {
+        match self.window_alpha {
+            Some(a) if a.is_finite() => a.clamp(MIN_WINDOW_ALPHA, 1.0),
+            _ => 1.0,
+        }
+    }
+
     /// `app.toml` in the same folder as `config_path`.
     pub fn path_beside(config_path: &Path) -> PathBuf {
         config_path.with_file_name(APP_FILE)
@@ -98,6 +112,25 @@ mod tests {
             toml::from_str::<AppSettings>("").unwrap().ui_lang,
             UiLang::System
         );
+    }
+
+    #[test]
+    fn window_alpha_is_clamped() {
+        let s: AppSettings = toml::from_str("window_alpha = 0.3").unwrap();
+        assert_eq!(s.window_alpha(), 0.8);
+        let s: AppSettings = toml::from_str("window_alpha = 7.0").unwrap();
+        assert_eq!(s.window_alpha(), 1.0);
+        let s: AppSettings = toml::from_str("window_alpha = nan").unwrap();
+        assert_eq!(s.window_alpha(), 1.0);
+        assert_eq!(AppSettings::default().window_alpha(), 1.0);
+        let s = AppSettings {
+            window_alpha: Some(0.9),
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.toml");
+        s.save(&path).unwrap();
+        assert_eq!(AppSettings::load(&path).unwrap().window_alpha(), 0.9);
     }
 
     #[test]

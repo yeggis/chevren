@@ -2,20 +2,55 @@
 
 use super::*;
 use crate::messages;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Longest a helper (`xdg-mime`, `systemctl`, ...) may take.
+const RUN_LIMIT: Duration = Duration::from_secs(20);
 
 fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
-    let out = Command::new(cmd)
+    run_within(cmd, args, RUN_LIMIT)
+}
+
+/// Runs a helper with its input closed and its output captured; a helper
+/// still running after `limit` is killed and counts as a failure.
+fn run_within(cmd: &str, args: &[&str], limit: Duration) -> Result<(), String> {
+    let mut child = Command::new(cmd)
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| messages::err_setup_cmd(cmd, &e.to_string()))?;
-    if out.status.success() {
+    // Read stderr on its own thread so a chatty helper cannot fill the pipe
+    // and stall while we wait.
+    let mut pipe = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(p) = pipe.as_mut() {
+            let _ = std::io::Read::read_to_string(p, &mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(messages::err_setup_cmd(cmd, messages::err_timed_out()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(e) => return Err(messages::err_setup_cmd(cmd, &e.to_string())),
+        }
+    };
+    let err = reader.join().unwrap_or_default();
+    if status.success() {
         Ok(())
     } else {
-        Err(messages::err_setup_cmd(
-            cmd,
-            String::from_utf8_lossy(&out.stderr).trim(),
-        ))
+        Err(messages::err_setup_cmd(cmd, err.trim()))
     }
 }
 
@@ -96,5 +131,23 @@ pub fn run_setup(watch: bool, remove: bool) -> Result<(), String> {
         setup_watch(remove)
     } else {
         setup_url(remove)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_helper_that_hangs_is_killed_at_the_limit() {
+        let r = run_within("sleep", &["30"], Duration::from_millis(200));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn a_helper_that_succeeds_or_fails_reports_it() {
+        assert!(run_within("true", &[], RUN_LIMIT).is_ok());
+        assert!(run_within("false", &[], RUN_LIMIT).is_err());
+        assert!(run_within("chevren-no-such-helper", &[], RUN_LIMIT).is_err());
     }
 }

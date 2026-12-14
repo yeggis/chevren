@@ -281,6 +281,26 @@ pub fn set_nav_tip(label: &str) -> String {
     }
 }
 
+/// Confirmation hint of the delete-all dialog.
+pub fn wipe_prompt() -> String {
+    match lang() {
+        Lang::Tr => format!("Onaylamak için “{}” yaz.", tx().delete_word),
+        Lang::En => format!("Type “{}” to confirm.", tx().delete_word),
+    }
+}
+
+/// Plain name of a `uninstall::plan` item, in the interface language.
+pub fn wipe_label(label: &str) -> &str {
+    match label {
+        "cache" => tx().wipe_cache,
+        "models" => tx().wipe_models,
+        "config" => tx().wipe_config,
+        "desktop entry" => tx().wipe_desktop,
+        "systemd unit" => tx().wipe_service,
+        other => other,
+    }
+}
+
 // YouTube session (settings and the one-time question).
 pub fn yt_probe_failed(why: &str) -> String {
     match lang() {
@@ -692,7 +712,6 @@ texts! {
     set_tip_down: "Çeviri sırasında bir aşağı alır", "Moves it one place down in the translation order";
     set_tip_move: "app.toml'a kopyalar; config.toml'a dokunmaz", "Copies them to app.toml; config.toml is not touched";
     set_conn_footer_app: "Bağlantılar app.toml'da saklanır (yalnız senin okuyabildiğin dosya).", "Connections are stored in app.toml (a file only you can read).";
-    set_section_pending: "Bu bölüm bir sonraki adımda yenileniyor.", "This section is being redone in a later step.";
     set_save_failed: "Ayar dosyası yazılamadı.", "The settings file could not be written.";
     set_action_failed: "İşlem yapılamadı.", "The action failed.";
     set_in_effect_app: "Geçerli bağlantılar: app.toml", "Connections in effect: app.toml";
@@ -734,7 +753,6 @@ texts! {
     set_cache_size: "Toplam boyut", "Total size";
     set_cache_measuring: "Hesaplanıyor…", "Calculating…";
     set_cache_open: "Klasörü aç", "Open folder";
-    set_cache_clear: "Önbelleği temizle", "Clear cache";
     set_cache_clear_title: "Önbellek temizlensin mi?", "Clear the cache?";
     set_cache_clear_body: "Tüm videoların çevirileri ve küçük resimleri silinir. Konuşma tanıma modelleri silinmez. Geri alınamaz.", "The translations and thumbnails of all videos are deleted. Speech recognition models are not deleted. This cannot be undone.";
     set_cache_cleared: "Önbellek temizlendi.", "Cache cleared.";
@@ -743,9 +761,6 @@ texts! {
     set_external: "Videoyu harici mpv'de aç", "Open videos in external mpv";
     set_external_note: "Bir sonraki açılışta geçerli olur.", "Takes effect the next time you open a video.";
     set_direction: "Varsayılan çeviri yönü", "Default translation direction";
-    set_direction_from: "Kaynak dil", "Source language";
-    set_direction_to: "Çeviri dili", "Translation language";
-    set_direction_bad: "Dil kodu iki ya da üç harf olmalı (örnek: en, tr).", "A language code must be two or three letters (example: en, tr).";
     set_theme: "Tema", "Theme";
     set_theme_system: "Sistem", "System";
     set_theme_dark: "Koyu", "Dark";
@@ -767,6 +782,49 @@ texts! {
     set_yt_testing: "Deneniyor…", "Testing…";
     set_yt_save: "Kaydet", "Save";
     set_yt_saved: "YouTube oturumu kaydedildi.", "YouTube session saved.";
+    set_playback_help: "Pano, oynatıcı ve çeviri yönü.", "Clipboard, player and translation direction.";
+    set_look_help: "Tema, dil ve hareket.", "Theme, language and motion.";
+    set_adv_help: "Komut satırındaki her şey burada da var.", "Everything on the command line is here too.";
+    set_cache_help: "Çeviriler ve küçük resimler. Konuşma tanıma modelleri burada sayılmaz.", "Translations and thumbnails. Speech recognition models are not counted here.";
+    set_theme_help: "Açık ya da koyu görünüm; Sistem masaüstünü izler.", "Light or dark; System follows the desktop.";
+    set_reduce_motion_help: "Geçişler ve kaymalar kapanır.", "Transitions and slides are turned off.";
+    set_alpha: "Pencere saydamlığı", "Window transparency";
+    set_alpha_help: "Pencerenin arka planı masaüstünü biraz gösterir (en çok %20).", "The window background lets the desktop show through a little (20% at most).";
+    set_not_available: "Bu sistemde yok", "Not on this system";
+    set_watch_linux_only: "Pano izleyici yalnız Linux'ta çalışır.", "The clipboard watcher works on Linux only.";
+    set_direction_help: "Tek video için İzle düğmesinin yanındaki oktan değiştirebilirsin.", "For a single video you can change it with the arrow next to Watch.";
+    set_clear: "Temizle", "Clear";
+    set_cache_clearing: "Önbellek temizleniyor", "The cache is being cleared";
+    set_tip_cache_open: "Önbellek klasörünü dosya yöneticisinde açar", "Opens the cache folder in your file manager";
+    set_tip_cache_clear: "Tüm çevirileri ve küçük resimleri siler; önce sorar", "Deletes all translations and thumbnails; asks first";
+    set_proto: "chevren:// bağlantıları", "chevren:// links";
+    set_proto_help: "Tarayıcıdaki TR düğmesi videoyu doğrudan burada açar.", "The TR button in the browser opens the video directly here.";
+    set_proto_save: "Kaydet", "Register";
+    set_proto_linux_only: "chevren:// bağlantıları yalnız Linux'ta kaydedilir.", "chevren:// links can be registered on Linux only.";
+    set_proto_saved: "Bağlantı kaydı yazıldı.", "Link handler registered.";
+    set_proto_removed: "Bağlantı kaydı kaldırıldı.", "Link handler removed.";
+    set_tip_proto_save: "chevren:// bağlantılarını bu programla açan kaydı yazar", "Writes the entry that opens chevren:// links with this program";
+    set_tip_proto_remove: "chevren:// bağlantı kaydını kaldırır", "Removes the chevren:// link entry";
+    set_files: "Ayar dosyaları", "Settings files";
+    set_tip_files_open: "Ayar klasörünü dosya yöneticisinde açar", "Opens the settings folder in your file manager";
+    set_wipe: "Tüm kişisel verileri sil", "Delete all personal data";
+    set_wipe_help: "Önbellek, modeller, ayarlar ve kayıtlar silinir. Program kalır.", "Cache, models, settings and records are deleted. The program stays.";
+    set_wipe_btn: "Sil…", "Delete…";
+    set_tip_wipe: "Nelerin silineceğini listeler; önce onay ister", "Lists what would be deleted; asks first";
+    set_wipe_title: "Tüm kişisel veriler silinsin mi?", "Delete all personal data?";
+    set_wipe_body: "Aşağıdakiler bu bilgisayardan silinir. Geri alınamaz. Program kalır; silme bitince kapanır.", "The following is deleted from this computer. This cannot be undone. The program stays; it closes when the deletion is done.";
+    set_wipe_none: "Silinecek bir şey yok.", "There is nothing to delete.";
+    set_wipe_running: "Siliniyor…", "Deleting…";
+    set_wipe_confirm: "Her şeyi sil", "Delete everything";
+    set_tip_wipe_confirm: "Listelenen her şeyi siler; geri alınamaz", "Deletes everything listed; this cannot be undone";
+    set_tip_wipe_locked: "Önce onay sözcüğünü yaz", "Type the confirmation word first";
+    set_tip_wipe_field: "Silmeyi onaylamak için sözcüğü yaz", "Type the word to confirm the deletion";
+    delete_word: "sil", "delete";
+    wipe_cache: "Önbellek", "Cache";
+    wipe_models: "Modeller ve veri", "Models and data";
+    wipe_config: "Ayarlar ve anahtarlar", "Settings and keys";
+    wipe_desktop: "Bağlantı kaydı", "Link handler entry";
+    wipe_service: "Pano hizmeti", "Clipboard service";
     yt_probe_ok: "Çalışıyor", "Works";
     yt_probe_sign_in: "YouTube hâlâ giriş istiyor", "YouTube still asks for a sign-in";
     yt_probe_ytdlp_missing: "yt-dlp bulunamadı", "yt-dlp not found";
