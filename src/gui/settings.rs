@@ -17,6 +17,7 @@ use super::theme::Tokens;
 use crate::app_settings::{AppSettings, Theme};
 use crate::asr::model::{self, CATALOG, ModelInfo};
 use crate::config::{Config, EngineConfig, EngineKind, Profile};
+use crate::i18n::UiLang;
 
 const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com";
 const OLLAMA_ROOT: &str = "http://localhost:11434";
@@ -1357,6 +1358,24 @@ impl Settings {
                 s.theme = theme;
                 Ok(())
             });
+        }
+        ui.add_space(12.0);
+        ui.label(text::section(text::tx().set_ui_lang));
+        let mut choice = self.app.ui_lang;
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut choice, UiLang::System, text::tx().set_theme_system);
+            ui.selectable_value(&mut choice, UiLang::Tr, text::tx().set_ui_lang_tr);
+            ui.selectable_value(&mut choice, UiLang::En, text::tx().set_ui_lang_en);
+        });
+        if choice != self.app.ui_lang {
+            let saved = self.update(|s| {
+                s.ui_lang = choice;
+                Ok(())
+            });
+            if saved {
+                crate::i18n::set(choice);
+                ui.ctx().request_repaint();
+            }
         }
         ui.add_space(12.0);
         let mut rm = self.app.reduce_motion;

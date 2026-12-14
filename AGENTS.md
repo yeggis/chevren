@@ -29,7 +29,7 @@ Kullanıcı YouTube'da gezerken İngilizce videolara denk geliyor ve İngilizces
 - Dil kodları koda gömülmez; `Config.source_lang` / `target_lang` (varsayılan `"en"` / `"tr"`) ve `--from` / `--to` bayraklarından gelir. EN→TR ve TR→EN ikisi de çalışmalı.
 - Hiçbir satır sessizce atlanmaz; çevrilemeyen satır kaynak dilde kalır ve sayısı kullanıcıya bildirilir.
 - **Satır kayması = 0 (Plan 1b tanımı):** her kaynak cue tam bir çıktı grubuna aittir; gruplar sıralı ve bitişiktir; grubun/olayın zamanı kaynak aralığının içindedir; kaynakta olmayan zaman üretilmez.
-- Kullanıcıya görünen mesajlar Türkçe, `src/messages.rs` içinde sabit olarak toplanır.
+- Kullanıcıya görünen metin iki dilde (TR/EN), `src/gui/text.rs` ve `src/messages.rs` tablolarında; yeni anahtar iki dille birlikte eklenir.
 - Commit mesajları İngilizce, Conventional Commits; son satır tam olarak `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (alt ajan kendi model adını yazmaz). Yazar e-postası GitHub noreply (repo yerel ayarı).
 - Her kullanıcıya görünen özellik `README.md` (EN) ve `README-tr.md` (TR) güncellemesiyle aynı commit'te gelir.
 - Windows derlemesi kırılmaz (aşağıdaki cfg kuralı). Yollar `directories` crate'iyle.

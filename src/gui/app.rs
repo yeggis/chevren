@@ -306,6 +306,7 @@ impl GuiApp {
     ) -> Result<Self, String> {
         let settings = AppSettings::load(&AppSettings::path_beside(&Config::default_path()))
             .unwrap_or_default();
+        crate::i18n::set(settings.ui_lang);
         let dark = is_dark(settings.theme, cc.egui_ctx.system_theme());
         let tokens = theme::Tokens::for_mode(dark);
         theme::install(&cc.egui_ctx, &tokens, dark);
@@ -1183,6 +1184,7 @@ impl GuiApp {
     /// Takes in what the settings page saved: look, motion, model, direction.
     fn apply_settings(&mut self, ctx: &egui::Context) {
         let s = AppSettings::load(&AppSettings::path_beside(&self.config_path)).unwrap_or_default();
+        crate::i18n::set(s.ui_lang);
         let dark = is_dark(s.theme, ctx.system_theme());
         self.tokens = theme::Tokens::for_mode(dark);
         theme::install(ctx, &self.tokens, dark);

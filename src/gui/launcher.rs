@@ -848,6 +848,14 @@ impl Launcher {
         }
     }
 
+    /// Marks these jobs as already seen, so a snapshot's fake rows are not
+    /// replaced by a reload of the (empty) cache (headless snapshots only).
+    #[cfg(all(test, feature = "ui-snapshots"))]
+    pub(super) fn seen_jobs_for_snapshot(&mut self, jobs: &[JobView]) {
+        self.job_ids = jobs.iter().map(|j| j.video_id.clone()).collect();
+        self.last_reload = Some(Instant::now());
+    }
+
     /// Pretends the clipboard holds this video (headless snapshots only).
     #[cfg(all(test, feature = "ui-snapshots"))]
     pub(super) fn set_clipboard_for_snapshot(&self, id: &str) {
