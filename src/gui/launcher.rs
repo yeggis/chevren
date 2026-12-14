@@ -18,6 +18,7 @@ use super::ui::StatusKind;
 use crate::cache::{Cache, JobState, Listing};
 use crate::events::percent;
 use crate::link;
+use crate::source::youtube::DetailsError;
 
 /// The buttons on a library card's status row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -781,24 +782,55 @@ fn fetch_avatar_once(
     }
 }
 
+/// How one backfill went, for the "stop asking" counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Backfill {
+    /// Written: the list must be read again.
+    Done,
+    /// This video alone failed (unavailable, deleted meanwhile, disk error).
+    Video,
+    /// The connection failed or timed out.
+    Network,
+}
+
+/// The consecutive-network-failure count after an outcome: only the network
+/// counts, a success resets it, a bad video leaves it as it was.
+pub(super) fn next_backfill_fails(fails: u32, outcome: Backfill) -> u32 {
+    match outcome {
+        Backfill::Done => 0,
+        Backfill::Video => fails,
+        Backfill::Network => fails + 1,
+    }
+}
+
 /// Reads the missing channel and length of one entry and writes only what is
 /// still empty (nothing at all when the video was deleted meanwhile).
-fn backfill_once(rt: &tokio::runtime::Runtime, cache: &Cache, id: &str) -> bool {
-    match rt.block_on(crate::source::youtube::video_details(id)) {
-        Ok(d) => {
-            let _ = cache.backfill_details(
-                id,
-                d.channel_name.as_deref(),
-                d.channel_url.as_deref(),
-                d.duration_secs,
-            );
-            true
+fn backfill_once(rt: &tokio::runtime::Runtime, cache: &Cache, id: &str) -> Backfill {
+    let debug = |what: &dyn std::fmt::Display| {
+        if std::env::var_os("CHEVREN_DEBUG").is_some() {
+            eprintln!("[chevren] backfill: {what}");
         }
-        Err(e) => {
-            if std::env::var_os("CHEVREN_DEBUG").is_some() {
-                eprintln!("[chevren] backfill: {e}");
+    };
+    match rt.block_on(crate::source::youtube::video_details(id)) {
+        Ok(d) => match cache.backfill_details(
+            id,
+            d.channel_name.as_deref(),
+            d.channel_url.as_deref(),
+            d.duration_secs,
+        ) {
+            Ok(()) => Backfill::Done,
+            Err(e) => {
+                debug(&e);
+                Backfill::Video
             }
-            false
+        },
+        Err(DetailsError::Unavailable(e)) => {
+            debug(&e);
+            Backfill::Video
+        }
+        Err(DetailsError::Network(e)) => {
+            debug(&e);
+            Backfill::Network
         }
     }
 }
@@ -860,14 +892,13 @@ fn spawn_worker(ctx: &egui::Context, cache: Cache, tx: Sender<Msg>) -> Sender<Wo
                     if !backfill_allowed(backfill_fails) {
                         continue;
                     }
-                    if backfill_once(rt, &cache, &id) {
-                        backfill_fails = 0;
+                    let outcome = backfill_once(rt, &cache, &id);
+                    backfill_fails = next_backfill_fails(backfill_fails, outcome);
+                    if outcome == Backfill::Done {
                         if tx.send(Msg::Backfilled).is_err() {
                             return;
                         }
                         ctx.request_repaint();
-                    } else {
-                        backfill_fails += 1;
                     }
                 }
                 Work::Avatar(id) => {
@@ -1041,8 +1072,9 @@ impl Launcher {
     /// once per video and session. Already on disk: only decoded.
     pub(super) fn want_avatar(&mut self, row: &Listing) {
         if avatar_wanted(row, self.avatars.contains_key(&row.id))
-            && self.avatar_asked.insert(row.id.clone())
+            && !self.avatar_asked.contains(&row.id)
         {
+            self.avatar_asked.insert(row.id.clone());
             let _ = self.thumb_req.send(Work::Avatar(row.id.clone()));
         }
     }
@@ -1051,7 +1083,8 @@ impl Launcher {
     /// per session; only cards on screen get here, so only while the library
     /// is open.
     pub(super) fn want_backfill(&mut self, row: &Listing) {
-        if backfill_needed(row) && self.backfill_asked.insert(row.id.clone()) {
+        if backfill_needed(row) && !self.backfill_asked.contains(&row.id) {
+            self.backfill_asked.insert(row.id.clone());
             let _ = self.thumb_req.send(Work::Backfill(row.id.clone()));
         }
     }
@@ -1741,6 +1774,22 @@ mod tests {
             ordered,
             vec![w("t", "b"), w("t", "d"), w("b", "c"), w("a", "a")]
         );
+    }
+
+    #[test]
+    fn unavailable_videos_do_not_disable_backfill() {
+        // Two deleted/private videos in a row, then a third: still allowed.
+        let mut fails = 0;
+        for _ in 0..2 {
+            fails = next_backfill_fails(fails, Backfill::Video);
+        }
+        assert!(backfill_allowed(fails));
+        // Network failures count, and a success clears them.
+        fails = next_backfill_fails(fails, Backfill::Network);
+        assert!(backfill_allowed(fails));
+        fails = next_backfill_fails(fails, Backfill::Network);
+        assert!(!backfill_allowed(fails));
+        assert_eq!(next_backfill_fails(fails, Backfill::Done), 0);
     }
 
     #[test]

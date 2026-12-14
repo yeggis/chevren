@@ -890,7 +890,7 @@ fn card(
 /// A video file from the user's disk (cache id `local-…`): no channel, no
 /// YouTube thumbnail.
 pub fn is_local(row: &Listing) -> bool {
-    row.id.starts_with("local-")
+    row.id.starts_with("local-") && !crate::link::is_video_id(&row.id)
 }
 
 /// A local file that holds sound only (judged by the stored source's extension).
@@ -1473,6 +1473,8 @@ mod tests {
         let mut r = row("local-3f2a9c1d5b7e8a40", "Gezi.mkv", &[]);
         assert!(is_local(&r));
         assert!(!is_local(&row("abcdefghijk", "x", &[])));
+        // An 11-character id is a YouTube id even when it starts with "local-".
+        assert!(!is_local(&row("local-abcde", "x", &[])));
         assert_eq!(local_icon(&r), ph::FILE_VIDEO);
         r.meta.as_mut().unwrap().source = "/home/u/Music/Podcast.MP3".into();
         assert_eq!(local_icon(&r), ph::FILE_AUDIO);

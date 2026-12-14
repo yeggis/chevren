@@ -269,28 +269,75 @@ pub(crate) fn details_from_parts(
     channel_id: &str,
     duration: u32,
 ) -> VideoDetails {
+    // A channel id that does not look like one is dropped with its name: the
+    // pair is only worth keeping when the link can be built.
+    let ok = valid_channel_id(channel_id);
     VideoDetails {
-        channel_name: channel_name.filter(|n| !n.is_empty()).map(str::to_string),
-        channel_url: (!channel_id.is_empty())
-            .then(|| format!("https://www.youtube.com/channel/{channel_id}")),
+        channel_name: channel_name
+            .filter(|n| ok && !n.is_empty())
+            .map(str::to_string),
+        channel_url: ok.then(|| format!("https://www.youtube.com/channel/{channel_id}")),
         duration_secs: (duration > 0).then_some(u64::from(duration)),
+    }
+}
+
+/// Why a details lookup failed: the connection (worth stopping for when it
+/// repeats) or this one video (deleted, private, age-restricted...).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DetailsError {
+    Network(String),
+    Unavailable(String),
+}
+
+/// A channel id as YouTube writes it: short, letters, digits, `_` and `-`.
+fn valid_channel_id(id: &str) -> bool {
+    (2..=64).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Whether a rustypipe error is about this video alone.
+fn video_unavailable(e: &rustypipe::error::Error) -> bool {
+    use rustypipe::error::{Error, ExtractionError, UnavailabilityReason as R};
+    match e {
+        Error::Extraction(ExtractionError::NotFound { .. }) => true,
+        Error::Extraction(ExtractionError::Unavailable { reason, .. }) => matches!(
+            reason,
+            R::AgeRestricted
+                | R::Deleted
+                | R::Geoblocked
+                | R::Private
+                | R::Paid
+                | R::Premium
+                | R::MembersOnly
+                | R::OfflineLivestream
+        ),
+        _ => false,
     }
 }
 
 /// Channel and length of one video in a single rustypipe request (15 s limit).
 /// The id must be an 11-character video id.
-pub async fn video_details(id: &str) -> Result<VideoDetails, String> {
+pub async fn video_details(id: &str) -> Result<VideoDetails, DetailsError> {
     if !crate::link::is_video_id(id) {
-        return Err("bad video id".to_string());
+        return Err(DetailsError::Unavailable("bad video id".to_string()));
     }
+    let net = |e: String| DetailsError::Network(e);
     let rp = rustypipe::client::RustyPipe::builder()
         .storage_dir(rustypipe_dir())
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| net(e.to_string()))?;
     let p = tokio::time::timeout(Duration::from_secs(15), rp.query().player(id))
         .await
-        .map_err(|_| "timeout".to_string())?
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| net("timeout".to_string()))?
+        .map_err(|e| {
+            if video_unavailable(&e) {
+                DetailsError::Unavailable(e.to_string())
+            } else {
+                net(e.to_string())
+            }
+        })?;
     Ok(details_from_parts(
         p.details.channel_name.as_deref(),
         &p.details.channel_id,
@@ -370,6 +417,12 @@ mod tests {
         assert_eq!(d.duration_secs, Some(828));
         assert_eq!(details_from_parts(Some(""), "", 0), VideoDetails::default());
         assert_eq!(details_from_parts(None, "", 5).duration_secs, Some(5));
+        // An id that is not a channel id never reaches the link (nor its name).
+        for bad in ["a/b", "x?y=1", "UC abc", "u", &"a".repeat(65)] {
+            let d = details_from_parts(Some("K"), bad, 7);
+            assert_eq!((d.channel_name, d.channel_url), (None, None), "{bad}");
+            assert_eq!(d.duration_secs, Some(7));
+        }
     }
 
     #[test]
