@@ -87,7 +87,8 @@ pub fn human_size(b: u64) -> String {
     if i == 0 {
         format!("{b} B")
     } else {
-        format!("{v:.1} {}", U[i])
+        let n = format!("{v:.1}");
+        format!("{} {}", n.strip_suffix(".0").unwrap_or(&n), U[i])
     }
 }
 
@@ -232,7 +233,7 @@ mod tests {
         assert_eq!(labels, ["cache", "models", "desktop entry"]);
         assert_eq!(items[0].bytes, 100);
         assert_eq!(items[1].bytes, 2000);
-        assert!(format_plan(&items).contains("2.0 KB"));
+        assert!(format_plan(&items).contains("2 KB"));
         let (n, mime) = execute(&l, &items).unwrap();
         assert_eq!(n, 3);
         assert!(mime);

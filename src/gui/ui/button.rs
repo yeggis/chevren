@@ -31,6 +31,16 @@ fn colours(
 ) {
     // (fill, hover fill, text, stroke)
     if !enabled {
+        // A disabled danger button still reads as a (dimmed) danger button.
+        if kind == BtnKind::Danger {
+            let fg = mix(t.danger, t.text3, 0.4);
+            return (
+                t.danger_c,
+                t.danger_c,
+                fg,
+                Some(mix(t.danger_c, t.danger, 0.35)),
+            );
+        }
         return (t.raised, t.raised, t.text3, None);
     }
     match kind {

@@ -27,7 +27,7 @@ impl SettingsScreen {
         let tx = text::tx();
         setting_row(ui, t, tx.set_watch, tx.set_watch_note, |ui| {
             if !cfg!(target_os = "linux") {
-                let tp = tip(tx.set_not_available, tx.set_watch_note)
+                let tp = tip(tx.set_not_available, tx.set_tip_watch)
                     .disabled(tx.set_watch_linux_only.to_string());
                 Btn::new(tx.set_not_available, tp)
                     .enabled(false)
@@ -37,7 +37,7 @@ impl SettingsScreen {
             // While the service is being set up the switch shows where it is going.
             let target = self.watch.as_ref().map(|(on, _)| *on);
             let mut on = target.unwrap_or(self.app.clipboard_watch);
-            let r = toggle(ui, t, &mut on, tip(tx.set_watch, tx.set_watch_note));
+            let r = toggle(ui, t, &mut on, tip(tx.set_watch, tx.set_tip_watch));
             if r.changed() && target.is_none() {
                 self.start_watch(ui.ctx(), on);
             }

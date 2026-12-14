@@ -692,7 +692,7 @@ texts! {
     set_playback: "Oynatma", "Playback";
     set_look: "Görünüm", "Appearance";
     set_advanced: "Gelişmiş", "Advanced";
-    set_ui_lang_help: "Menüler ve mesajlar bu dilde görünür", "Menus and messages appear in this language";
+    set_ui_lang_help: "Menüler ve mesajlar bu dilde görünür.", "Menus and messages appear in this language.";
     set_tip_cancel: "Vazgeçer; hiçbir şey silinmez", "Cancels; nothing is deleted";
     set_gemini_help: "Bulutta çeviri için. Google AI Studio'dan ücretsiz alınır; birden çok anahtar eklersen sırayla kullanılır.", "For cloud translation. Free from Google AI Studio; with several keys they are used in turn.";
     set_ollama_title: "Ollama · bu bilgisayarda", "Ollama · on this computer";
@@ -757,7 +757,8 @@ texts! {
     set_cache_clear_body: "Tüm videoların çevirileri ve küçük resimleri silinir. Konuşma tanıma modelleri silinmez. Geri alınamaz.", "The translations and thumbnails of all videos are deleted. Speech recognition models are not deleted. This cannot be undone.";
     set_cache_cleared: "Önbellek temizlendi.", "Cache cleared.";
     set_watch: "Pano izleyici", "Clipboard watcher";
-    set_watch_note: "Panoya kopyaladığın YouTube bağlantısını fark eder. Arka planda bir kullanıcı hizmeti kurar.", "Notices a YouTube link you copy to the clipboard. Installs a user service in the background.";
+    set_watch_note: "Kopyaladığın YouTube bağlantısını fark eder.", "Notices YouTube links you copy.";
+    set_tip_watch: "Panoya kopyaladığın YouTube bağlantısını fark eder. Arka planda küçük bir kullanıcı hizmeti kurar.", "Notices a YouTube link you copy to the clipboard. Installs a small user service in the background.";
     set_external: "Videoyu harici mpv'de aç", "Open videos in external mpv";
     set_external_note: "Bir sonraki açılışta geçerli olur.", "Takes effect the next time you open a video.";
     set_direction: "Varsayılan çeviri yönü", "Default translation direction";
@@ -788,8 +789,8 @@ texts! {
     set_cache_help: "Çeviriler ve küçük resimler. Konuşma tanıma modelleri burada sayılmaz.", "Translations and thumbnails. Speech recognition models are not counted here.";
     set_theme_help: "Açık ya da koyu görünüm; Sistem masaüstünü izler.", "Light or dark; System follows the desktop.";
     set_reduce_motion_help: "Geçişler ve kaymalar kapanır.", "Transitions and slides are turned off.";
-    set_alpha: "Pencere saydamlığı", "Window transparency";
-    set_alpha_help: "Pencerenin arka planı masaüstünü biraz gösterir (en çok %20).", "The window background lets the desktop show through a little (20% at most).";
+    set_alpha: "Pencere opaklığı", "Window opacity";
+    set_alpha_help: "En az %80.", "At least 80%.";
     set_not_available: "Bu sistemde yok", "Not on this system";
     set_watch_linux_only: "Pano izleyici yalnız Linux'ta çalışır.", "The clipboard watcher works on Linux only.";
     set_direction_help: "Tek video için İzle düğmesinin yanındaki oktan değiştirebilirsin.", "For a single video you can change it with the arrow next to Watch.";
@@ -820,6 +821,7 @@ texts! {
     set_tip_wipe_locked: "Önce onay sözcüğünü yaz", "Type the confirmation word first";
     set_tip_wipe_field: "Silmeyi onaylamak için sözcüğü yaz", "Type the word to confirm the deletion";
     delete_word: "sil", "delete";
+    set_wipe_field_hint: "Sözcüğü buraya yaz", "Type the word here";
     wipe_cache: "Önbellek", "Cache";
     wipe_models: "Modeller ve veri", "Models and data";
     wipe_config: "Ayarlar ve anahtarlar", "Settings and keys";

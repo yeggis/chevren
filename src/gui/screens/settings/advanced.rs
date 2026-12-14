@@ -300,7 +300,7 @@ impl SettingsScreen {
                         ui,
                         t,
                         &mut w.input,
-                        tx.delete_word,
+                        tx.set_wipe_field_hint,
                         None,
                         vec2(ui.available_width(), 40.0),
                         tp,
@@ -568,5 +568,52 @@ mod tests {
                 assert!(p.wipe.is_some());
             }
         }
+    }
+
+    #[test]
+    fn esc_cannot_leave_while_the_deletion_runs() {
+        use eframe::egui::{pos2, vec2};
+        let _g = test_lock(Lang::En);
+        let t = tempfile::tempdir().unwrap();
+        let mut p = page(t.path());
+        let (_tx, rx) = mpsc::channel();
+        p.wipe = Some(Wipe {
+            input: "delete".into(),
+            state: WipeState::Running(rx),
+        });
+        let ctx = egui::Context::default();
+        let tk = Tokens::dark();
+        crate::gui::theme::install(&ctx, &tk, true);
+        let mut dl = super::super::Downloads::default();
+        let mut out = None;
+        for i in 0..3 {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(pos2(0., 0.), vec2(1100., 700.))),
+                ..Default::default()
+            };
+            if i == 2 {
+                raw.events.push(egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                });
+            }
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut sc = super::super::SettingsCtx {
+                        downloads: &mut dl,
+                        usage: None,
+                    };
+                    out = p.show(ui, &tk, &mut sc);
+                });
+            });
+        }
+        assert!(out.is_none());
+        assert!(matches!(
+            p.wipe.as_ref().map(|w| &w.state),
+            Some(WipeState::Running(_))
+        ));
     }
 }

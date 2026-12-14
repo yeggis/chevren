@@ -23,14 +23,17 @@ fn run_within(cmd: &str, args: &[&str], limit: Duration) -> Result<(), String> {
         .spawn()
         .map_err(|e| messages::err_setup_cmd(cmd, &e.to_string()))?;
     // Read stderr on its own thread so a chatty helper cannot fill the pipe
-    // and stall while we wait.
+    // and stall while we wait. A helper script may leave a grandchild that
+    // keeps the pipe open, so the reader is never joined: its answer is
+    // awaited for a moment only, and the thread is left to end on its own.
     let mut pipe = child.stderr.take();
-    let reader = std::thread::spawn(move || {
+    let (etx, erx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = String::new();
         if let Some(p) = pipe.as_mut() {
             let _ = std::io::Read::read_to_string(p, &mut buf);
         }
-        buf
+        let _ = etx.send(buf);
     });
     let deadline = Instant::now() + limit;
     let status = loop {
@@ -39,14 +42,15 @@ fn run_within(cmd: &str, args: &[&str], limit: Duration) -> Result<(), String> {
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = reader.join();
                 return Err(messages::err_setup_cmd(cmd, messages::err_timed_out()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(25)),
             Err(e) => return Err(messages::err_setup_cmd(cmd, &e.to_string())),
         }
     };
-    let err = reader.join().unwrap_or_default();
+    let err = erx
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default();
     if status.success() {
         Ok(())
     } else {
@@ -142,6 +146,22 @@ mod tests {
     fn a_helper_that_hangs_is_killed_at_the_limit() {
         let r = run_within("sleep", &["30"], Duration::from_millis(200));
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn a_grandchild_holding_the_pipe_does_not_void_the_limit() {
+        // The script's background `sleep` inherits stderr and outlives the
+        // script; neither the timeout path nor the normal one may wait for it.
+        let t0 = Instant::now();
+        let r = run_within("sh", &["-c", "sleep 3 & wait"], Duration::from_millis(200));
+        assert!(r.is_err());
+        let r = run_within("sh", &["-c", "sleep 3 &"], RUN_LIMIT);
+        assert!(r.is_ok());
+        assert!(
+            t0.elapsed() < Duration::from_millis(2500),
+            "{:?}",
+            t0.elapsed()
+        );
     }
 
     #[test]

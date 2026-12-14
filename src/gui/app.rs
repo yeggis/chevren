@@ -1270,6 +1270,8 @@ impl GuiApp {
             Some(SettingsAction::Changed) => self.apply_settings(ctx),
             // Everything personal is gone; leaving through `on_exit` would
             // save the playhead and recreate the cache, so end right here.
+            // The session worker and a player child die with the process
+            // (kill_on_drop / pipe closed); nothing of theirs is worth keeping now.
             Some(SettingsAction::Wiped) => std::process::exit(0),
             Some(SettingsAction::Back) => {
                 // A change made on the last frame (or a direction typed just
