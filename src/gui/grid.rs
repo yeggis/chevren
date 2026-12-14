@@ -10,14 +10,18 @@ pub const GAP_Y: f32 = 28.0;
 pub const MIN_CARD_W: f32 = 240.0;
 pub const MAX_COLS: usize = 5;
 
-/// Space between thumbnail and title, and between title and channel row.
-pub const CARD_GAP: f32 = 8.0;
-/// Room kept for a card title: two lines, so every row lines up.
+/// Space between thumbnail and title (Figma: first line 14 px under it).
+pub const TITLE_TOP: f32 = 10.0;
+/// Room kept for a card title: two lines of `TITLE_LH`, so every row lines up.
 pub const TITLE_H: f32 = 40.0;
+/// A title line's height (Figma: 20 px pitch, egui's default is 17).
+pub const TITLE_LH: f32 = 20.0;
+/// Space between the title room and the channel row.
+pub const CHANNEL_TOP: f32 = 9.0;
 /// The channel row (20 px avatar); its place stays when there is no channel.
 pub const CHANNEL_H: f32 = 20.0;
 /// Space between the channel row and the status row.
-pub const CHANNEL_GAP: f32 = 4.0;
+pub const CHANNEL_GAP: f32 = 2.0;
 /// The status row's height (the chip is 27 px, centred in it).
 pub const ROW_H: f32 = 28.0;
 
@@ -46,7 +50,7 @@ pub fn card_width(cw: f32) -> f32 {
 /// A card's height: 16:9 thumbnail, title room, channel row, status row.
 /// Never depends on what the card holds.
 pub fn card_height(card_w: f32) -> f32 {
-    card_w * 9.0 / 16.0 + CARD_GAP + TITLE_H + CARD_GAP + CHANNEL_H + CHANNEL_GAP + ROW_H
+    card_w * 9.0 / 16.0 + TITLE_TOP + TITLE_H + CHANNEL_TOP + CHANNEL_H + CHANNEL_GAP + ROW_H
 }
 
 /// Status row split for `actions` icon buttons (the `⋯` menu comes on top):
@@ -95,8 +99,8 @@ mod tests {
     #[test]
     fn card_height_adds_up() {
         let h = card_height(320.0);
-        assert!((h - (180.0 + 8.0 + 40.0 + 8.0 + 20.0 + 4.0 + 28.0)).abs() < 0.01);
+        assert!((h - (180.0 + 10.0 + 40.0 + 9.0 + 20.0 + 2.0 + 28.0)).abs() < 0.01);
         // Figma 1900: 301.6 wide card is about 278 tall.
-        assert!((card_height(301.6) - 277.65).abs() < 1.0);
+        assert!((card_height(301.6) - 278.65).abs() < 1.0);
     }
 }

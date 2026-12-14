@@ -501,6 +501,7 @@ texts! {
     card_open_tip: "Videoyu aç", "Open the video";
     channel_tip_name: "Kanal", "Channel";
     channel_tip: "Kanalı tarayıcıda aç", "Open the channel in the browser";
+    local_file: "Yerel dosya", "Local file";
     empty_title: "Henüz video yok", "No videos yet";
     empty_body: "Bir YouTube bağlantısını yukarıya yapıştır ya da tarayıcıdaki TR düğmesine bas. İzlediklerin burada birikir.", "Paste a YouTube link above or press the TR button in the browser. What you watch collects here.";
     empty_paste: "yapıştır ve aç", "paste and open";

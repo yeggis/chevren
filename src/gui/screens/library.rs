@@ -776,6 +776,8 @@ fn card(
     delete_ask: &mut Option<String>,
 ) {
     l.want_thumb(&row.id);
+    l.want_backfill(row);
+    l.want_avatar(row);
     let job = job_of(env.jobs, &row.id);
     // Made before the buttons, so a click on a button never reaches it.
     let resp = ui.interact(rect, ui.id().with(("card", &row.id)), Sense::click());
@@ -798,9 +800,12 @@ fn card(
     let mut lj = egui::text::LayoutJob::simple(title.clone(), body, t.text, rect.width());
     lj.wrap.max_rows = 2;
     lj.wrap.overflow_character = Some('…');
+    for sec in &mut lj.sections {
+        sec.format.line_height = Some(grid::TITLE_LH);
+    }
     let g = ui.fonts(|f| f.layout_job(lj));
     let title_rect = Rect::from_min_size(
-        pos2(rect.left(), thumb.bottom() + grid::CARD_GAP),
+        pos2(rect.left(), thumb.bottom() + grid::TITLE_TOP),
         vec2(rect.width(), grid::TITLE_H),
     );
     let cut = g.elided;
@@ -813,10 +818,12 @@ fn card(
 
     // Channel row: its place stays when there is no channel.
     let ch = Rect::from_min_size(
-        pos2(rect.left(), title_rect.bottom() + grid::CARD_GAP),
+        pos2(rect.left(), title_rect.bottom() + grid::CHANNEL_TOP),
         vec2(rect.width(), grid::CHANNEL_H),
     );
-    if let Some(name) = row.channel_name.as_deref() {
+    if is_local(row) {
+        local_row(ui, t, row, ch);
+    } else if let Some(name) = row.channel_name.as_deref() {
         channel_row(l, ui, t, row, name, ch, action);
     }
 
@@ -878,6 +885,58 @@ fn card(
     {
         *action = Some(env.open(input, row.position_secs));
     }
+}
+
+/// A video file from the user's disk (cache id `local-…`): no channel, no
+/// YouTube thumbnail.
+pub fn is_local(row: &Listing) -> bool {
+    row.id.starts_with("local-")
+}
+
+/// A local file that holds sound only (judged by the stored source's extension).
+fn is_audio(row: &Listing) -> bool {
+    const EXT: [&str; 8] = ["mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma"];
+    row.meta
+        .as_ref()
+        .and_then(|m| std::path::Path::new(&m.source).extension())
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXT.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+fn local_icon(row: &Listing) -> &'static str {
+    if is_audio(row) {
+        ph::FILE_AUDIO
+    } else {
+        ph::FILE_VIDEO
+    }
+}
+
+/// The channel row of a local file: its icon and "Yerel dosya".
+fn local_row(ui: &mut egui::Ui, t: &Tokens, row: &Listing, at: Rect) {
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(at)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+            ui.painter().text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                local_icon(row),
+                crate::gui::ui::icon_font(18.0),
+                t.text2,
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(text::tx().local_file)
+                        .font(crate::gui::ui::medium(13.0))
+                        .color(t.text2),
+                )
+                .truncate(),
+            );
+        },
+    );
 }
 
 /// 20 px avatar and the channel name; the name opens the channel.
@@ -1144,6 +1203,16 @@ fn paint_thumb(
 ) {
     let radius = CornerRadius::same(THUMB_RADIUS as u8);
     match l.thumbs.get(&row.id) {
+        _ if is_local(row) => {
+            ui.painter().rect_filled(r, radius, t.raised);
+            ui.painter().text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                local_icon(row),
+                crate::gui::ui::icon_font(48.0),
+                t.text3,
+            );
+        }
         Some(Some(tex)) => {
             egui::Image::from_texture((tex.id(), tex.size_vec2()))
                 .corner_radius(radius)
@@ -1231,7 +1300,7 @@ fn skeleton_row(ui: &mut egui::Ui, t: &Tokens, cw: f32, cols: usize, card_w: f32
         let x = row.left() + i as f32 * (card_w + grid::GAP_X);
         let thumb = Rect::from_min_size(pos2(x, row.top()), vec2(card_w, card_w * 9.0 / 16.0));
         p.rect_filled(thumb, CornerRadius::same(THUMB_RADIUS as u8), t.surface);
-        let ty = thumb.bottom() + grid::CARD_GAP;
+        let ty = thumb.bottom() + grid::TITLE_TOP;
         bar(Rect::from_min_size(
             pos2(x, ty + 2.0),
             vec2(card_w * 0.85, 14.0),
@@ -1240,7 +1309,7 @@ fn skeleton_row(ui: &mut egui::Ui, t: &Tokens, cw: f32, cols: usize, card_w: f32
             pos2(x, ty + 22.0),
             vec2(card_w * 0.55, 14.0),
         ));
-        let cy = ty + grid::TITLE_H + grid::CARD_GAP;
+        let cy = ty + grid::TITLE_H + grid::CHANNEL_TOP;
         p.circle_filled(pos2(x + 10.0, cy + 10.0), 10.0, t.surface);
         bar(Rect::from_min_size(
             pos2(x + 28.0, cy + 4.0),
@@ -1396,5 +1465,35 @@ mod tests {
         assert_eq!(queue_pos(&jobs, "a"), Some(1));
         assert_eq!(queue_pos(&jobs, "b"), Some(2));
         assert_eq!(queue_pos(&jobs, "r"), None);
+    }
+
+    #[test]
+    fn local_card_shows_local_row_and_placeholder() {
+        let _g = crate::i18n::test_lock(crate::i18n::Lang::Tr);
+        let mut r = row("local-3f2a9c1d5b7e8a40", "Gezi.mkv", &[]);
+        assert!(is_local(&r));
+        assert!(!is_local(&row("abcdefghijk", "x", &[])));
+        assert_eq!(local_icon(&r), ph::FILE_VIDEO);
+        r.meta.as_mut().unwrap().source = "/home/u/Music/Podcast.MP3".into();
+        assert_eq!(local_icon(&r), ph::FILE_AUDIO);
+        assert_eq!(text::tx().local_file, "Yerel dosya");
+        drop(_g);
+        let _g = crate::i18n::test_lock(crate::i18n::Lang::En);
+        assert_eq!(text::tx().local_file, "Local file");
+    }
+
+    /// Diagnosis (a): the card's title, channel and status rows follow Figma
+    /// (first title line 14 px under the picture, channel row at +60, status
+    /// row at +82), and the pieces add up to the card height.
+    #[test]
+    fn card_rows_follow_the_figma_offsets() {
+        let w = 301.6_f32;
+        let thumb = w * 9.0 / 16.0;
+        let title = grid::TITLE_TOP;
+        let channel = title + grid::TITLE_H + grid::CHANNEL_TOP;
+        let status = channel + grid::CHANNEL_H + grid::CHANNEL_GAP;
+        assert_eq!((title, channel, status), (10.0, 59.0, 81.0));
+        assert!((grid::card_height(w) - (thumb + status + grid::ROW_H)).abs() < 0.01);
+        assert_eq!(grid::TITLE_LH * 2.0, grid::TITLE_H);
     }
 }

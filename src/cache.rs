@@ -627,6 +627,31 @@ impl Cache {
         })
     }
 
+    /// Fills what an older entry lacks (channel name, channel link, length),
+    /// each only while it is still empty. Meta must exist: a video deleted
+    /// meanwhile is not recreated.
+    pub fn backfill_details(
+        &self,
+        video_id: &str,
+        name: Option<&str>,
+        url: Option<&str>,
+        duration_secs: Option<u64>,
+    ) -> io::Result<()> {
+        let name = name.filter(|n| !n.is_empty());
+        let url = url.filter(|u| is_youtube_https(u));
+        self.update_meta(video_id, |m| {
+            if m.channel_name.is_none() {
+                m.channel_name = name.map(str::to_string);
+            }
+            if m.channel_url.is_none() {
+                m.channel_url = url.map(str::to_string);
+            }
+            if m.duration_secs.is_none() {
+                m.duration_secs = duration_secs.filter(|d| *d > 0);
+            }
+        })
+    }
+
     /// Where the video's channel avatar is kept.
     pub fn channel_avatar_path(&self, video_id: &str) -> PathBuf {
         self.video_dir(video_id).join(CHANNEL_AVATAR_FILE)
@@ -1963,5 +1988,65 @@ mod gui_fields_tests {
         assert!(!m.kinds.contains_key("tr"));
         assert_eq!(m.covered_secs.get("de"), Some(&6));
         assert!(m.kinds.contains_key("de"));
+    }
+
+    fn tmp_cache() -> (tempfile::TempDir, Cache) {
+        let d = tempfile::tempdir().unwrap();
+        let c = Cache::new(d.path().to_path_buf());
+        (d, c)
+    }
+
+    #[test]
+    fn backfill_details_fills_only_empty_fields() {
+        let (_d, c) = tmp_cache();
+        c.write_meta("abcdefghijk", "t", "s", "tr", None).unwrap();
+        c.set_duration("abcdefghijk", 100).unwrap();
+        let url = "https://www.youtube.com/channel/UCabc";
+        c.backfill_details("abcdefghijk", Some("Kanal"), Some(url), Some(999))
+            .unwrap();
+        let m = c.read_meta("abcdefghijk").unwrap();
+        assert_eq!(m.channel_name.as_deref(), Some("Kanal"));
+        assert_eq!(m.channel_url.as_deref(), Some(url));
+        assert_eq!(m.duration_secs, Some(100), "an existing length stays");
+        // Second call never overwrites; a bad link and a zero length are dropped.
+        c.backfill_details("abcdefghijk", Some("Başka"), Some("http://x"), Some(5))
+            .unwrap();
+        let m = c.read_meta("abcdefghijk").unwrap();
+        assert_eq!(m.channel_name.as_deref(), Some("Kanal"));
+        let (_d2, c2) = tmp_cache();
+        c2.write_meta("abcdefghijk", "t", "s", "tr", None).unwrap();
+        c2.backfill_details("abcdefghijk", None, Some("http://x"), Some(0))
+            .unwrap();
+        let m = c2.read_meta("abcdefghijk").unwrap();
+        assert_eq!((m.channel_url, m.duration_secs), (None, None));
+    }
+
+    #[test]
+    fn backfill_details_does_not_recreate_a_deleted_video() {
+        let (_d, c) = tmp_cache();
+        let e = c
+            .backfill_details("abcdefghijk", Some("K"), None, Some(5))
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert!(!c.video_dir_of("abcdefghijk").exists());
+    }
+
+    /// Diagnosis (b): a meta that names the channel (as TechHut's did) reaches
+    /// the listing row the card draws from, with name and link.
+    #[test]
+    fn channel_from_meta_reaches_the_listing() {
+        let (_d, c) = tmp_cache();
+        c.write_meta("jxU7z2aK_44", "t", "s", "tr", Some("mixed"))
+            .unwrap();
+        c.set_channel(
+            "jxU7z2aK_44",
+            Some("TechHut"),
+            Some("https://www.youtube.com/channel/UCjSEJkpGbcZhvo0lr-44X_w"),
+        )
+        .unwrap();
+        let row = c.listing().unwrap().into_iter().next().unwrap();
+        assert_eq!(row.channel_name.as_deref(), Some("TechHut"));
+        assert!(row.channel_url.is_some());
+        assert!(row.channel_avatar.is_none(), "no photo until it is fetched");
     }
 }

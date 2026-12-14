@@ -253,6 +253,51 @@ async fn rustypipe_info(video_id: &str) -> Result<VideoInfo, String> {
     Ok(info)
 }
 
+/// What the library backfills for an older cache entry: the channel and the
+/// length. Each part may be missing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VideoDetails {
+    pub channel_name: Option<String>,
+    pub channel_url: Option<String>,
+    pub duration_secs: Option<u64>,
+}
+
+/// Maps rustypipe player data to [`VideoDetails`]: empty names and ids and a
+/// zero length count as missing; the link is built from the channel id.
+pub(crate) fn details_from_parts(
+    channel_name: Option<&str>,
+    channel_id: &str,
+    duration: u32,
+) -> VideoDetails {
+    VideoDetails {
+        channel_name: channel_name.filter(|n| !n.is_empty()).map(str::to_string),
+        channel_url: (!channel_id.is_empty())
+            .then(|| format!("https://www.youtube.com/channel/{channel_id}")),
+        duration_secs: (duration > 0).then_some(u64::from(duration)),
+    }
+}
+
+/// Channel and length of one video in a single rustypipe request (15 s limit).
+/// The id must be an 11-character video id.
+pub async fn video_details(id: &str) -> Result<VideoDetails, String> {
+    if !crate::link::is_video_id(id) {
+        return Err("bad video id".to_string());
+    }
+    let rp = rustypipe::client::RustyPipe::builder()
+        .storage_dir(rustypipe_dir())
+        .build()
+        .map_err(|e| e.to_string())?;
+    let p = tokio::time::timeout(Duration::from_secs(15), rp.query().player(id))
+        .await
+        .map_err(|_| "timeout".to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(details_from_parts(
+        p.details.channel_name.as_deref(),
+        &p.details.channel_id,
+        p.details.duration,
+    ))
+}
+
 /// Video info: rustypipe first (about 0.2 s), `yt-dlp -J` (about 3 s) when
 /// that fails or the link carries no recognisable video id.
 pub async fn fetch_info(url: &str) -> Result<VideoInfo, SourceError> {
@@ -314,6 +359,19 @@ pub async fn fetch_text(url: &str) -> Result<String, SourceError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn details_from_parts_maps_missing_parts() {
+        let d = details_from_parts(Some("TechHut"), "UCjSEJkpGbcZhvo0lr-44X_w", 828);
+        assert_eq!(d.channel_name.as_deref(), Some("TechHut"));
+        assert_eq!(
+            d.channel_url.as_deref(),
+            Some("https://www.youtube.com/channel/UCjSEJkpGbcZhvo0lr-44X_w")
+        );
+        assert_eq!(d.duration_secs, Some(828));
+        assert_eq!(details_from_parts(Some(""), "", 0), VideoDetails::default());
+        assert_eq!(details_from_parts(None, "", 5).duration_secs, Some(5));
+    }
+
     #[test]
     fn url_to_id_parses_the_common_shapes() {
         let id = Some("dQw4w9WgXcQ".to_string());

@@ -592,6 +592,8 @@ enum Msg {
     List(u64, Result<Vec<Listing>, ()>),
     Thumb(String, Option<egui::ColorImage>),
     Avatar(String, Option<egui::ColorImage>),
+    /// An older entry got its channel and length: read the list again.
+    Backfilled,
     /// An export finished: the file written, or why not.
     Exported(Result<PathBuf, String>),
 }
@@ -649,27 +651,125 @@ fn failed_avatars() -> std::sync::MutexGuard<'static, std::collections::HashSet<
         .unwrap_or_else(|e| e.into_inner())
 }
 
-/// The video's channel avatar, asked for on the thumbnail worker's queue:
-/// once per video, only when the meta names a `/channel/<id>` link and the
-/// file is missing; a failure is not retried until the program restarts.
-fn fetch_avatar_once(rt: &tokio::runtime::Runtime, cache: &Cache, id: &str) {
-    let dest = cache.channel_avatar_path(id);
-    if dest.is_file() || !link::is_video_id(id) {
-        return;
+/// One thing the picture worker does for a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Work {
+    /// Fetch (when missing) and decode the thumbnail.
+    Thumb(String),
+    /// Read the channel and length of an older entry from YouTube.
+    Backfill(String),
+    /// Fetch (when missing, or copy a known one) and decode the channel photo.
+    Avatar(String),
+}
+
+impl Work {
+    /// Smaller goes first: every thumbnail, then backfills, then channel photos.
+    fn rank(&self) -> u8 {
+        match self {
+            Work::Thumb(_) => 0,
+            Work::Backfill(_) => 1,
+            Work::Avatar(_) => 2,
+        }
     }
-    let Some(channel) = cache
+}
+
+/// The worker's pending work in the order it runs it (stable within a kind).
+pub(super) fn order_work(mut pending: Vec<Work>) -> Vec<Work> {
+    pending.sort_by_key(Work::rank);
+    pending
+}
+
+/// A YouTube video whose card still lacks the channel or the length. A local
+/// file never has either to look up.
+pub fn backfill_needed(row: &Listing) -> bool {
+    link::is_video_id(&row.id) && (row.channel_name.is_none() || row.duration_secs.is_none())
+}
+
+/// A card that names a channel link but has no photo texture yet.
+pub(super) fn avatar_wanted(row: &Listing, has_texture: bool) -> bool {
+    link::is_video_id(&row.id) && row.channel_url.is_some() && !has_texture
+}
+
+/// How many backfills in a row may fail before the rest of the session stops
+/// asking (the network is most likely down).
+const BACKFILL_MAX_FAILS: u32 = 2;
+
+fn backfill_allowed(consecutive_fails: u32) -> bool {
+    consecutive_fails < BACKFILL_MAX_FAILS
+}
+
+/// How a channel photo is obtained.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum AvatarPlan {
+    /// The same channel's photo is already on disk: copy it.
+    Copy(PathBuf),
+    Fetch,
+}
+
+/// A second video of a channel whose photo this session already has copies it
+/// instead of asking YouTube again.
+pub(super) fn avatar_plan(known: &HashMap<String, PathBuf>, channel: &str) -> AvatarPlan {
+    match known.get(channel) {
+        Some(p) => AvatarPlan::Copy(p.clone()),
+        None => AvatarPlan::Fetch,
+    }
+}
+
+/// Copies a known channel photo into the video's folder (never creating it:
+/// a folder without `meta.json` counts as deleted).
+fn copy_avatar(cache: &Cache, id: &str, src: &Path, dest: &Path) -> std::io::Result<()> {
+    if cache.read_meta(id).is_none() {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    }
+    let tmp = dest.with_extension("jpg.tmp");
+    std::fs::copy(src, &tmp)?;
+    std::fs::rename(&tmp, dest).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// The video's channel id, from the `/channel/<id>` link in its meta.
+fn channel_of(cache: &Cache, id: &str) -> Option<String> {
+    cache
         .read_meta(id)
         .and_then(|m| m.channel_url)
         .and_then(|u| crate::cache::channel_id_from_url(&u).map(str::to_string))
-    else {
+}
+
+/// The video's channel photo: copied when this session already has that
+/// channel's, else fetched. Once per video, only when the meta names a
+/// `/channel/<id>` link and the file is missing; a failed fetch is not retried
+/// until the program restarts.
+fn fetch_avatar_once(
+    rt: &tokio::runtime::Runtime,
+    cache: &Cache,
+    id: &str,
+    known: &mut HashMap<String, PathBuf>,
+) {
+    let dest = cache.channel_avatar_path(id);
+    if !link::is_video_id(id) {
+        return;
+    }
+    let Some(channel) = channel_of(cache, id) else {
         return;
     };
+    if dest.is_file() {
+        known.entry(channel).or_insert(dest);
+        return;
+    }
+    if let AvatarPlan::Copy(src) = avatar_plan(known, &channel)
+        && copy_avatar(cache, id, &src, &dest).is_ok()
+    {
+        let _ = cache.set_channel_avatar(id);
+        return;
+    }
     if failed_avatars().contains(&channel) {
         return;
     }
     match rt.block_on(crate::cache::fetch_channel_avatar(&channel, &dest)) {
         Ok(()) if dest.is_file() => {
             let _ = cache.set_channel_avatar(id);
+            known.insert(channel, dest);
         }
         Ok(()) => {}
         Err(e) => {
@@ -681,47 +781,106 @@ fn fetch_avatar_once(rt: &tokio::runtime::Runtime, cache: &Cache, id: &str) {
     }
 }
 
-/// Fetches (when missing) and decodes the thumbnails asked for, one at a
-/// time, off the UI thread. Ends when the launcher drops its sender.
-fn spawn_thumbs(ctx: &egui::Context, cache: Cache, tx: Sender<Msg>) -> Sender<String> {
-    let (req_tx, req_rx) = mpsc::channel::<String>();
+/// Reads the missing channel and length of one entry and writes only what is
+/// still empty (nothing at all when the video was deleted meanwhile).
+fn backfill_once(rt: &tokio::runtime::Runtime, cache: &Cache, id: &str) -> bool {
+    match rt.block_on(crate::source::youtube::video_details(id)) {
+        Ok(d) => {
+            let _ = cache.backfill_details(
+                id,
+                d.channel_name.as_deref(),
+                d.channel_url.as_deref(),
+                d.duration_secs,
+            );
+            true
+        }
+        Err(e) => {
+            if std::env::var_os("CHEVREN_DEBUG").is_some() {
+                eprintln!("[chevren] backfill: {e}");
+            }
+            false
+        }
+    }
+}
+
+/// The picture worker: thumbnails first, then backfills, then channel photos,
+/// one at a time off the UI thread. Ends when the launcher drops its sender.
+fn spawn_worker(ctx: &egui::Context, cache: Cache, tx: Sender<Msg>) -> Sender<Work> {
+    let (req_tx, req_rx) = mpsc::channel::<Work>();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .ok();
-        for id in req_rx {
-            let path = cache.thumb_path(&id);
-            let skip = failed_fetches().contains(&id);
-            if !path.is_file()
-                && link::is_video_id(&id)
-                && !skip
-                && let Some(rt) = &rt
-            {
-                // A missing thumbnail stays missing; the card keeps its placeholder
-                // and, offline, is not asked for again until the program restarts.
-                if rt
-                    .block_on(crate::cache::fetch_thumbnail(&id, &path))
-                    .is_err()
-                {
-                    let _ = failed_fetches().insert(id.clone());
+        let mut pending: Vec<Work> = Vec::new();
+        let mut known_avatars: HashMap<String, PathBuf> = HashMap::new();
+        let mut backfill_fails = 0u32;
+        loop {
+            if pending.is_empty() {
+                match req_rx.recv() {
+                    Ok(w) => pending.push(w),
+                    Err(_) => return,
                 }
             }
-            let img = decode_thumbnail(&path);
-            if tx.send(Msg::Thumb(id.clone(), img)).is_err() {
-                return;
+            for w in req_rx.try_iter() {
+                if !pending.contains(&w) {
+                    pending.push(w);
+                }
             }
-            ctx.request_repaint();
-            // After the thumbnail, so a slow avatar never delays the cards.
-            if let Some(rt) = &rt {
-                fetch_avatar_once(rt, &cache, &id);
+            let mut ordered = order_work(std::mem::take(&mut pending));
+            let work = ordered.remove(0);
+            pending = ordered;
+            match work {
+                Work::Thumb(id) => {
+                    let path = cache.thumb_path(&id);
+                    let skip = failed_fetches().contains(&id);
+                    if !path.is_file()
+                        && link::is_video_id(&id)
+                        && !skip
+                        && let Some(rt) = &rt
+                    {
+                        // A missing thumbnail stays missing; the card keeps its placeholder
+                        // and, offline, is not asked for again until the program restarts.
+                        if rt
+                            .block_on(crate::cache::fetch_thumbnail(&id, &path))
+                            .is_err()
+                        {
+                            let _ = failed_fetches().insert(id.clone());
+                        }
+                    }
+                    let img = decode_thumbnail(&path);
+                    if tx.send(Msg::Thumb(id.clone(), img)).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+                Work::Backfill(id) => {
+                    let Some(rt) = &rt else { continue };
+                    if !backfill_allowed(backfill_fails) {
+                        continue;
+                    }
+                    if backfill_once(rt, &cache, &id) {
+                        backfill_fails = 0;
+                        if tx.send(Msg::Backfilled).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                    } else {
+                        backfill_fails += 1;
+                    }
+                }
+                Work::Avatar(id) => {
+                    if let Some(rt) = &rt {
+                        fetch_avatar_once(rt, &cache, &id, &mut known_avatars);
+                    }
+                    let avatar = decode_thumbnail(&cache.channel_avatar_path(&id));
+                    if avatar.is_some() && tx.send(Msg::Avatar(id, avatar)).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
             }
-            let avatar = decode_thumbnail(&cache.channel_avatar_path(&id));
-            if avatar.is_some() && tx.send(Msg::Avatar(id.clone(), avatar)).is_err() {
-                return;
-            }
-            ctx.request_repaint();
         }
     });
     req_tx
@@ -740,7 +899,11 @@ pub struct Launcher {
     pub(super) avatars: HashMap<String, egui::TextureHandle>,
     /// Ids already handed to the thumbnail worker.
     requested: HashSet<String>,
-    thumb_req: Sender<String>,
+    /// Ids already handed to the worker for a backfill (once per session).
+    backfill_asked: HashSet<String>,
+    /// Ids already handed to the worker for a channel photo (once per session).
+    avatar_asked: HashSet<String>,
+    thumb_req: Sender<Work>,
     /// Videos that had a job on the last frame: one that is gone finished.
     pub(super) job_ids: Vec<String>,
     /// When the list was last read again (throttles the job-driven reads).
@@ -776,13 +939,15 @@ impl Launcher {
             input: String::new(),
             rows: Vec::new(),
             state: ListState::Loading,
-            thumb_req: spawn_thumbs(ctx, cache.clone(), tx.clone()),
+            thumb_req: spawn_worker(ctx, cache.clone(), tx.clone()),
             tx,
             rx,
             generation: 0,
             thumbs: HashMap::new(),
             avatars: HashMap::new(),
             requested: HashSet::new(),
+            backfill_asked: HashSet::new(),
+            avatar_asked: HashSet::new(),
             job_ids: Vec::new(),
             last_reload: None,
             clip: spawn_clipboard(ctx),
@@ -820,6 +985,8 @@ impl Launcher {
         Launcher {
             input: String::new(),
             requested: rows.iter().map(|l| l.id.clone()).collect(),
+            backfill_asked: rows.iter().map(|l| l.id.clone()).collect(),
+            avatar_asked: rows.iter().map(|l| l.id.clone()).collect(),
             rows,
             state,
             tx,
@@ -865,7 +1032,27 @@ impl Launcher {
     /// The thumbnail worker is asked for a card's picture once.
     pub(super) fn want_thumb(&mut self, id: &str) {
         if self.requested.insert(id.to_string()) {
-            let _ = self.thumb_req.send(id.to_string());
+            let _ = self.thumb_req.send(Work::Thumb(id.to_string()));
+        }
+    }
+
+    /// The channel photo is asked for once the *listing* knows the channel
+    /// (so a video watched or backfilled after its first card still gets one),
+    /// once per video and session. Already on disk: only decoded.
+    pub(super) fn want_avatar(&mut self, row: &Listing) {
+        if avatar_wanted(row, self.avatars.contains_key(&row.id))
+            && self.avatar_asked.insert(row.id.clone())
+        {
+            let _ = self.thumb_req.send(Work::Avatar(row.id.clone()));
+        }
+    }
+
+    /// An older YouTube entry without channel or length is asked about once
+    /// per session; only cards on screen get here, so only while the library
+    /// is open.
+    pub(super) fn want_backfill(&mut self, row: &Listing) {
+        if backfill_needed(row) && self.backfill_asked.insert(row.id.clone()) {
+            let _ = self.thumb_req.send(Work::Backfill(row.id.clone()));
         }
     }
 
@@ -932,8 +1119,10 @@ impl Launcher {
 
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
         let msgs: Vec<Msg> = self.rx.try_iter().collect();
+        let mut backfilled = false;
         for m in msgs {
             match m {
+                Msg::Backfilled => backfilled = true,
                 Msg::List(g, _) if g != self.generation => {}
                 Msg::List(_, Ok(rows)) => {
                     self.rows = rows;
@@ -972,6 +1161,9 @@ impl Launcher {
                     self.thumbs.insert(id, tex);
                 }
             }
+        }
+        if backfilled {
+            self.reload(ctx);
         }
     }
 
@@ -1511,5 +1703,91 @@ mod tests {
         assert_eq!(progress_fraction(&l), Some(0.25));
         l.position_secs = 999;
         assert_eq!(progress_fraction(&l), Some(1.0));
+    }
+
+    fn yt_row(id: &str) -> Listing {
+        let mut r = listing(&[], None);
+        r.id = id.into();
+        r
+    }
+
+    #[test]
+    fn backfill_only_for_youtube_rows_missing_fields() {
+        let mut r = yt_row("dQw4w9WgXcQ");
+        r.channel_name = None;
+        r.duration_secs = Some(10);
+        assert!(backfill_needed(&r));
+        r.channel_name = Some("K".into());
+        assert!(!backfill_needed(&r));
+        r.duration_secs = None;
+        assert!(backfill_needed(&r));
+        let mut local = yt_row("local-3f2a9c1d5b7e8a40");
+        local.channel_name = None;
+        assert!(!backfill_needed(&local));
+        let mut legacy = yt_row("local-C--videos-x.mp4");
+        legacy.channel_name = None;
+        assert!(!backfill_needed(&legacy));
+    }
+
+    #[test]
+    fn thumbnails_before_backfill_before_avatars() {
+        let w = |k: &str, id: &str| match k {
+            "t" => Work::Thumb(id.into()),
+            "b" => Work::Backfill(id.into()),
+            _ => Work::Avatar(id.into()),
+        };
+        let ordered = order_work(vec![w("a", "a"), w("t", "b"), w("b", "c"), w("t", "d")]);
+        assert_eq!(
+            ordered,
+            vec![w("t", "b"), w("t", "d"), w("b", "c"), w("a", "a")]
+        );
+    }
+
+    #[test]
+    fn backfill_stops_after_repeated_failures() {
+        assert!(backfill_allowed(0));
+        assert!(backfill_allowed(BACKFILL_MAX_FAILS - 1));
+        assert!(!backfill_allowed(BACKFILL_MAX_FAILS));
+    }
+
+    #[test]
+    fn same_channel_avatar_is_copied_not_fetched() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path().to_path_buf());
+        let mut known: HashMap<String, PathBuf> = HashMap::new();
+        assert_eq!(avatar_plan(&known, "UCa"), AvatarPlan::Fetch);
+
+        cache
+            .write_meta("aaaaaaaaaaa", "A", "s", "tr", None)
+            .unwrap();
+        cache
+            .write_meta("bbbbbbbbbbb", "B", "s", "tr", None)
+            .unwrap();
+        let first = cache.channel_avatar_path("aaaaaaaaaaa");
+        std::fs::write(&first, b"jpg-bytes").unwrap();
+        known.insert("UCa".into(), first.clone());
+        assert_eq!(avatar_plan(&known, "UCa"), AvatarPlan::Copy(first.clone()));
+        assert_eq!(avatar_plan(&known, "UCb"), AvatarPlan::Fetch);
+
+        let dest = cache.channel_avatar_path("bbbbbbbbbbb");
+        copy_avatar(&cache, "bbbbbbbbbbb", &first, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"jpg-bytes");
+
+        // A deleted video is not recreated by a copy.
+        let gone = cache.channel_avatar_path("ccccccccccc");
+        assert!(copy_avatar(&cache, "ccccccccccc", &first, &gone).is_err());
+        assert!(!gone.exists());
+    }
+
+    #[test]
+    fn avatar_is_asked_once_the_listing_knows_the_channel() {
+        let mut r = yt_row("dQw4w9WgXcQ");
+        assert!(!avatar_wanted(&r, false), "no channel link yet");
+        r.channel_url = Some("https://www.youtube.com/channel/UCabc".into());
+        assert!(avatar_wanted(&r, false));
+        assert!(!avatar_wanted(&r, true), "already has a photo");
+        let mut local = yt_row("local-3f2a9c1d5b7e8a40");
+        local.channel_url = r.channel_url.clone();
+        assert!(!avatar_wanted(&local, false));
     }
 }

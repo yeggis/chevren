@@ -305,9 +305,18 @@ fn rows() -> (Vec<Listing>, Vec<JobView>) {
             4200,
             true,
         ),
+        // A file from the user's disk: placeholder picture, "Yerel dosya" row.
+        row(
+            "local-3f2a9c1d5b7e8a40",
+            "Family trip 2026 - day one.mkv",
+            1800,
+            0,
+            false,
+        ),
     ];
     let mut rows = rows;
-    let chans: [(&str, Option<&str>); 7] = [
+    rows[7].meta.as_mut().unwrap().source = "/home/user/Videos/trip-day-one.mkv".into();
+    let chans: [(&str, Option<&str>); 8] = [
         ("Veritasium", Some("UCHnyfMqiRRG1u-2MsSQLbXA")),
         ("TED", Some("UCAuUUnT6oDeKwE6v1NGQxug")),
         ("Ben Eater", Some("UCS0N5baNlQWJCUrhCEo8WlA")),
@@ -315,6 +324,7 @@ fn rows() -> (Vec<Listing>, Vec<JobView>) {
         ("", None),
         ("Tsoding Daily", Some("UCrqM0Ym_NbK1fqeQG2VIohg")),
         ("Business Insider", Some("UCIALMKvObZNtJ6AmdCLP7Lg")),
+        ("", None),
     ];
     for (r, (name, id)) in rows.iter_mut().zip(chans) {
         if name.is_empty() {
