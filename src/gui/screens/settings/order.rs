@@ -44,24 +44,9 @@ impl SettingsScreen {
                         };
                         ui.label(text::section(name).color(t.text));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            let down = tip(text::tx().set_move_down, text::tx().set_tip_down);
-                            if IconBtn::new(ph::ARROW_DOWN, down)
-                                .small()
-                                .enabled(!locked && ei < last)
-                                .show(ui, t)
-                                .clicked()
+                            if let Some(u) = arrows(ui, t, !locked && ei > 0, !locked && ei < last)
                             {
-                                engine_move = Some((ei, false));
-                            }
-                            let up = tip(text::tx().set_move_up, text::tx().set_tip_up);
-                            if IconBtn::new(ph::ARROW_UP, up)
-                                .small()
-                                .enabled(!locked && ei > 0)
-                                .show(ui, t)
-                                .clicked()
-                            {
-                                engine_move = Some((ei, true));
+                                engine_move = Some((ei, u));
                             }
                         });
                     });
@@ -72,23 +57,8 @@ impl SettingsScreen {
                         .unwrap_or_else(|| text::tx().set_unmeasured.to_string());
                     let icon = if local { ph::CPU } else { ph::CLOUD };
                     list_row(ui, t, icon, t.text2, m, &detail, |ui| {
-                        let down = tip(text::tx().set_move_down, text::tx().set_tip_down);
-                        if IconBtn::new(ph::ARROW_DOWN, down)
-                            .small()
-                            .enabled(!locked && mi < lastm)
-                            .show(ui, t)
-                            .clicked()
-                        {
-                            model_move = Some((ei, mi, false));
-                        }
-                        let up = tip(text::tx().set_move_up, text::tx().set_tip_up);
-                        if IconBtn::new(ph::ARROW_UP, up)
-                            .small()
-                            .enabled(!locked && mi > 0)
-                            .show(ui, t)
-                            .clicked()
-                        {
-                            model_move = Some((ei, mi, true));
+                        if let Some(u) = arrows(ui, t, !locked && mi > 0, !locked && mi < lastm) {
+                            model_move = Some((ei, mi, u));
                         }
                     });
                 }
@@ -107,4 +77,31 @@ impl SettingsScreen {
             });
         }
     }
+}
+
+/// The up/down pair at a row's right edge (right-to-left layout); the one
+/// helper for group headers and model rows, so their arrows line up.
+/// `Some(true)` = up was clicked.
+fn arrows(ui: &mut egui::Ui, t: &Tokens, can_up: bool, can_down: bool) -> Option<bool> {
+    ui.spacing_mut().item_spacing.x = 8.0;
+    let mut out = None;
+    let down = tip(text::tx().set_move_down, text::tx().set_tip_down);
+    if IconBtn::new(ph::ARROW_DOWN, down)
+        .small()
+        .enabled(can_down)
+        .show(ui, t)
+        .clicked()
+    {
+        out = Some(false);
+    }
+    let up = tip(text::tx().set_move_up, text::tx().set_tip_up);
+    if IconBtn::new(ph::ARROW_UP, up)
+        .small()
+        .enabled(can_up)
+        .show(ui, t)
+        .clicked()
+    {
+        out = Some(true);
+    }
+    out
 }

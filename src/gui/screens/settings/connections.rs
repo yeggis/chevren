@@ -301,56 +301,65 @@ impl SettingsScreen {
         let stacked = ui.ctx().screen_rect().width() < 900.0;
         let mut rescan = false;
         let mut enter = false;
-        card_pad(ui, t, false, |ui| {
-            let w = ui.available_width();
-            let url_tip = tip(text::tx().set_ollama_url, text::tx().set_ollama_url_tip);
-            let btn = |ui: &mut egui::Ui| {
-                let tp = tip(text::tx().set_rescan, text::tx().set_rescan_tip);
-                Btn::new(text::tx().set_rescan, tp)
-                    .icon(ph::ARROWS_CLOCKWISE)
-                    .enabled(!checking)
-                    .show(ui, t)
-                    .clicked()
-            };
-            if stacked {
-                let r = field(
-                    ui,
-                    t,
-                    &mut self.url,
-                    text::tx().set_ollama_url,
-                    None,
-                    vec2(w, FIELD_H),
-                    url_tip,
-                );
-                enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    status_chip(ui, t, kind, &label);
-                    rescan = btn(ui);
-                });
-            } else {
-                ui.allocate_ui_with_layout(
-                    vec2(w, FIELD_H),
-                    Layout::right_to_left(Align::Center),
-                    |ui| {
+        // No top padding: the header's own bottom space is the gap.
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: 20,
+                right: 20,
+                top: 0,
+                bottom: 14,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let w = ui.available_width();
+                let url_tip = tip(text::tx().set_ollama_url, text::tx().set_ollama_url_tip);
+                let btn = |ui: &mut egui::Ui| {
+                    let tp = tip(text::tx().set_rescan, text::tx().set_rescan_tip);
+                    Btn::new(text::tx().set_rescan, tp)
+                        .icon(ph::ARROWS_CLOCKWISE)
+                        .enabled(!checking)
+                        .show(ui, t)
+                        .clicked()
+                };
+                if stacked {
+                    let r = field(
+                        ui,
+                        t,
+                        &mut self.url,
+                        text::tx().set_ollama_url,
+                        None,
+                        vec2(w, FIELD_H),
+                        url_tip,
+                    );
+                    enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        rescan = btn(ui);
                         status_chip(ui, t, kind, &label);
-                        let r = field(
-                            ui,
-                            t,
-                            &mut self.url,
-                            text::tx().set_ollama_url,
-                            None,
-                            vec2(ui.available_width(), FIELD_H),
-                            url_tip,
-                        );
-                        enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    },
-                );
-            }
-        });
+                        rescan = btn(ui);
+                    });
+                } else {
+                    ui.allocate_ui_with_layout(
+                        vec2(w, FIELD_H),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            rescan = btn(ui);
+                            status_chip(ui, t, kind, &label);
+                            let r = field(
+                                ui,
+                                t,
+                                &mut self.url,
+                                text::tx().set_ollama_url,
+                                None,
+                                vec2(ui.available_width(), FIELD_H),
+                                url_tip,
+                            );
+                            enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        },
+                    );
+                }
+            });
         if (rescan || enter) && !checking {
             self.probe_ollama(ctx);
         }
