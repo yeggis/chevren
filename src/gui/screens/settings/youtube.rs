@@ -16,7 +16,7 @@ use crate::gui::ui::{
     Btn, Menu, StatusKind, Tip, avatar, avatar_initial, field, medium, mix, radio, status_chip_max,
 };
 use crate::gui::youtube_ui::{
-    self, Attempt, FILE_KEY, file_candidate, group_profiles, label_parts, tried_ago_text,
+    self, Attempt, auth_key, file_candidate, group_profiles, label_parts, tried_ago_text,
     untested_tip,
 };
 use crate::source::auth::{ProbeResult, YoutubeAuth};
@@ -43,6 +43,8 @@ struct RowSpec<'a> {
     enabled: bool,
     /// Width the controls on the right need.
     right_w: f32,
+    /// Controls go below the text whatever the width (a narrow window).
+    stack_below: bool,
 }
 
 /// What a row reports.
@@ -62,7 +64,7 @@ fn row(
 ) -> RowOut {
     let w = ui.available_width();
     let side = w - TEXT_X - RIGHT_PAD - spec.right_w - 16.0;
-    let stacked = side < 200.0;
+    let stacked = spec.stack_below || side < 200.0;
     let text_w = if stacked {
         w - TEXT_X - RIGHT_PAD
     } else {
@@ -83,7 +85,7 @@ fn row(
         title_h + 2.0 + g_detail.size().y + g_err.as_ref().map_or(0.0, |g| 2.0 + g.size().y);
     let ctl_h = 36.0;
     let row_h = if stacked {
-        14.0 + text_h + 10.0 + ctl_h + 14.0
+        14.0 + text_h + 10.0 + ctl_h + 20.0
     } else {
         (text_h + 28.0).max(66.0)
     };
@@ -160,7 +162,7 @@ fn row(
     // Controls.
     if stacked {
         let at = Rect::from_min_size(
-            pos2(left, rect.bottom() - 14.0 - ctl_h),
+            pos2(left, rect.bottom() - 20.0 - ctl_h),
             vec2(rect.right() - RIGHT_PAD - left, ctl_h),
         );
         ui.scope_builder(
@@ -286,6 +288,7 @@ impl SettingsScreen {
             let p: &BrowserProfile = &list[shown];
             let multi = g.profiles.len() > 1;
             let key = p.label.clone();
+            let akey = auth_key(&p.auth);
             let profile_name = label_parts(&p.label).1;
             let detail = if multi && chosen.is_none() {
                 text::yt_detail_count(youtube_ui::family_name(p.family), g.profiles.len())
@@ -294,14 +297,15 @@ impl SettingsScreen {
             } else {
                 text::yt_detail_profile(youtube_ui::family_name(p.family), profile_name)
             };
-            let attempt = self.yt.attempt(&key);
-            let testing = self.yt.testing_key(&key);
+            let attempt = self.yt.attempt(&akey);
+            let testing = self.yt.testing_key(&akey);
             let chip = if testing {
                 Some((StatusKind::Neutral, tx.set_yt_testing.to_string()))
             } else {
                 attempt.map(|a| attempt_chip(a, now))
             };
-            let what = untested_tip(p).unwrap_or(tx.set_yt_radio_tip);
+            let tried_ok = attempt.is_some_and(|a| a.result == ProbeResult::Ok);
+            let what = untested_tip(p, tried_ok).unwrap_or(tx.set_yt_radio_tip);
             let selected = chosen.is_some();
             let show_profile = !selected || multi;
             let right_w = if selected {
@@ -329,6 +333,7 @@ impl SettingsScreen {
                     selected,
                     enabled: !locked,
                     right_w,
+                    stack_below: false,
                 },
                 |ui| {
                     for part in ordered(ui, [0, 1]) {
@@ -342,7 +347,7 @@ impl SettingsScreen {
                                 .show(ui, t)
                                 .clicked()
                             {
-                                act.test = Some((key.clone(), p.auth.clone()));
+                                act.test = Some((akey.clone(), p.auth.clone()));
                             }
                         } else if show_profile {
                             let tp = tip(tx.set_yt_profile_tip_name, tx.set_yt_profile_tip);
@@ -414,6 +419,7 @@ impl SettingsScreen {
     ) {
         let tx = text::tx();
         let loaded = self.yt.list().is_some();
+        let narrow = ui.ctx().screen_rect().width() < 800.0;
         // Not in the list?
         let fw = (ui.available_width() * 0.3).clamp(150.0, 250.0);
         let add_w = Btn::width_of(ui, tx.set_yt_add, false);
@@ -433,6 +439,7 @@ impl SettingsScreen {
                 selected: false,
                 enabled: !locked,
                 right_w: fw + 8.0 + add_w,
+                stack_below: narrow,
             },
             |ui| {
                 for part in ordered(ui, [0, 1]) {
@@ -458,8 +465,12 @@ impl SettingsScreen {
                             tp,
                         );
                         changed |= r.changed();
+                        if ui.layout().main_dir() == egui::Direction::LeftToRight {
+                            ui.add_space(8.0);
+                        }
                         if r.lost_focus()
                             && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            && !locked
                             && loaded
                             && !self.yt.folder.trim().is_empty()
                         {
@@ -477,8 +488,9 @@ impl SettingsScreen {
         let file_on = matches!(saved, YoutubeAuth::CookiesFile { .. });
         let file_ok = file_candidate(&self.yt.file_path);
         let dirty = file_ok.as_ref().is_ok_and(|a| a != saved);
-        let attempt = self.yt.attempt(FILE_KEY);
-        let chip = if self.yt.testing_key(FILE_KEY) {
+        let fkey = file_ok.as_ref().ok().map(auth_key);
+        let attempt = fkey.as_deref().and_then(|k| self.yt.attempt(k));
+        let chip = if fkey.as_deref().is_some_and(|k| self.yt.testing_key(k)) {
             Some((StatusKind::Neutral, tx.set_yt_testing.to_string()))
         } else {
             attempt.map(|a| attempt_chip(a, now))
@@ -512,6 +524,7 @@ impl SettingsScreen {
                 selected: file_on,
                 enabled: !locked,
                 right_w,
+                stack_below: false,
             },
             |ui| {
                 for part in ordered(ui, [0, 1]) {
@@ -534,7 +547,7 @@ impl SettingsScreen {
                                 .clicked()
                                 && let Ok(a) = &file_ok
                             {
-                                act.test = Some((FILE_KEY.to_string(), a.clone()));
+                                act.test = Some((auth_key(a), a.clone()));
                             }
                         }
                     } else {
@@ -579,6 +592,7 @@ impl SettingsScreen {
                 selected: off,
                 enabled: !locked,
                 right_w: 0.0,
+                stack_below: false,
             },
             |_| {},
         );

@@ -141,8 +141,33 @@ pub fn file_candidate(path: &str) -> Result<YoutubeAuth, &'static str> {
 
 /// Why a browser may not work yet: a hint on every entry that no live trial
 /// has proven.
-pub fn untested_tip(p: &BrowserProfile) -> Option<&'static str> {
-    (!p.tested).then(|| text::tx().set_yt_untested)
+/// A working trial in this session lifts the hint.
+pub fn untested_tip(p: &BrowserProfile, tried_ok: bool) -> Option<&'static str> {
+    (!p.tested && !tried_ok).then(|| text::tx().set_yt_untested)
+}
+
+/// Identity of a session for the trial table: a changed profile or path is a
+/// different key, so an old result never sticks to a new choice. Internal
+/// only; never shown.
+pub fn auth_key(a: &YoutubeAuth) -> String {
+    format!("{a:?}")
+}
+
+/// Label of a hand-added folder: one entry per folder (the last path
+/// component only, never the full path).
+pub fn custom_label(profile_path: &str) -> String {
+    let name = Path::new(profile_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!("{}: {name}", crate::messages::custom_folder_label())
+}
+
+/// A saved auth that came from "Not in the list?" (its stored label is the
+/// custom-folder label in either interface language).
+fn is_custom_auth(a: &YoutubeAuth) -> bool {
+    matches!(a, YoutubeAuth::Browser { label, profile: Some(_), .. }
+        if label == crate::messages::TR_CUSTOM_FOLDER || label == crate::messages::EN_CUSTOM_FOLDER)
 }
 
 /// "2 dk önce denendi": how long ago a trial was, from the real trial time.
@@ -189,6 +214,23 @@ pub fn family_name(f: BrowserFamily) -> &'static str {
     }
 }
 
+/// The list entry of a hand-added folder.
+fn custom_entry(auth: YoutubeAuth, path: &str, firefox: bool) -> BrowserProfile {
+    let label = custom_label(path);
+    BrowserProfile {
+        browser: label.clone(),
+        label,
+        auth,
+        family: if firefox {
+            BrowserFamily::Firefox
+        } else {
+            BrowserFamily::Chromium
+        },
+        profile_count: 1,
+        tested: false,
+    }
+}
+
 /// The saved browser session among the found profiles; a saved one that is
 /// no longer found is added so the list still shows it.
 pub fn select_saved(profiles: &mut Vec<BrowserProfile>, saved: &YoutubeAuth) -> usize {
@@ -197,6 +239,16 @@ pub fn select_saved(profiles: &mut Vec<BrowserProfile>, saved: &YoutubeAuth) -> 
     };
     if let Some(i) = profiles.iter().position(|p| &p.auth == saved) {
         return i;
+    }
+    if is_custom_auth(saved)
+        && let YoutubeAuth::Browser {
+            browser,
+            profile: Some(path),
+            ..
+        } = saved
+    {
+        profiles.push(custom_entry(saved.clone(), path, browser == "firefox"));
+        return profiles.len() - 1;
     }
     let label = if label.is_empty() { browser } else { label };
     profiles.push(BrowserProfile::basic(label.clone(), saved.clone()));
@@ -258,14 +310,11 @@ pub struct Attempt {
     pub result: ProbeResult,
 }
 
-/// Key of the cookies.txt row in the trial table (a profile's key is its label).
-pub const FILE_KEY: &str = "cookies.txt";
-
 /// The "YouTube oturumu" section's state.
 pub struct YoutubeForm {
     profiles: Profiles,
     attempts: HashMap<String, Attempt>,
-    probe: Option<(String, Receiver<ProbeResult>)>,
+    probe: Option<(String, Receiver<(ProbeResult, SystemTime)>)>,
     /// The typed profile folder of "Listede yok mu?" and why it was refused.
     pub folder: String,
     pub folder_err: Option<&'static str>,
@@ -343,13 +392,13 @@ impl YoutubeForm {
         if let Some((key, rx)) = &self.probe {
             let result = match rx.try_recv() {
                 Ok(r) => Some(r),
-                Err(TryRecvError::Disconnected) => Some(ProbeResult::Failed(
-                    crate::messages::mx().probe_failed.into(),
+                Err(TryRecvError::Disconnected) => Some((
+                    ProbeResult::Failed(crate::messages::mx().probe_failed.into()),
+                    SystemTime::now(),
                 )),
                 Err(TryRecvError::Empty) => None,
             };
-            if let Some(result) = result {
-                let at = SystemTime::now();
+            if let Some((result, at)) = result {
                 self.attempts.insert(key.clone(), Attempt { at, result });
                 self.probe = None;
             }
@@ -386,10 +435,11 @@ impl YoutubeForm {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build();
-            match rt {
+            let r = match rt {
                 Ok(rt) => rt.block_on(auth::probe(&auth)),
                 Err(_) => ProbeResult::Failed(crate::messages::mx().probe_start_failed.into()),
-            }
+            };
+            (r, SystemTime::now())
         });
         self.probe = Some((key.to_string(), rx));
     }
@@ -409,26 +459,14 @@ impl YoutubeForm {
             Ok(auth) => {
                 self.folder_err = None;
                 self.folder.clear();
-                if !list.iter().any(|p| p.auth == auth) {
-                    let name = dir
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let browser = crate::messages::custom_folder_label().to_string();
-                    let family = match &auth {
-                        YoutubeAuth::Browser { browser, .. } if browser == "firefox" => {
-                            BrowserFamily::Firefox
-                        }
-                        _ => BrowserFamily::Chromium,
-                    };
-                    list.push(BrowserProfile {
-                        label: format!("{browser} · {name}"),
-                        auth: auth.clone(),
-                        family,
+                if !list.iter().any(|p| p.auth == auth)
+                    && let YoutubeAuth::Browser {
                         browser,
-                        profile_count: 1,
-                        tested: false,
-                    });
+                        profile: Some(path),
+                        ..
+                    } = &auth
+                {
+                    list.push(custom_entry(auth.clone(), path, browser == "firefox"));
                 }
                 Some(auth)
             }
@@ -777,9 +815,14 @@ mod tests {
     fn untested_browser_has_tip() {
         let mut p = BrowserProfile::basic("Helium", zen());
         assert!(!p.tested);
-        assert_eq!(untested_tip(&p), Some(text::tx().set_yt_untested));
+        assert_eq!(untested_tip(&p, false), Some(text::tx().set_yt_untested));
+        assert_eq!(
+            untested_tip(&p, true),
+            None,
+            "a working trial lifts the hint"
+        );
         p.tested = true;
-        assert_eq!(untested_tip(&p), None);
+        assert_eq!(untested_tip(&p, false), None);
     }
 
     #[test]
@@ -807,6 +850,39 @@ mod tests {
         assert_eq!(f.add_folder(), None);
         assert!(f.folder_err.is_some());
         assert!(f.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_saved_custom_folder_restores_with_the_same_label_and_stays_apart() {
+        let _g = crate::i18n::test_lock(crate::i18n::Lang::Tr);
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for d in [&a, &b] {
+            std::fs::write(d.path().join("cookies.sqlite"), b"").unwrap();
+        }
+        let mut f = YoutubeForm::preset(Vec::new(), Vec::new(), &YoutubeAuth::Off);
+        f.folder = a.path().display().to_string();
+        let first = f.add_folder().unwrap();
+        f.folder = b.path().display().to_string();
+        f.add_folder().unwrap();
+        let list = f.list().unwrap().to_vec();
+        assert_eq!(group_profiles(&list).len(), 2, "one group per folder");
+        // After a restart the saved session is re-added by `select_saved`.
+        let mut fresh = Vec::new();
+        select_saved(&mut fresh, &first);
+        assert_eq!(fresh[0].label, list[0].label);
+        assert_eq!(fresh[0].family, list[0].family);
+        assert!(!fresh[0].label.contains('/'), "only the folder name shows");
+    }
+
+    #[test]
+    fn trials_are_keyed_by_the_session_not_the_label() {
+        let other = YoutubeAuth::Browser {
+            browser: "firefox".into(),
+            profile: Some("/home/u/.config/zen/y.Other".into()),
+            label: "Zen".into(),
+        };
+        assert_ne!(auth_key(&zen()), auth_key(&other));
+        assert_eq!(auth_key(&zen()), auth_key(&zen()));
     }
 
     #[test]

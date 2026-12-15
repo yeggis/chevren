@@ -17,7 +17,7 @@ use super::screens::{jobs, quota};
 use super::session::JobView;
 use super::shell::{self, QuotaSummary, ShellState};
 use super::theme;
-use super::youtube_ui::{Attempt, YoutubeForm};
+use super::youtube_ui::{Attempt, YoutubeForm, auth_key};
 use crate::cache::{JobState, Listing, Meta};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -486,7 +486,15 @@ fn fake_youtube() -> (
             true,
         ),
         mk(
-            &format!("{} · profil-ev", crate::messages::custom_folder_label()),
+            "Thorium · Default",
+            "Thorium",
+            Chromium,
+            "chromium",
+            1,
+            false,
+        ),
+        mk(
+            &format!("{}: profil-ev", crate::messages::custom_folder_label()),
             crate::messages::custom_folder_label(),
             Chromium,
             "chromium",
@@ -498,14 +506,14 @@ fn fake_youtube() -> (
     let ago = |s: u64| SystemTime::now() - Duration::from_secs(s);
     let attempts = vec![
         (
-            list[0].label.clone(),
+            auth_key(&list[0].auth),
             Attempt {
                 at: ago(125),
                 result: ProbeResult::Ok,
             },
         ),
         (
-            list[1].label.clone(),
+            auth_key(&list[1].auth),
             Attempt {
                 at: ago(65),
                 result: ProbeResult::SignInRequired,

@@ -835,10 +835,12 @@ pub fn err_profile_dir_unknown() -> &'static str {
         Lang::En => "no browser cookie store found in the folder (cookies.sqlite or Cookies)",
     }
 }
+pub const TR_CUSTOM_FOLDER: &str = "Özel klasör";
+pub const EN_CUSTOM_FOLDER: &str = "Custom folder";
 pub fn custom_folder_label() -> &'static str {
     match crate::i18n::lang() {
-        Lang::Tr => "Özel klasör",
-        Lang::En => "Custom folder",
+        Lang::Tr => TR_CUSTOM_FOLDER,
+        Lang::En => EN_CUSTOM_FOLDER,
     }
 }
 pub fn err_auth_profile_comma() -> &'static str {
