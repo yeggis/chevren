@@ -10,6 +10,8 @@ fn cmd(home: &std::path::Path) -> Command {
         .env("XDG_CACHE_HOME", home.join("c"))
         .env("XDG_DATA_HOME", home.join("d"))
         .env("XDG_CONFIG_HOME", home.join("f"))
+        .env("LC_ALL", "tr_TR.UTF-8")
+        .env("LANG", "tr_TR.UTF-8")
         .env("PATH", ""); // no systemctl/xdg-mime: only files are touched
     c
 }

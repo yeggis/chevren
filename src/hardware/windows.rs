@@ -17,7 +17,7 @@ pub(super) fn ram_mb() -> Option<u64> {
     status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
     // SAFETY: `status` is valid for writes and has `dwLength` set.
     let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
-    (ok != 0).then(|| status.ullTotalPhys / (1024 * 1024))
+    (ok != 0).then_some(status.ullTotalPhys / (1024 * 1024))
 }
 
 pub(super) fn fallback_gpu() -> Option<Gpu> {
