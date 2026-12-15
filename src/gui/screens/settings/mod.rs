@@ -15,7 +15,7 @@ mod playback;
 mod speech;
 mod youtube;
 
-pub use advanced::delete_confirmed;
+pub use advanced::{delete_confirmed, wipe_may_start};
 pub use speech::{HardwareProbe, hardware_line, size_label, weak_hardware};
 
 use std::path::PathBuf;
@@ -156,6 +156,10 @@ pub struct SettingsScreen {
     pub(crate) clearing: bool,
     /// The user confirmed: the window must send the clear to the session.
     pub(crate) clear_request: bool,
+    /// "Delete everything" was confirmed: the window stops background work.
+    pub(crate) wipe_stop_request: bool,
+    /// The deletion failed: the stopped work may resume.
+    pub(crate) wipe_failed: bool,
     // Playback
     pub(crate) watch: Option<(bool, Receiver<Result<(), String>>)>,
     pub(crate) from: String,
@@ -218,6 +222,8 @@ impl SettingsScreen {
             confirm_clear: false,
             clearing: false,
             clear_request: false,
+            wipe_stop_request: false,
+            wipe_failed: false,
             watch: None,
             from: String::new(),
             to: String::new(),
@@ -449,8 +455,13 @@ impl SettingsScreen {
     ) -> Option<SettingsAction> {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
-        if sc.downloads.take_failed() {
-            self.say(text::tx().set_download_failed, true);
+        // The note names the download that failed (a speech model and an
+        // Ollama pull do not share one unlabeled flag).
+        if let Some(name) = sc.downloads.take_failed_speech() {
+            self.say(text::set_download_failed_named(name), true);
+        }
+        if let Some(name) = sc.downloads.take_failed_pull() {
+            self.say(text::set_download_failed_named(&name), true);
         }
         // A pulled model shows as installed once Ollama is asked again.
         if sc.downloads.take_pulled().is_some() {

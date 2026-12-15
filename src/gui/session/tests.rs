@@ -1622,6 +1622,25 @@ fn clear_cache_stops_run_and_empties_queue() {
 }
 
 #[test]
+fn stop_all_stops_work_but_keeps_the_files() {
+    let (rig, engine, factory, started_rx) = gate_rig(6, 100);
+    seed(&rig.cache, A, JobState::Running, 0);
+    seed(&rig.cache, B, JobState::Queued, 1);
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    assert_eq!(started(&started_rx), 1);
+    assert!(!s.take_stopped());
+    s.send(Command::StopAll);
+    s.flush();
+    assert!(s.take_stopped());
+    assert!(!s.take_stopped());
+    assert!(s.jobs().is_empty());
+    // Nothing is deleted here, the wipe does that; nothing runs or starts.
+    assert_eq!(rig.cache.listing().unwrap().len(), 2);
+    assert_eq!(engine.in_flight.load(Ordering::SeqCst), 0);
+    assert!(started_rx.try_recv().is_err());
+}
+
+#[test]
 fn quit_saves_the_job_of_a_video_opened_just_now() {
     let (rig, _engine, factory, started_rx) = gate_rig(6, 100);
     let s = Session::start(factory, eframe::egui::Context::default(), false);

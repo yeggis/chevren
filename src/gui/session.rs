@@ -80,6 +80,9 @@ pub enum Command {
     /// Stops the run, forgets every job, then empties the cache. The result
     /// comes back through [`Session::take_cleared`].
     ClearCache,
+    /// Stops the run and forgets every job without touching a file: the
+    /// first step of "delete everything" (answered by [`Session::take_stopped`]).
+    StopAll,
     /// Translate only (`--no-play`): the video becomes a queued job and is
     /// not played. `from`/`to` of `None` are the configured languages.
     Enqueue {
@@ -112,6 +115,8 @@ struct Shared {
     deleted: Arc<Mutex<Vec<(String, bool)>>>,
     /// Results of `ClearCache` (videos removed, or the error) not taken yet.
     cleared: Arc<Mutex<Vec<Result<usize, String>>>>,
+    /// `StopAll` answers not taken yet.
+    stopped: Arc<Mutex<u32>>,
     /// Plain messages for the user, not taken yet.
     notices: Arc<Mutex<Vec<String>>>,
 }
@@ -501,6 +506,16 @@ impl Session {
         )
     }
 
+    /// Whether a `StopAll` was carried out since the last call.
+    pub fn take_stopped(&self) -> bool {
+        let mut n = self
+            .shared
+            .stopped
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *n) > 0
+    }
+
     pub fn send(&self, c: Command) {
         let _ = self.tx.send(Msg::Cmd(c));
     }
@@ -878,6 +893,15 @@ impl Actor {
                 }
             }
             Command::ClearCache => self.clear_cache().await,
+            Command::StopAll => {
+                self.quiesce().await;
+                *self
+                    .shared
+                    .stopped
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) += 1;
+                self.handle.ctx.request_repaint();
+            }
         }
         self.sync();
     }
@@ -1123,6 +1147,19 @@ impl Actor {
             self.handle.ctx.request_repaint();
             return;
         }
+        self.quiesce().await;
+        let r = self.deps.cache.clear().map_err(|e| e.to_string());
+        self.shared
+            .cleared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(r);
+        self.handle.ctx.request_repaint();
+    }
+
+    /// The run is gone, the player is told to stop and no job is left, so
+    /// nothing writes into the cache any more.
+    async fn quiesce(&mut self) {
         self.stop_run().await;
         if self.watched.take().is_some() {
             self.handle.playhead.bump();
@@ -1134,13 +1171,7 @@ impl Actor {
         }
         self.queue.changed();
         self.unsaved.clear();
-        let r = self.deps.cache.clear().map_err(|e| e.to_string());
-        self.shared
-            .cleared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(r);
-        self.handle.ctx.request_repaint();
+        self.refresh_once.clear();
     }
 
     /// Starts the next job in the background, unless a run is going.

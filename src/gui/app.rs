@@ -137,6 +137,8 @@ struct GuiApp {
     quota_at: Option<Instant>,
     /// Speech model download; it keeps running when the settings page closes.
     downloads: settings::Downloads,
+    /// The session answered the stop that comes before "delete everything".
+    wipe_session_stopped: bool,
     /// The machine's GPU and memory, scanned once at start (Settings reads it).
     hardware: settings::HardwareProbe,
     /// Direction new videos open with (the settings' default, when set).
@@ -387,6 +389,7 @@ impl GuiApp {
             usage: None,
             quota_at: None,
             downloads: settings::Downloads::default(),
+            wipe_session_stopped: false,
             hardware: settings::HardwareProbe::start(&cc.egui_ctx),
             default_langs: (settings.default_from.clone(), settings.default_to.clone()),
             config_path,
@@ -621,6 +624,46 @@ impl GuiApp {
                 self.settings = None;
                 self.send_open(open_command(r, &self.default_langs));
             }
+        }
+    }
+
+    /// "Delete everything": first stop every writer (jobs, downloads, the
+    /// picture worker), then let the page remove the files, then end.
+    fn drive_wipe(&mut self, ctx: &egui::Context) {
+        let Some(page) = &mut self.settings else {
+            return;
+        };
+        if page.take_wipe_stop_request() {
+            self.downloads.cancel();
+            self.downloads.cancel_pull();
+            self.launcher.quiet.halt();
+            self.wipe_session_stopped = self.session.is_none();
+            if let Some(s) = &self.session {
+                s.send(Command::StopAll);
+            }
+        }
+        if let Some(s) = &self.session
+            && s.take_stopped()
+        {
+            self.wipe_session_stopped = true;
+        }
+        if page.wipe_stopping() {
+            if settings::wipe_may_start(
+                self.wipe_session_stopped,
+                self.downloads.idle(),
+                self.launcher.quiet.idle(),
+            ) {
+                page.wipe_stopped();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+        if page.take_wipe_failed() {
+            self.launcher.quiet.resume();
+            self.wipe_session_stopped = false;
+        }
+        if page.poll_wipe_end(ctx) {
+            std::process::exit(0);
         }
     }
 
@@ -1386,11 +1429,7 @@ impl eframe::App for GuiApp {
         self.sign_in_question(ctx);
         // The personal-data wipe ends the program whichever page is on
         // screen (a link that arrives meanwhile is ignored, see `pump`).
-        if let Some(page) = &mut self.settings
-            && page.poll_wipe_end(ctx)
-        {
-            std::process::exit(0);
-        }
+        self.drive_wipe(ctx);
 
         if !self.playing {
             self.launcher_screen(ctx);

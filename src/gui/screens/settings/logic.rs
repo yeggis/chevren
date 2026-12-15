@@ -303,7 +303,10 @@ pub struct Downloads {
     pull: Option<Pull>,
     /// A pull just finished (the model's name): the page looks again.
     pulled: Option<String>,
-    failed: bool,
+    /// A speech-model download that failed (its name), not taken yet.
+    failed_speech: Option<&'static str>,
+    /// An Ollama pull that failed (its name), not taken yet.
+    failed_pull: Option<String>,
 }
 
 struct Pull {
@@ -337,6 +340,12 @@ impl Downloads {
             }),
             ..Default::default()
         }
+    }
+
+    /// No speech-model download and no Ollama pull is left (a cancelled one
+    /// counts until it has really ended).
+    pub fn idle(&self) -> bool {
+        self.cur.is_none() && self.pull.is_none()
     }
 
     pub fn active(&self) -> Option<&'static str> {
@@ -378,19 +387,36 @@ impl Downloads {
         let Some(d) = &self.cur else { return };
         match d.rx.try_recv() {
             Ok(r) => {
-                self.failed = r.is_err() && !d.cancelled;
+                if r.is_err() && !d.cancelled {
+                    self.failed_speech = Some(d.name);
+                }
                 self.cur = None;
             }
             Err(TryRecvError::Disconnected) => {
-                self.failed = !d.cancelled;
+                if !d.cancelled {
+                    self.failed_speech = Some(d.name);
+                }
                 self.cur = None;
             }
             Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(500)),
         }
     }
 
+    /// Any download failure since the last call (both kinds are cleared).
     pub fn take_failed(&mut self) -> bool {
-        std::mem::take(&mut self.failed)
+        let a = self.failed_speech.take().is_some();
+        let b = self.failed_pull.take().is_some();
+        a || b
+    }
+
+    /// The speech-model download that failed, if one did.
+    pub fn take_failed_speech(&mut self) -> Option<&'static str> {
+        self.failed_speech.take()
+    }
+
+    /// The Ollama pull that failed, if one did.
+    pub fn take_failed_pull(&mut self) -> Option<String> {
+        self.failed_pull.take()
     }
 
     /// The model being pulled and how far it is (0..=1).
@@ -450,7 +476,7 @@ impl Downloads {
                 if ok {
                     self.pulled = Some(p.name.clone());
                 } else if !p.cancelled {
-                    self.failed = true;
+                    self.failed_pull = Some(p.name.clone());
                 }
                 self.pull = None;
             }
@@ -474,6 +500,13 @@ pub fn load_file_engines(config_path: &Path) -> Vec<EngineConfig> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn downloads_are_idle_until_one_is_started() {
+        let d = Downloads::default();
+        assert!(d.idle());
+        assert!(!Downloads::preset_pull("m", 100).idle());
+    }
+
     use super::*;
     use crate::asr::model::CATALOG;
 
@@ -691,7 +724,13 @@ mod tests {
         let (mut d, tx) = fake_pull("m");
         tx.send(Err(ConnectError::Network)).unwrap();
         d.poll(&ctx);
-        assert!(d.take_failed());
+        assert_eq!(
+            d.take_failed_speech(),
+            None,
+            "a pull is not a speech download"
+        );
+        assert_eq!(d.take_failed_pull().as_deref(), Some("m"));
+        assert_eq!(d.take_failed_pull(), None, "taken once");
         assert_eq!(d.take_pulled(), None);
 
         let (mut d, tx) = fake_pull("m");
@@ -700,5 +739,26 @@ mod tests {
         d.poll(&ctx);
         assert!(d.pulling().is_none());
         assert!(!d.take_failed());
+    }
+
+    #[test]
+    fn a_failed_speech_download_names_itself_and_is_not_a_pull() {
+        let ctx = egui::Context::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut d = Downloads {
+            cur: Some(Download {
+                name: "small-q5_1",
+                rx,
+                cancel: None,
+                cancelled: false,
+            }),
+            ..Default::default()
+        };
+        tx.send(Err("boom".to_string())).unwrap();
+        d.poll(&ctx);
+        assert_eq!(d.take_failed_pull(), None);
+        assert_eq!(d.take_failed_speech(), Some("small-q5_1"));
+        assert_eq!(d.take_failed_speech(), None);
+        assert!(d.idle());
     }
 }

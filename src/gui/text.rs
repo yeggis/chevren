@@ -244,6 +244,19 @@ pub fn set_downloading(pct: u32) -> String {
         Lang::En => format!("Downloading · {pct}%"),
     }
 }
+/// Weak-hardware box: the speech model suggested (not necessarily in use).
+pub fn hw_weak_speech_title(name: &str) -> String {
+    match lang() {
+        Lang::Tr => format!("Önerilen konuşma tanıma: {name}"),
+        Lang::En => format!("Suggested speech recognition: {name}"),
+    }
+}
+pub fn set_download_failed_named(name: &str) -> String {
+    match lang() {
+        Lang::Tr => format!("{name} indirilemedi."),
+        Lang::En => format!("{name} could not be downloaded."),
+    }
+}
 pub fn set_model_del_title(name: &str) -> String {
     match lang() {
         Lang::Tr => format!("{name} modeli silinsin mi?"),
@@ -1066,7 +1079,10 @@ texts! {
     hw_weak_cloud_help: "Yerel çeviri önerilmez; ücretsiz Gemini anahtarıyla daha iyi ve hızlı sonuç alırsın. Yerel modeller listede kalır ama önerilmez.", "Local translation is not recommended; a free Gemini key gives better and faster results. Local models stay in the list but are not recommended.";
     hw_weak_add_key: "Anahtar ekle", "Add a key";
     hw_weak_add_key_tip: "Bağlantılar'a gider; orada Gemini anahtarı eklenir", "Goes to Connections, where a Gemini key is added";
-    hw_weak_speech_help: "Yalnız YouTube altyazısı olmayan videolarda devreye girer; yavaş çalıştığını şeritte söyleriz.", "Only used for videos without YouTube subtitles; we say in the strip when it runs slowly.";
+    hw_weak_speech_help: "Yalnız YouTube altyazısı olmayan videolarda devreye girer; yavaş çalıştığını şeritte söyleriz. Seçmek hiçbir şey indirmez.", "Only used for videos without YouTube subtitles; we say in the strip when it runs slowly. Selecting it downloads nothing.";
+    hw_weak_use: "Bunu seç", "Use this";
+    hw_weak_use_tip: "Konuşma tanıma için bu modeli seçer; hiçbir şey indirmez", "Selects this model for speech recognition; downloads nothing";
+    hw_weak_in_use: "Seçili", "Selected";
 }
 
 /// The texts in the language in force.

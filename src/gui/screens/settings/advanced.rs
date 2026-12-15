@@ -22,9 +22,14 @@ use crate::gui::ui::{Btn, BtnKind, DialogResult, dialog, field};
 use crate::uninstall::{self, Item};
 
 /// Whether `input` is the confirmation word of the interface language: the
-/// trimmed text, lowercased by the Turkish rule (`İ`→`i`, `I`→`ı`), equals
-/// `delete_word` ("sil" / "delete").
+/// trimmed text equals `delete_word` ("sil" / "delete") after lowercasing,
+/// by the Turkish rule (`İ`→`i`, `I`→`ı`) or by the plain one (`I`→`i`, so
+/// "SIL" typed on a US keyboard works too).
 pub fn delete_confirmed(input: &str) -> bool {
+    let word = text::tx().delete_word;
+    if input.trim().to_lowercase() == word {
+        return true;
+    }
     let low: String = input
         .trim()
         .chars()
@@ -34,7 +39,13 @@ pub fn delete_confirmed(input: &str) -> bool {
             c => c.to_lowercase().collect(),
         })
         .collect();
-    low == text::tx().delete_word
+    low == word
+}
+
+/// Background work is quiet and the deletion may begin: the session
+/// answered its stop, no download is left and the picture worker is idle.
+pub fn wipe_may_start(session_stopped: bool, downloads_idle: bool, worker_idle: bool) -> bool {
+    session_stopped && downloads_idle && worker_idle
 }
 
 /// `/home/me/.config/chevren` as `~/.config/chevren`; other paths unchanged.
@@ -50,14 +61,17 @@ pub(crate) enum WipeState {
     /// The list is being measured.
     Planning(Receiver<Vec<Item>>),
     Ready(Vec<Item>),
+    /// Confirmed: background work (jobs, downloads, picture worker) is being
+    /// stopped first, so nothing writes into a folder that is being removed.
+    Stopping(Vec<Item>),
     /// The deletion runs; the dialog can no longer be cancelled.
     Running(Receiver<std::io::Result<(usize, bool)>>),
 }
 
 impl WipeState {
-    /// The files are being removed: there is no way back from here.
-    pub(crate) fn is_running(&self) -> bool {
-        matches!(self, WipeState::Running(_))
+    /// Confirmed and not over: from here there is no way back either.
+    pub(crate) fn is_committed(&self) -> bool {
+        matches!(self, WipeState::Stopping(_) | WipeState::Running(_))
     }
 }
 
@@ -200,9 +214,9 @@ impl SettingsScreen {
     /// Starts the deletion. Refuses unless the typed word is right, the list
     /// is known and every target passes the path guard. `true` when it started.
     pub(crate) fn confirm_wipe(&mut self) -> bool {
-        let Some(locs) = self.locations.clone() else {
+        if self.locations.is_none() {
             return false;
-        };
+        }
         let Some(w) = &mut self.wipe else {
             return false;
         };
@@ -216,18 +230,51 @@ impl SettingsScreen {
             return false;
         }
         let items = std::mem::take(items);
+        w.state = WipeState::Stopping(items);
+        self.wipe_stop_request = true;
+        true
+    }
+
+    /// The window must now stop jobs, downloads and the picture worker.
+    pub(crate) fn take_wipe_stop_request(&mut self) -> bool {
+        std::mem::take(&mut self.wipe_stop_request)
+    }
+
+    /// Everything else is quiet: the deletion starts.
+    pub(crate) fn wipe_stopped(&mut self) {
+        let Some(locs) = self.locations.clone() else {
+            return;
+        };
+        let Some(w) = &mut self.wipe else {
+            return;
+        };
+        let WipeState::Stopping(items) = &mut w.state else {
+            return;
+        };
+        let items = std::mem::take(items);
         let (tx, rx) = mpsc::channel();
         w.state = WipeState::Running(rx);
         std::thread::spawn(move || {
             let _ = tx.send(uninstall::execute(&locs, &items));
         });
-        true
+    }
+
+    /// Waiting for the background work to stop.
+    pub(crate) fn wipe_stopping(&self) -> bool {
+        self.wipe
+            .as_ref()
+            .is_some_and(|w| matches!(w.state, WipeState::Stopping(_)))
+    }
+
+    /// The deletion failed after work was stopped: the window lets it go on.
+    pub(crate) fn take_wipe_failed(&mut self) -> bool {
+        std::mem::take(&mut self.wipe_failed)
     }
 
     /// Leaving the page (sidebar, shortcut) must wait until the deletion
     /// ended: only this page polls it, and its end closes the program.
     pub(crate) fn blocks_leaving(&self) -> bool {
-        self.wipe.as_ref().is_some_and(|w| w.state.is_running())
+        self.wipe.as_ref().is_some_and(|w| w.state.is_committed())
     }
 
     /// Polls the deletion without the page being drawn; true once it ended
@@ -254,7 +301,7 @@ impl SettingsScreen {
                 }
                 Err(TryRecvError::Empty) => ctx.request_repaint(),
             },
-            WipeState::Ready(_) => {}
+            WipeState::Ready(_) | WipeState::Stopping(_) => {}
         }
     }
 
@@ -263,7 +310,10 @@ impl SettingsScreen {
         self.wipe = None;
         match r {
             Ok(()) => self.wiped = true,
-            Err(_) => self.say(text::tx().set_action_failed, true),
+            Err(_) => {
+                self.wipe_failed = true;
+                self.say(text::tx().set_action_failed, true);
+            }
         }
     }
 
@@ -306,7 +356,7 @@ impl SettingsScreen {
                         }
                         true
                     }
-                    WipeState::Running(_) => {
+                    WipeState::Stopping(_) | WipeState::Running(_) => {
                         ui.label(text::help(tx.set_wipe_running).color(t.text2));
                         return None;
                     }
@@ -361,12 +411,7 @@ impl SettingsScreen {
             if !self.confirm_wipe() {
                 self.say(tx.set_action_failed, true);
             }
-        } else if cancel
-            && !matches!(
-                self.wipe.as_ref().map(|w| &w.state),
-                Some(WipeState::Running(_))
-            )
-        {
+        } else if cancel && !self.wipe.as_ref().is_some_and(|w| w.state.is_committed()) {
             self.wipe = None;
         }
     }
@@ -395,9 +440,10 @@ mod tests {
     fn wipe_running_blocks_leaving() {
         let (_tx, rx) = mpsc::channel();
         let (_ptx, prx) = mpsc::channel::<Vec<Item>>();
-        assert!(WipeState::Running(rx).is_running());
-        assert!(!WipeState::Planning(prx).is_running());
-        assert!(!WipeState::Ready(Vec::new()).is_running());
+        assert!(WipeState::Running(rx).is_committed());
+        assert!(WipeState::Stopping(Vec::new()).is_committed());
+        assert!(!WipeState::Planning(prx).is_committed());
+        assert!(!WipeState::Ready(Vec::new()).is_committed());
     }
 
     #[test]
@@ -406,13 +452,15 @@ mod tests {
             let _g = test_lock(Lang::Tr);
             assert!(delete_confirmed("sil"));
             assert!(delete_confirmed(" SİL "));
+            assert!(delete_confirmed("SIL"));
             assert!(delete_confirmed("Sil"));
             assert!(!delete_confirmed("si"));
             assert!(!delete_confirmed(""));
             assert!(!delete_confirmed("silx"));
             assert!(!delete_confirmed("delete"));
-            // Dotless-I rule: "SIL" is "sıl", not "sil".
-            assert!(!delete_confirmed("SIL"));
+            // Both lowercasings count: "SİL" (Turkish keyboard) and "SIL"
+            // (US keyboard); the dotless "sıl" is a different word.
+            assert!(!delete_confirmed("sıl"));
         }
         let _g = test_lock(Lang::En);
         assert!(delete_confirmed("DELETE"));
@@ -490,13 +538,17 @@ mod tests {
         assert!(!p.confirm_wipe());
         // The list arrives (taken straight from `plan`, no thread timing).
         p.wipe.as_mut().unwrap().state = WipeState::Ready(uninstall::plan(&l));
-        for wrong in ["", "si", "delete", "SIL"] {
+        for wrong in ["", "si", "delete", "sıl"] {
             p.wipe.as_mut().unwrap().input = wrong.into();
             assert!(!p.confirm_wipe(), "{wrong:?}");
         }
         assert!(l.cache.exists());
         p.wipe.as_mut().unwrap().input = " SİL ".into();
         assert!(p.confirm_wipe());
+        // Confirmed, but nothing is removed until the background work is quiet.
+        assert!(p.take_wipe_stop_request() && p.wipe_stopping() && p.blocks_leaving());
+        assert!(l.cache.exists());
+        p.wipe_stopped();
         let WipeState::Running(rx) = &p.wipe.as_ref().unwrap().state else {
             panic!("not running");
         };
@@ -646,5 +698,30 @@ mod tests {
             p.wipe.as_ref().map(|w| &w.state),
             Some(WipeState::Running(_))
         ));
+    }
+
+    #[test]
+    fn the_wipe_waits_for_every_writer() {
+        // session, downloads, picture worker: all three must be quiet.
+        for (a, b, c) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+        ] {
+            assert!(!wipe_may_start(a, b, c), "{a} {b} {c}");
+        }
+        assert!(wipe_may_start(true, true, true));
+    }
+
+    #[test]
+    fn a_failed_wipe_lets_the_stopped_work_go_on() {
+        let _g = test_lock(Lang::Tr);
+        let t = tempfile::tempdir().unwrap();
+        let mut p = page(t.path());
+        assert!(!p.take_wipe_failed());
+        p.wipe_done(Err(std::io::Error::other("x")));
+        assert!(p.take_wipe_failed());
+        assert!(!p.take_wipe_failed());
     }
 }

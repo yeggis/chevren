@@ -855,9 +855,51 @@ fn backfill_once(rt: &tokio::runtime::Runtime, cache: &Cache, id: &str) -> Backf
     }
 }
 
+/// Lets the UI stop the picture worker before the personal data is wiped:
+/// once halted, it starts nothing new, and `idle` says when the piece it was
+/// doing has ended (nothing of it may land in a folder being removed).
+#[derive(Default)]
+pub struct Quiet {
+    halt: AtomicBool,
+    busy: AtomicBool,
+}
+
+impl Quiet {
+    /// The worker asks before each piece of work; `false` means skip it.
+    fn begin(&self) -> bool {
+        self.busy.store(true, Ordering::SeqCst);
+        if self.halt.load(Ordering::SeqCst) {
+            self.busy.store(false, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    fn end(&self) {
+        self.busy.store(false, Ordering::SeqCst);
+    }
+
+    pub fn halt(&self) {
+        self.halt.store(true, Ordering::SeqCst);
+    }
+
+    pub fn resume(&self) {
+        self.halt.store(false, Ordering::SeqCst);
+    }
+
+    pub fn idle(&self) -> bool {
+        !self.busy.load(Ordering::SeqCst)
+    }
+}
+
 /// The picture worker: thumbnails first, then backfills, then channel photos,
 /// one at a time off the UI thread. Ends when the launcher drops its sender.
-fn spawn_worker(ctx: &egui::Context, cache: Cache, tx: Sender<Msg>) -> Sender<Work> {
+fn spawn_worker(
+    ctx: &egui::Context,
+    cache: Cache,
+    tx: Sender<Msg>,
+    quiet: Arc<Quiet>,
+) -> Sender<Work> {
     let (req_tx, req_rx) = mpsc::channel::<Work>();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
@@ -883,6 +925,11 @@ fn spawn_worker(ctx: &egui::Context, cache: Cache, tx: Sender<Msg>) -> Sender<Wo
             let mut ordered = order_work(std::mem::take(&mut pending));
             let work = ordered.remove(0);
             pending = ordered;
+            if !quiet.begin() {
+                pending.clear();
+                continue;
+            }
+            let ended = QuietEnd(&quiet);
             match work {
                 Work::Thumb(id) => {
                     let path = cache.thumb_path(&id);
@@ -932,9 +979,19 @@ fn spawn_worker(ctx: &egui::Context, cache: Cache, tx: Sender<Msg>) -> Sender<Wo
                     ctx.request_repaint();
                 }
             }
+            drop(ended);
         }
     });
     req_tx
+}
+
+/// Marks the end of a piece of work however the loop body is left.
+struct QuietEnd<'a>(&'a Quiet);
+
+impl Drop for QuietEnd<'_> {
+    fn drop(&mut self) {
+        self.0.end();
+    }
 }
 
 pub struct Launcher {
@@ -955,6 +1012,8 @@ pub struct Launcher {
     /// Ids already handed to the worker for a channel photo (once per session).
     avatar_asked: HashSet<String>,
     thumb_req: Sender<Work>,
+    /// Stops the picture worker before the personal data is wiped.
+    pub(super) quiet: Arc<Quiet>,
     /// Videos that had a job on the last frame: one that is gone finished.
     pub(super) job_ids: Vec<String>,
     /// When the list was last read again (throttles the job-driven reads).
@@ -986,11 +1045,13 @@ pub struct Launcher {
 impl Launcher {
     pub fn new(ctx: &egui::Context, cache: Cache) -> Self {
         let (tx, rx) = mpsc::channel();
+        let quiet = Arc::new(Quiet::default());
         let mut l = Launcher {
             input: String::new(),
             rows: Vec::new(),
             state: ListState::Loading,
-            thumb_req: spawn_worker(ctx, cache.clone(), tx.clone()),
+            thumb_req: spawn_worker(ctx, cache.clone(), tx.clone(), quiet.clone()),
+            quiet,
             tx,
             rx,
             generation: 0,
@@ -1045,6 +1106,7 @@ impl Launcher {
             generation: 0,
             thumbs,
             thumb_req,
+            quiet: Arc::new(Quiet::default()),
             job_ids: Vec::new(),
             last_reload: None,
             clip: Arc::new(Clip::default()),
@@ -1888,5 +1950,23 @@ mod tests {
         let mut local = yt_row("local-3f2a9c1d5b7e8a40");
         local.channel_url = r.channel_url.clone();
         assert!(!avatar_wanted(&local, false));
+    }
+
+    #[test]
+    fn a_halted_picture_worker_starts_nothing_and_reports_idle() {
+        let q = Quiet::default();
+        assert!(q.idle());
+        // A piece of work in flight keeps it busy until it ends.
+        assert!(q.begin());
+        assert!(!q.idle());
+        q.halt();
+        q.end();
+        assert!(q.idle());
+        // Halted: the next piece is turned down and the worker stays idle.
+        assert!(!q.begin());
+        assert!(q.idle());
+        q.resume();
+        assert!(q.begin());
+        q.end();
     }
 }

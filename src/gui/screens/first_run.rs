@@ -29,8 +29,7 @@ use crate::gui::ui::{
     Btn, BtnKind, TagKind, Tip, icon_font, link_text, medium, mix, progress_bar, radio,
     secret_field, tag_chip,
 };
-use crate::hardware::{CatalogModel, Hardware, Source, Tier, tiers};
-use crate::model_quality;
+use crate::hardware::{CatalogModel, Hardware, Tier, same_model, translation_tiers};
 
 /// Content column: at most this wide, centred.
 const COLUMN_W: f32 = 880.0;
@@ -107,37 +106,6 @@ pub fn local_state(o: &Ollama, offered: usize) -> FirstRunState {
     }
 }
 
-/// Ollama names a model with its tag; no tag means `latest`.
-fn tagged(name: &str) -> String {
-    if name.contains(':') {
-        name.to_string()
-    } else {
-        format!("{name}:latest")
-    }
-}
-
-pub fn same_model(a: &str, b: &str) -> bool {
-    tagged(a) == tagged(b)
-}
-
-/// The quality table cut down to one language pair, so `tiers` ranks only what
-/// was measured for the pair the user translates.
-fn pair_table(from: &str, to: &str) -> model_quality::Table {
-    let full = model_quality::table();
-    let key = format!("{}-{}", from.to_lowercase(), to.to_lowercase());
-    model_quality::Table {
-        schema: full.schema,
-        measured: full.measured.clone(),
-        method: full.method.clone(),
-        pairs: full
-            .pairs
-            .iter()
-            .filter(|(k, _)| **k == key)
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-    }
-}
-
 /// The catalog's recommended local translation model for this machine and this
 /// language pair; none for a weak or unknown machine, and never a model without
 /// a measurement for the pair.
@@ -145,7 +113,7 @@ pub fn recommended_model(hw: &Hardware, from: &str, to: &str) -> Option<&'static
     if weak_hardware(hw) {
         return None;
     }
-    tiers(hw, Source::Ollama, &pair_table(from, to))
+    translation_tiers(hw, from, to)
         .into_iter()
         .find(|(_, t)| *t == Tier::Recommended)
         .map(|(m, _)| m)

@@ -26,7 +26,7 @@ use crate::gui::launcher;
 use crate::gui::text;
 use crate::gui::theme::Tokens;
 use crate::gui::ui::{Btn, BtnKind, IconBtn, TagKind, Tip, mix, radio, tag_chip};
-use crate::hardware::{self, CatalogModel, Gpu, Hardware, Tier};
+use crate::hardware::{self, CatalogModel, Gpu, Hardware, Tier, same_model};
 use crate::i18n::{Lang, lang};
 use crate::model_quality;
 
@@ -342,14 +342,14 @@ impl SettingsScreen {
         }
         let scanned = sc.hardware.get();
         let hw = scanned.clone().unwrap_or_default();
+        let mut act = None;
         self.hardware_box(ui, ctx, t, sc.hardware, scanned.as_ref());
         // The advice comes before the lists it is about.
         if scanned.as_ref().is_some_and(weak_hardware) {
-            self.weak_box(ui, t);
+            self.weak_box(ui, t, &mut act);
         }
-        let mut act = None;
         self.translate_card(ui, t, &hw, scanned.is_some(), sc.downloads, &mut act);
-        self.speech_card(ui, t, &hw, sc.downloads, &mut act);
+        self.speech_card(ui, t, &hw, scanned.is_some(), sc.downloads, &mut act);
         self.apply(ctx, act, sc.downloads);
     }
 
@@ -450,7 +450,7 @@ impl SettingsScreen {
         let found = matches!(self.ollama, Ollama::Found(_));
         let checking = matches!(self.ollama, Ollama::Checking(_) | Ollama::Idle);
         let (from, to) = (self.cfg.source_lang.clone(), self.cfg.target_lang.clone());
-        let rows = hardware::tiers(hw, hardware::Source::Ollama, model_quality::table());
+        let rows = hardware::translation_tiers(hw, &from, &to);
         let pulling = dl.pulling().map(|(n, f)| (n.to_string(), f));
         // Without a scan result nothing is judged yet.
         let tier_of = |tier: Tier| if scanned { tier } else { Tier::Other };
@@ -460,12 +460,10 @@ impl SettingsScreen {
             for (i, (m, tier)) in rows.into_iter().enumerate() {
                 let tier = tier_of(tier);
                 let name: &'static str = m.name.as_str();
-                let used = self
-                    .cfg
-                    .engines
-                    .iter()
-                    .any(|e| is_ollama_for(e, &root) && e.models.iter().any(|x| x == name));
-                let inst = installed.iter().any(|x| x == name);
+                let used = self.cfg.engines.iter().any(|e| {
+                    is_ollama_for(e, &root) && e.models.iter().any(|x| same_model(x, name))
+                });
+                let inst = installed.iter().any(|x| same_model(x, name));
                 let this_pull = pulling.as_ref().filter(|(n, _)| n == name).map(|(_, f)| *f);
                 let measured = quality_label(EngineKind::OpenaiCompat, name, &from, &to);
                 let mut chips = Vec::new();
@@ -566,6 +564,7 @@ impl SettingsScreen {
         ui: &mut egui::Ui,
         t: &Tokens,
         hw: &Hardware,
+        scanned: bool,
         dl: &Downloads,
         act: &mut Option<Act>,
     ) {
@@ -577,6 +576,9 @@ impl SettingsScreen {
         card(ui, t, |ui| {
             card_header(ui, t, tx.hw_speech_title, tx.hw_speech_help);
             for (m, tier) in rows {
+                // Without a scan result nothing is judged yet (as the
+                // translation card), or a GPU machine would first read "no GPU".
+                let tier = if scanned { tier } else { Tier::Other };
                 let Ok(info) = model::lookup(&m.name) else {
                     continue;
                 };
@@ -664,8 +666,11 @@ impl SettingsScreen {
         });
     }
 
-    /// Shown only on weak hardware: local models are not the way here.
-    fn weak_box(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+    /// Shown only on weak hardware: local models are not the way here. The
+    /// speech model it recommends is only a suggestion: a click selects it
+    /// (nothing is downloaded by that), and it says so while it is not the
+    /// one in use.
+    fn weak_box(&mut self, ui: &mut egui::Ui, t: &Tokens, act: &mut Option<Act>) {
         let tx = text::tx();
         let rec = hardware::tiers(
             &Hardware::default(),
@@ -674,7 +679,7 @@ impl SettingsScreen {
         )
         .into_iter()
         .find(|(_, tier)| *tier == Tier::Recommended)
-        .map_or_else(String::new, |(m, _)| m.name.clone());
+        .and_then(|(m, _)| model::lookup(&m.name).ok());
         let mut to_connections = false;
         card(ui, t, |ui| {
             card_header(ui, t, tx.hw_weak_title, tx.hw_weak_help);
@@ -694,12 +699,24 @@ impl SettingsScreen {
                     },
                 );
             });
+            let Some(info) = rec else { return };
+            let in_use = self.cfg.whisper.model == info.name;
             card_pad(ui, t, true, |ui| {
-                let title = match lang() {
-                    Lang::Tr => format!("Konuşma tanıma: {rec}"),
-                    Lang::En => format!("Speech recognition: {rec}"),
-                };
-                note_row(ui, t, &title, tx.hw_weak_speech_help, 0.0, |_| {});
+                let title = text::hw_weak_speech_title(info.name);
+                note_row(ui, t, &title, tx.hw_weak_speech_help, 150.0, |ui| {
+                    let (label, tip_text) = if in_use {
+                        (tx.hw_weak_in_use, tx.hw_tip_radio_speech_on)
+                    } else {
+                        (tx.hw_weak_use, tx.hw_weak_use_tip)
+                    };
+                    let mut tp = tip(label, tip_text);
+                    if in_use {
+                        tp = tp.disabled(tx.hw_tip_radio_speech_on.to_string());
+                    }
+                    if Btn::new(label, tp).enabled(!in_use).show(ui, t).clicked() {
+                        *act = Some(Act::SelectSpeech(info.name));
+                    }
+                });
             });
         });
         if to_connections {
@@ -907,5 +924,36 @@ mod tests {
             row_note(best.0, best.1, &none),
             "for a computer without a graphics card"
         );
+    }
+
+    #[test]
+    fn choosing_the_weak_hardware_speech_model_writes_whisper_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut p = SettingsScreen::with_dirs(
+            tmp.path().join("chevren").join("config.toml"),
+            tmp.path().join("chevren").join("cache"),
+            tmp.path().join("chevren").join("models"),
+        );
+        // The suggestion of the weak box is the CPU model, and it is a real
+        // catalog entry the click can select.
+        let rec = hardware::tiers(
+            &Hardware::default(),
+            hardware::Source::Whisper,
+            model_quality::table(),
+        )
+        .into_iter()
+        .find(|(_, tier)| *tier == Tier::Recommended)
+        .and_then(|(m, _)| model::lookup(&m.name).ok())
+        .expect("a CPU recommendation");
+        assert_eq!(rec.name, "small-q5_1");
+        assert_ne!(p.cfg.whisper.model, rec.name, "not in use before the click");
+        let ctx = egui::Context::default();
+        let mut dl = Downloads::default();
+        p.apply(&ctx, Some(Act::SelectSpeech(rec.name)), &mut dl);
+        assert_eq!(p.cfg.whisper.model, "small-q5_1");
+        // Selecting starts no download.
+        assert!(dl.idle());
+        let saved = std::fs::read_to_string(tmp.path().join("chevren").join("app.toml")).unwrap();
+        assert!(saved.contains("whisper_model = \"small-q5_1\""), "{saved}");
     }
 }
