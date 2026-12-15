@@ -159,16 +159,11 @@ fn tp(name: &'static str, what: &str) -> Tip {
     Tip::new(name, what.to_string())
 }
 
-/// Row height: the text block plus padding; compact rows fit two stacked buttons.
-fn row_height(failed: bool, compact: bool) -> f32 {
+/// Row height: the text block plus padding. (Compact rows put their two icon
+/// buttons side by side, so they are no taller than wide ones.)
+fn row_height(failed: bool) -> f32 {
     let third = if failed { ERR_H } else { THIRD_H };
-    let block = TITLE_H + LINE_GAP + META_H + THIRD_GAP + third;
-    let h = block + 2.0 * PAD;
-    if compact {
-        h.max(2.0 * PAD + 2.0 * ICON_BTN + BTN_GAP)
-    } else {
-        h
-    }
+    TITLE_H + LINE_GAP + META_H + THIRD_GAP + third + 2.0 * PAD
 }
 
 pub fn show(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Option<JobsAction> {
@@ -316,7 +311,7 @@ fn job_row(
     env: &Env,
 ) -> Option<JobsAction> {
     let failed = r.state == JobState::Failed;
-    let (rect, _) = ui.allocate_exact_size(vec2(cw, row_height(failed, compact)), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(cw, row_height(failed)), Sense::hover());
     if !ui.is_rect_visible(rect) {
         return None;
     }
@@ -333,9 +328,11 @@ fn job_row(
 
     // Columns.
     let (text_x, text_right, actions) = if compact {
+        // Two icon buttons side by side, centred on the row.
+        let w = 2.0 * ICON_BTN + BTN_GAP;
         let btn = Rect::from_min_size(
-            pos2(rect.right() - PAD - ICON_BTN, rect.top() + PAD),
-            vec2(ICON_BTN, 2.0 * ICON_BTN + BTN_GAP),
+            pos2(rect.right() - PAD - w, rect.center().y - ICON_BTN / 2.0),
+            vec2(w, ICON_BTN),
         );
         (rect.left() + PAD, btn.left() - PAD, btn)
     } else {
@@ -536,9 +533,15 @@ fn buttons(
     };
     let mut out = None;
     if compact {
+        // Right-aligned in the column: the last button always sits at the edge.
+        let n = list.len();
         for (i, (label, icon, what, _, act)) in list.into_iter().enumerate() {
+            let back = (n - 1 - i) as f32;
             let at = Rect::from_min_size(
-                pos2(col.left(), col.top() + i as f32 * (ICON_BTN + BTN_GAP)),
+                pos2(
+                    col.right() - ICON_BTN - back * (ICON_BTN + BTN_GAP),
+                    col.top(),
+                ),
                 vec2(ICON_BTN, ICON_BTN),
             );
             if IconBtn::new(icon, tp(label, what))
@@ -637,7 +640,8 @@ mod tests {
 
     #[test]
     fn rows_are_tall_enough_for_their_buttons() {
-        assert!(row_height(false, true) >= 2.0 * PAD + 2.0 * ICON_BTN + BTN_GAP);
-        assert!(row_height(true, false) > row_height(false, false));
+        // Compact rows keep their buttons side by side: one button high.
+        assert!(row_height(false) >= 2.0 * PAD + ICON_BTN);
+        assert!(row_height(true) > row_height(false));
     }
 }
