@@ -3,7 +3,7 @@
 
 use eframe::egui;
 
-use super::{SettingsScreen, card, card_header, card_pad, ordered, setting_row, tip};
+use super::{SettingsScreen, card, card_header, card_pad, ordered, setting_row, switch_row, tip};
 use crate::app_settings::{MIN_WINDOW_ALPHA, Theme};
 use crate::gui::text;
 use crate::gui::theme::Tokens;
@@ -95,7 +95,7 @@ impl SettingsScreen {
 
     fn motion_row(&mut self, ui: &mut egui::Ui, t: &Tokens) {
         let tx = text::tx();
-        setting_row(
+        switch_row(
             ui,
             t,
             tx.set_reduce_motion,

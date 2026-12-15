@@ -422,7 +422,12 @@ impl SettingsScreen {
         let narrow = ui.ctx().screen_rect().width() < 800.0;
         // Not in the list?
         let fw = (ui.available_width() * 0.3).clamp(150.0, 250.0);
-        let add_w = Btn::width_of(ui, tx.set_yt_add, false);
+        // Both path fields leave room for the widest of their buttons, so
+        // they share one left edge and width whatever button is showing.
+        let btn_w = [tx.set_yt_add, tx.set_yt_save, tx.set_yt_test]
+            .iter()
+            .map(|l| Btn::width_of(ui, l, false))
+            .fold(0.0_f32, f32::max);
         let folder_err = self.yt.folder_err.map(sentence_case);
         let mut changed = false;
         row(
@@ -438,7 +443,7 @@ impl SettingsScreen {
                 error: folder_err,
                 selected: false,
                 enabled: !locked,
-                right_w: fw + 8.0 + add_w,
+                right_w: fw + 8.0 + btn_w,
                 stack_below: narrow,
             },
             |ui| {
@@ -446,13 +451,15 @@ impl SettingsScreen {
                     if part == 1 {
                         let tp = tip(tx.set_yt_add, tx.set_yt_add_tip);
                         let can = !locked && loaded && !self.yt.folder.trim().is_empty();
-                        if Btn::new(tx.set_yt_add, tp)
-                            .enabled(can)
-                            .show(ui, t)
-                            .clicked()
-                        {
-                            act.add_folder = true;
-                        }
+                        slot(ui, btn_w, |ui| {
+                            if Btn::new(tx.set_yt_add, tp)
+                                .enabled(can)
+                                .show(ui, t)
+                                .clicked()
+                            {
+                                act.add_folder = true;
+                            }
+                        });
                     } else {
                         let tp = tip(tx.set_yt_folder_name, tx.set_yt_folder_tip);
                         let r = field(
@@ -500,15 +507,7 @@ impl SettingsScreen {
             file_err = Some(e.to_string());
         }
         let show_test = file_on && !dirty;
-        let right_w = fw
-            + 8.0
-            + if dirty {
-                Btn::width_of(ui, tx.set_yt_save, false)
-            } else if show_test {
-                Btn::width_of(ui, tx.set_yt_test, false)
-            } else {
-                0.0
-            };
+        let right_w = fw + 8.0 + btn_w;
         let mut edited = false;
         let out = row(
             ui,
@@ -529,27 +528,29 @@ impl SettingsScreen {
             |ui| {
                 for part in ordered(ui, [0, 1]) {
                     if part == 1 {
-                        if dirty {
-                            let tp = tip(tx.set_yt_save, tx.set_yt_file_tip);
-                            if Btn::new(tx.set_yt_save, tp)
-                                .enabled(!locked)
-                                .show(ui, t)
-                                .clicked()
-                                && let Ok(a) = &file_ok
-                            {
-                                act.select = Some(a.clone());
+                        slot(ui, btn_w, |ui| {
+                            if dirty {
+                                let tp = tip(tx.set_yt_save, tx.set_yt_file_tip);
+                                if Btn::new(tx.set_yt_save, tp)
+                                    .enabled(!locked)
+                                    .show(ui, t)
+                                    .clicked()
+                                    && let Ok(a) = &file_ok
+                                {
+                                    act.select = Some(a.clone());
+                                }
+                            } else if show_test {
+                                let tp = tip(tx.set_yt_test, tx.set_yt_test_tip);
+                                if Btn::new(tx.set_yt_test, tp)
+                                    .enabled(!locked && !self.yt.testing())
+                                    .show(ui, t)
+                                    .clicked()
+                                    && let Ok(a) = &file_ok
+                                {
+                                    act.test = Some((auth_key(a), a.clone()));
+                                }
                             }
-                        } else if show_test {
-                            let tp = tip(tx.set_yt_test, tx.set_yt_test_tip);
-                            if Btn::new(tx.set_yt_test, tp)
-                                .enabled(!locked && !self.yt.testing())
-                                .show(ui, t)
-                                .clicked()
-                                && let Ok(a) = &file_ok
-                            {
-                                act.test = Some((auth_key(a), a.clone()));
-                            }
-                        }
+                        });
                     } else {
                         let tp = tip(tx.set_yt_file_name, tx.set_yt_file_tip);
                         let r = field(
@@ -624,4 +625,18 @@ fn yt_note(ui: &mut egui::Ui, t: &Tokens, s: &str) {
             ui.set_width(ui.available_width());
             ui.label(text::help(s).color(t.text2));
         });
+}
+
+/// A box `w` wide for one button, right-aligned in it (or empty): the field
+/// beside it keeps its place whichever button, if any, is showing.
+fn slot(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        vec2(w, FIELD_H),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            // The room is kept even when nothing is drawn in it.
+            ui.set_min_size(vec2(w, FIELD_H));
+            add(ui);
+        },
+    );
 }

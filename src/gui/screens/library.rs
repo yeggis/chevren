@@ -1143,11 +1143,8 @@ fn delete_dialog(l: &mut Launcher, ctx: &egui::Context, t: &Tokens) -> Option<Li
                     out = Some(DialogResult::Confirm);
                 }
                 let no = Tip::new(text::tx().cancel, text::tx().cancel_tip.to_string());
-                if Btn::new(text::tx().cancel, no)
-                    .kind(BtnKind::Ghost)
-                    .show(ui, t)
-                    .clicked()
-                {
+                // The same bordered button as every other dialog's "Vazgeç".
+                if Btn::new(text::tx().cancel, no).show(ui, t).clicked() {
                     out = Some(DialogResult::Cancel);
                 }
             });

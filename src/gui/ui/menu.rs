@@ -9,7 +9,7 @@ use super::tip::{self, Tip};
 use super::{T_POPUP, T_SELECT, anim, icon_font, medium, mix};
 use crate::gui::theme::Tokens;
 
-pub const ITEM_H: f32 = 36.0;
+pub const ITEM_H: f32 = 34.0;
 const MIN_W: f32 = 220.0;
 const GAP: f32 = 4.0;
 

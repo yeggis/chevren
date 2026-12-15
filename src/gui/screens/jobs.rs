@@ -245,7 +245,7 @@ pub fn show(l: &mut Launcher, ui: &mut egui::Ui, t: &Tokens, env: &Env) -> Optio
                         continue;
                     }
                     if !first {
-                        ui.add_space(28.0);
+                        ui.add_space(16.0);
                     }
                     first = false;
                     section_header(ui, t, name, counted.then_some(rows.len()));

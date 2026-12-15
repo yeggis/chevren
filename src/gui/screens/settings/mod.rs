@@ -855,6 +855,39 @@ pub fn setting_row(
         ui.horizontal(|ui| control(ui));
         return;
     }
+    inline_row(ui, t, title, help, text_w, control);
+}
+
+/// A row whose control is a small switch: it stays at the right edge at any
+/// width (only wide controls drop below the text in a narrow window), and the
+/// text takes what is left.
+pub fn switch_row(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    title: &str,
+    help: &str,
+    control: impl FnOnce(&mut egui::Ui),
+) {
+    let text_w = (ui.available_width() - SWITCH_W - 16.0).max(120.0);
+    inline_row(ui, t, title, help, text_w, control);
+}
+
+/// Room the switch needs at the right edge.
+const SWITCH_W: f32 = 48.0;
+
+/// Text on the left (`text_w` wide), the control right-aligned beside it.
+fn inline_row(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    title: &str,
+    help: &str,
+    text_w: f32,
+    control: impl FnOnce(&mut egui::Ui),
+) {
+    let w = ui.available_width();
+    let g1 = ui.fonts(|f| f.layout_no_wrap(title.to_string(), medium(14.0), t.text));
+    let g2 = ui.fonts(|f| f.layout(help.to_string(), regular(13.0), t.text2, text_w));
+    let text_h = g1.size().y + 2.0 + g2.size().y;
     let row_h = text_h.max(36.0);
     let (rect, _) = ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
     let y = rect.center().y - text_h / 2.0;

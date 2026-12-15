@@ -7,7 +7,7 @@ use eframe::egui::{self, Id, Rect};
 use egui_phosphor::regular as ph;
 
 use super::logic::direction_to_save;
-use super::{SettingsScreen, card, card_header, card_pad, ordered, setting_row, tip};
+use super::{SettingsScreen, card, card_header, card_pad, ordered, setting_row, switch_row, tip};
 use crate::gui::text;
 use crate::gui::theme::Tokens;
 use crate::gui::ui::{Btn, IconBtn, Menu, toggle};
@@ -25,7 +25,7 @@ impl SettingsScreen {
 
     fn watch_row(&mut self, ui: &mut egui::Ui, t: &Tokens) {
         let tx = text::tx();
-        setting_row(ui, t, tx.set_watch, tx.set_watch_note, |ui| {
+        switch_row(ui, t, tx.set_watch, tx.set_watch_note, |ui| {
             if !cfg!(target_os = "linux") {
                 let tp = tip(tx.set_not_available, tx.set_tip_watch)
                     .disabled(tx.set_watch_linux_only.to_string());
@@ -58,7 +58,7 @@ impl SettingsScreen {
 
     fn external_row(&mut self, ui: &mut egui::Ui, t: &Tokens) {
         let tx = text::tx();
-        setting_row(ui, t, tx.set_external, tx.set_external_note, |ui| {
+        switch_row(ui, t, tx.set_external, tx.set_external_note, |ui| {
             let mut on = self.app.external_player;
             let r = toggle(ui, t, &mut on, tip(tx.set_external, tx.set_external_note));
             if r.changed() {

@@ -25,7 +25,8 @@ pub fn direction_picker(ui: &mut Ui, t: &Tokens, dir: &mut (String, String), id:
     // Caption.
     let (cap, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
     ui.painter().text(
-        pos2(cap.left() + 10.0, cap.center().y),
+        // On the menu's text column (as the entries' labels), not its icon column.
+        pos2(cap.left() + 38.0, cap.center().y),
         Align2::LEFT_CENTER,
         text::tx().dir_caption,
         medium(13.0),
