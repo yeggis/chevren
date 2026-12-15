@@ -1379,6 +1379,7 @@ fn actor_with(
         watched: None,
         views: Vec::new(),
         no_play: false,
+        refresh_once: Default::default(),
     };
     (actor, ended_rx, prx)
 }
@@ -1677,6 +1678,8 @@ async fn enqueue_keeps_per_job_direction() {
             input: crate::link::watch_url(A),
             from: Some("tr".into()),
             to: Some("en".into()),
+            refresh: false,
+            refresh_whisper: false,
         })
         .await;
     let j = actor.queue.get(A).expect("queued job");
@@ -1694,6 +1697,8 @@ async fn enqueue_keeps_per_job_direction() {
             input: crate::link::watch_url(B),
             from: None,
             to: None,
+            refresh: false,
+            refresh_whisper: false,
         })
         .await;
     let cfg = Config::load_or_init(&actor.deps.config_path).unwrap_or_default();
@@ -1701,6 +1706,56 @@ async fn enqueue_keeps_per_job_direction() {
     assert_eq!(j.meta.lang, cfg.target_lang);
     assert_eq!(j.meta.from, None);
     assert_eq!(j.meta.state, JobState::Queued);
+    actor.stop_run().await;
+}
+
+#[tokio::test]
+async fn second_enqueue_keeps_job_and_notes() {
+    let (_rig, factory) = rig(0);
+    let (mut actor, _ended, _prx) = actor_with(factory);
+    let enq = |id: &str, from: Option<&str>, to: Option<&str>| Command::Enqueue {
+        input: crate::link::watch_url(id),
+        from: from.map(Into::into),
+        to: to.map(Into::into),
+        refresh: false,
+        refresh_whisper: false,
+    };
+    actor.command(enq(A, None, None)).await;
+    actor.command(enq(B, Some("en"), Some("tr"))).await;
+    let before = actor.queue.get(B).cloned().unwrap();
+    assert_eq!(before.meta.state, JobState::Queued);
+    assert!(actor.shared.notices.lock().unwrap().is_empty());
+    // Again, with another direction: the job (state, seq, direction) stays.
+    actor.command(enq(B, Some("tr"), Some("en"))).await;
+    assert_eq!(actor.queue.get(B), Some(&before));
+    // Also for the one that is running.
+    actor.command(enq(A, Some("tr"), Some("en"))).await;
+    let notes = actor.shared.notices.lock().unwrap().clone();
+    assert_eq!(notes, vec![text::tx().enqueue_dup.to_string(); 2]);
+    actor.stop_run().await;
+}
+
+#[tokio::test]
+async fn enqueue_refresh_counts_once_when_the_job_starts() {
+    let (_rig, factory) = rig(0);
+    let (mut actor, _ended, _prx) = actor_with(factory);
+    let enq = |id: &str, refresh: bool, whisper: bool| Command::Enqueue {
+        input: crate::link::watch_url(id),
+        from: None,
+        to: None,
+        refresh,
+        refresh_whisper: whisper,
+    };
+    actor.command(enq(A, false, false)).await;
+    actor.command(enq(B, true, false)).await;
+    assert_eq!(actor.refresh_once.get(B), Some(&(true, false)));
+    assert!(!actor.refresh_once.contains_key(A));
+    let job = actor.queue.get(B).cloned().unwrap();
+    let o = actor.job_options(B, &job);
+    assert!(o.refresh && !o.refresh_whisper);
+    // Used up: a later start of the same job does not redo it again.
+    let o = actor.job_options(B, &job);
+    assert!(!o.refresh && !o.refresh_whisper);
     actor.stop_run().await;
 }
 
@@ -1712,6 +1767,8 @@ fn enqueue_without_video_id_reports_error() {
         input: "https://example.com/x".into(),
         from: None,
         to: None,
+        refresh: false,
+        refresh_whisper: false,
     });
     s.flush();
     assert!(s.jobs().is_empty());
@@ -1727,6 +1784,8 @@ fn enqueue_through_session_queues_job() {
         input: crate::link::watch_url(A),
         from: None,
         to: None,
+        refresh: false,
+        refresh_whisper: false,
     });
     assert_eq!(started(&started_rx), 1);
     s.flush();

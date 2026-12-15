@@ -1082,6 +1082,10 @@ fn card_menu(
 /// what is ticked (everything ticked is the whole video).
 fn delete_dialog(l: &mut Launcher, ctx: &egui::Context, t: &Tokens) -> Option<LibraryAction> {
     let mut ask = l.confirm_delete.take()?;
+    // Languages that arrived since the dialog opened show up (unticked).
+    if let Some(row) = l.row(&ask.id) {
+        ask.sync(row);
+    }
     let res = dialog(
         ctx,
         t,

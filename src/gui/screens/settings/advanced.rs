@@ -54,6 +54,13 @@ pub(crate) enum WipeState {
     Running(Receiver<std::io::Result<(usize, bool)>>),
 }
 
+impl WipeState {
+    /// The files are being removed: there is no way back from here.
+    pub(crate) fn is_running(&self) -> bool {
+        matches!(self, WipeState::Running(_))
+    }
+}
+
 pub(crate) struct Wipe {
     pub(crate) input: String,
     pub(crate) state: WipeState,
@@ -217,6 +224,12 @@ impl SettingsScreen {
         true
     }
 
+    /// Leaving the page (sidebar, shortcut) must wait until the deletion
+    /// ended: only this page polls it, and its end closes the program.
+    pub(crate) fn blocks_leaving(&self) -> bool {
+        self.wipe.as_ref().is_some_and(|w| w.state.is_running())
+    }
+
     pub(super) fn poll_wipe(&mut self, ctx: &egui::Context) {
         let Some(w) = &mut self.wipe else {
             return;
@@ -370,6 +383,15 @@ mod tests {
     use crate::setup::{DESKTOP_FILE, SERVICE_FILE};
     use crate::uninstall::Locations;
     use std::path::PathBuf;
+
+    #[test]
+    fn wipe_running_blocks_leaving() {
+        let (_tx, rx) = mpsc::channel();
+        let (_ptx, prx) = mpsc::channel::<Vec<Item>>();
+        assert!(WipeState::Running(rx).is_running());
+        assert!(!WipeState::Planning(prx).is_running());
+        assert!(!WipeState::Ready(Vec::new()).is_running());
+    }
 
     #[test]
     fn delete_confirm_word_rules() {

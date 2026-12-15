@@ -18,7 +18,7 @@ use super::screens::jobs as jobs_screen;
 use super::screens::library::{self, LibraryAction};
 use super::screens::quota as quota_screen;
 use super::screens::settings::{self, SettingsAction, SettingsCtx, SettingsScreen};
-use super::session::{Command, PlayerCommand, Session, embedded_deps, gui_socket_path};
+use super::session::{Command, JobView, PlayerCommand, Session, embedded_deps, gui_socket_path};
 use super::shell::{self, QuotaSummary, Route, ShellState};
 use super::single::{self, Forwarded, Listen};
 use super::video::EmbeddedMpv;
@@ -26,7 +26,7 @@ use super::youtube_ui::{Answer, SignInFlow, accept_sign_in, decline_sign_in, sav
 use super::{socket, text, theme};
 use crate::app::Deps;
 use crate::app_settings::{AppSettings, Theme};
-use crate::cache::Cache;
+use crate::cache::{Cache, JobState};
 use crate::config::{Config, SubtitleStyle, mpv_color};
 use crate::events::RunEvent;
 use crate::messages;
@@ -230,6 +230,34 @@ fn open_command(r: Forwarded, langs: &(Option<String>, Option<String>)) -> Comma
         refresh: false,
         refresh_whisper: false,
         start_secs: r.start_secs,
+    }
+}
+
+/// The sidebar's Jobs badge: the translations that are going on or waiting
+/// (a paused or failed one is not "active").
+fn jobs_badge(jobs: &[JobView]) -> usize {
+    jobs.iter()
+        .filter(|j| matches!(j.state, JobState::Running | JobState::Queued))
+        .count()
+}
+
+/// Whether a library action reaches the translation session; without one the
+/// user is told instead of the click doing nothing.
+fn needs_session(a: &LibraryAction) -> bool {
+    use launcher::MenuItem;
+    match a {
+        LibraryAction::Open { .. }
+        | LibraryAction::Enqueue { .. }
+        | LibraryAction::Card(..)
+        | LibraryAction::DeleteLangs { .. } => true,
+        LibraryAction::Menu(item, _) => matches!(
+            item,
+            MenuItem::Delete
+                | MenuItem::Retranslate
+                | MenuItem::RewriteWhisper
+                | MenuItem::RestorePrev
+        ),
+        LibraryAction::OpenUrl(_) | LibraryAction::Settings => false,
     }
 }
 
@@ -999,19 +1027,20 @@ impl GuiApp {
             self.usage = Some(usage);
         }
         let jobs = self.session.as_ref().map(|s| s.jobs()).unwrap_or_default();
-        let active = jobs
-            .iter()
-            .filter(|j| {
-                matches!(
-                    j.state,
-                    crate::cache::JobState::Running
-                        | crate::cache::JobState::Queued
-                        | crate::cache::JobState::Paused
-                )
-            })
-            .count();
+        let active = jobs_badge(&jobs);
         let before = self.shell.route;
         let out = shell::show(ctx, &t, &mut self.shell, active, self.quota.clone());
+        // The wipe cannot be undone or left: the page stays until it ends.
+        if before == Route::Settings
+            && out.route != Route::Settings
+            && self.settings.as_ref().is_some_and(|p| p.blocks_leaving())
+        {
+            self.shell.route = Route::Settings;
+            ctx.request_repaint();
+            self.open_settings();
+            self.settings_screen(ctx);
+            return;
+        }
         if before == Route::Settings && out.route != Route::Settings {
             if let Some(page) = &mut self.settings {
                 page.leave();
@@ -1074,6 +1103,10 @@ impl GuiApp {
                 open = library::show(&mut self.launcher, ui, &t, &env);
             });
         let Some(action) = open else { return };
+        if self.session.is_none() && needs_session(&action) {
+            self.launcher.set_error(text::tx().no_session);
+            return;
+        }
         match action {
             LibraryAction::Settings => self.shell.route = Route::Settings,
             LibraryAction::Card(b, id) => {
@@ -1087,7 +1120,13 @@ impl GuiApp {
             }
             LibraryAction::Enqueue { input, from, to } => {
                 if let Some(s) = &self.session {
-                    s.send(Command::Enqueue { input, from, to });
+                    s.send(Command::Enqueue {
+                        input,
+                        from,
+                        to,
+                        refresh: false,
+                        refresh_whisper: false,
+                    });
                 }
             }
             LibraryAction::OpenUrl(url) => {
@@ -1177,13 +1216,31 @@ impl GuiApp {
             self.begin_video(input, None, (from, Some(lang)));
             return;
         }
+        let (refresh, refresh_whisper) = (
+            item == MenuItem::Retranslate,
+            item == MenuItem::RewriteWhisper,
+        );
+        let can_play = self.session.as_ref().is_none_or(|s| s.can_play());
+        if !can_play {
+            // No player (Windows): the video is queued again, with the flags.
+            if let Some(s) = &self.session {
+                s.send(Command::Enqueue {
+                    input,
+                    from: self.default_langs.0.clone(),
+                    to: self.default_langs.1.clone(),
+                    refresh,
+                    refresh_whisper,
+                });
+            }
+            return;
+        }
         self.send_open(Command::Open {
             input,
             from: self.default_langs.0.clone(),
             to: self.default_langs.1.clone(),
             pin_model: None,
-            refresh: item == MenuItem::Retranslate,
-            refresh_whisper: item == MenuItem::RewriteWhisper,
+            refresh,
+            refresh_whisper,
             start_secs: row.position_secs,
         });
     }
@@ -1617,5 +1674,63 @@ mod detached_tests {
     fn without_window_size_the_style_is_used_as_is() {
         let [(_, margin), _] = detached_props(&style(33, 40.0), None, true, 0);
         assert_eq!(margin, 33.0);
+    }
+
+    fn job(id: &str, state: JobState) -> JobView {
+        JobView {
+            video_id: id.into(),
+            state,
+            percent: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn badge_counts_only_running_and_queued() {
+        let jobs = [
+            job("a", JobState::Running),
+            job("b", JobState::Queued),
+            job("c", JobState::Paused),
+            job("d", JobState::Failed),
+            job("e", JobState::Cancelled),
+        ];
+        assert_eq!(jobs_badge(&jobs), 2);
+        assert_eq!(jobs_badge(&[]), 0);
+    }
+
+    #[test]
+    fn actions_that_need_the_session_are_named() {
+        use launcher::{CardButton, MenuItem};
+        let id = || "v".to_string();
+        for a in [
+            LibraryAction::Open {
+                input: "x".into(),
+                start_secs: 0,
+                from: None,
+                to: None,
+            },
+            LibraryAction::Enqueue {
+                input: "x".into(),
+                from: None,
+                to: None,
+            },
+            LibraryAction::Card(CardButton::Pause, id()),
+            LibraryAction::DeleteLangs {
+                id: id(),
+                langs: vec![],
+            },
+            LibraryAction::Menu(MenuItem::Delete, id()),
+            LibraryAction::Menu(MenuItem::Retranslate, id()),
+        ] {
+            assert!(needs_session(&a), "{a:?}");
+        }
+        for a in [
+            LibraryAction::Settings,
+            LibraryAction::OpenUrl("https://youtube.com".into()),
+            LibraryAction::Menu(MenuItem::OpenFolder, id()),
+            LibraryAction::Menu(MenuItem::Export, id()),
+        ] {
+            assert!(!needs_session(&a), "{a:?}");
+        }
     }
 }

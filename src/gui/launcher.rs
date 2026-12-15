@@ -191,11 +191,12 @@ pub fn menu_items(l: &Listing, can_play: bool, target: &str) -> Vec<MenuItem> {
     if openable && !all_complete(l) {
         v.push(MenuItem::BackgroundTranslate);
     }
-    if play {
+    // Without a player these queue the video again, with the same flags.
+    if openable {
         v.extend([MenuItem::Retranslate, MenuItem::RewriteWhisper]);
-        if prev_lang(l).is_some() {
-            v.push(MenuItem::RestorePrev);
-        }
+    }
+    if play && prev_lang(l).is_some() {
+        v.push(MenuItem::RestorePrev);
     }
     if export_lang(l, target).is_some() {
         v.push(MenuItem::Export);
@@ -413,6 +414,25 @@ impl DeleteAsk {
                 .map(|(lang, complete)| (lang.clone(), *complete, true))
                 .collect(),
         }
+    }
+
+    /// The video's languages changed while the dialog was open (a background
+    /// translation finished one): the list follows. A new language starts
+    /// unticked, so a decision taken on the old list never reaches it; ticks
+    /// already made stay, and a language that is gone drops out.
+    pub fn sync(&mut self, l: &Listing) {
+        let old = std::mem::take(&mut self.langs);
+        self.langs = l
+            .langs
+            .iter()
+            .map(|(lang, complete)| {
+                let on = old
+                    .iter()
+                    .find(|(c, _, _)| c == lang)
+                    .is_some_and(|(_, _, on)| *on);
+                (lang.clone(), *complete, on)
+            })
+            .collect();
     }
 
     /// What confirming does: the whole video when nothing is cached or every
@@ -1462,19 +1482,16 @@ mod tests {
     }
 
     #[test]
-    fn menu_hides_play_items_without_player() {
+    fn menu_hides_only_play_items_without_player() {
         let mut l = watched_row();
         l.prev_langs = vec!["tr".into()];
         let m = menu_items(&l, false, "tr");
-        for gone in [
-            MenuItem::Resume,
-            MenuItem::Restart,
-            MenuItem::Retranslate,
-            MenuItem::RewriteWhisper,
-            MenuItem::RestorePrev,
-        ] {
+        for gone in [MenuItem::Resume, MenuItem::Restart, MenuItem::RestorePrev] {
             assert!(!m.contains(&gone), "{gone:?}");
         }
+        // Redoing a translation only queues it: no player needed.
+        assert!(m.contains(&MenuItem::Retranslate));
+        assert!(m.contains(&MenuItem::RewriteWhisper));
         assert!(m.contains(&MenuItem::BackgroundTranslate));
         assert!(m.contains(&MenuItem::Delete));
         assert!(menu_items(&l, true, "tr").contains(&MenuItem::Resume));
@@ -1592,9 +1609,16 @@ mod tests {
     }
 
     #[test]
-    fn export_error_is_wrapped_once() {
+    fn export_error_not_wrapped_twice() {
         let why = export_io_error(&std::io::Error::from(std::io::ErrorKind::PermissionDenied));
         assert_eq!(why.matches(text::export_failed("").trim_end()).count(), 1);
+        // The note on screen is that text, not wrapped again.
+        let ctx = egui::Context::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut l = Launcher::new(&ctx, Cache::new(tmp.path().join("chevren").join("cache")));
+        l.tx.send(Msg::Exported(Err(why.clone()))).unwrap();
+        l.poll(&ctx);
+        assert_eq!(l.notice.as_ref().map(|n| n.text.clone()), Some(why));
     }
 
     #[test]
@@ -1636,20 +1660,23 @@ mod tests {
         assert_eq!(p.file_name().unwrap(), "a (2).tr.srt");
         assert_eq!(std::fs::read(tmp.join("a.tr.srt")).unwrap(), b"mine");
         assert_eq!(std::fs::read(&p).unwrap(), b"new");
-        #[cfg(unix)]
-        {
-            // A dangling symlink under the chosen name is skipped, not written through.
-            let target = tmp.join("elsewhere");
-            std::os::unix::fs::symlink(&target, tmp.join("b.tr.srt")).unwrap();
-            let p = export_write(Some(tmp.clone()), "b", "tr", b"x").unwrap();
-            assert_eq!(p.file_name().unwrap(), "b (2).tr.srt");
-            assert!(!target.exists());
-        }
         assert_eq!(
             export_write(None, "a", "tr", b""),
             Err(text::tx().export_no_downloads.to_string())
         );
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// A dangling symlink under the chosen name is skipped, not written through.
+    #[cfg(unix)]
+    #[test]
+    fn export_write_skips_a_dangling_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("elsewhere");
+        std::os::unix::fs::symlink(&target, tmp.path().join("b.tr.srt")).unwrap();
+        let p = export_write(Some(tmp.path().to_path_buf()), "b", "tr", b"x").unwrap();
+        assert_eq!(p.file_name().unwrap(), "b (2).tr.srt");
+        assert!(!target.exists());
     }
 
     #[test]
@@ -1714,6 +1741,24 @@ mod tests {
             DeleteAsk::for_row(&listing(&[], None)).outcome(),
             Some(DeleteWhat::Video)
         );
+    }
+
+    #[test]
+    fn delete_ask_follows_new_languages() {
+        let mut ask = DeleteAsk::for_row(&listing(&[("en", true)], None));
+        // Everything on the old list is ticked: that would be the whole video.
+        assert_eq!(ask.outcome(), Some(DeleteWhat::Video));
+        // A translation finishes while the dialog is open.
+        ask.sync(&listing(&[("en", true), ("tr", true)], None));
+        assert_eq!(ask.langs.len(), 2);
+        assert_eq!(ask.outcome(), Some(DeleteWhat::Langs(vec!["en".into()])));
+        // The user ticks it too: now it is everything.
+        ask.langs[1].2 = true;
+        assert_eq!(ask.outcome(), Some(DeleteWhat::Video));
+        // A language that went away drops out; ticks stay; completeness updates.
+        ask.langs[0].2 = false;
+        ask.sync(&listing(&[("tr", false)], None));
+        assert_eq!(ask.langs, vec![("tr".to_string(), false, true)]);
     }
 
     #[test]

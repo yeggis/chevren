@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use tokio::sync::{mpsc as tmpsc, oneshot};
 
-use super::queue::{Next, Queue};
+use super::queue::{Job, Next, Queue};
 use super::text;
 use crate::app::{Deps, Outcome, PlayerFn, RunOptions, real_playhead, run_until};
 use crate::cache::JobState;
@@ -79,6 +79,10 @@ pub enum Command {
         input: String,
         from: Option<String>,
         to: Option<String>,
+        /// Translate again from scratch (the card menu's "Yeniden çevir").
+        refresh: bool,
+        /// Redo only the speech-recognition part.
+        refresh_whisper: bool,
     },
     /// Every running and queued job waits; the playing video goes on.
     PauseAll,
@@ -633,6 +637,9 @@ struct Actor {
     views: Vec<JobView>,
     /// No embedded player (Windows): runs only translate.
     no_play: bool,
+    /// `(refresh, refresh_whisper)` asked with an `Enqueue`, used once when
+    /// that job starts.
+    refresh_once: std::collections::HashMap<String, (bool, bool)>,
 }
 
 async fn actor_main(
@@ -666,6 +673,7 @@ async fn actor_main(
         watched: None,
         views: Vec::new(),
         no_play,
+        refresh_once: Default::default(),
     };
     // Jobs the last session left behind continue, one at a time.
     if let Ok(listing) = actor.deps.cache.listing() {
@@ -827,7 +835,13 @@ impl Actor {
                 }
                 self.advance();
             }
-            Command::Enqueue { input, from, to } => self.enqueue_only(&input, from, to),
+            Command::Enqueue {
+                input,
+                from,
+                to,
+                refresh,
+                refresh_whisper,
+            } => self.enqueue_only(&input, from, to, (refresh, refresh_whisper)),
             Command::PauseAll => {
                 // The watched video's run stops too; the player is not touched.
                 let running = self.active.as_ref().map(|a| a.job_id.clone());
@@ -872,25 +886,49 @@ impl Actor {
     }
 
     /// Translate-only: the video becomes a queued job at the back.
-    fn enqueue_only(&mut self, input: &str, from: Option<String>, to: Option<String>) {
+    fn enqueue_only(
+        &mut self,
+        input: &str,
+        from: Option<String>,
+        to: Option<String>,
+        refresh: (bool, bool),
+    ) {
         let id = match self.deps.cache.try_resolve_id(input) {
             Ok(Some(id)) => id,
             _ => {
-                self.shared
-                    .notices
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(text::tx().enqueue_no_id.to_string());
-                self.handle.ctx.request_repaint();
+                self.notice(text::tx().enqueue_no_id.to_string());
                 return;
             }
         };
+        // A video already running or waiting keeps its job (and its
+        // direction); the user is told instead of it being changed.
+        if self
+            .queue
+            .get(&id)
+            .is_some_and(|j| matches!(j.meta.state, JobState::Running | JobState::Queued))
+        {
+            self.notice(text::tx().enqueue_dup.to_string());
+            return;
+        }
+        if refresh != (false, false) {
+            self.refresh_once.insert(id.clone(), refresh);
+        }
         let lang = Config::load_or_init(&self.deps.config_path)
             .unwrap_or_default()
             .with_langs(from.clone(), to)
             .target_lang;
         self.queue.enqueue(&id, input, &lang, from, None);
         self.advance();
+    }
+
+    /// A plain message for the user.
+    fn notice(&self, msg: String) {
+        self.shared
+            .notices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(msg);
+        self.handle.ctx.request_repaint();
     }
 
     /// Input and language to resume a partial translation that has no job.
@@ -970,6 +1008,7 @@ impl Actor {
         }
         let job = self.queue.get(id).cloned();
         self.queue.remove(id);
+        self.refresh_once.remove(id);
         self.unsaved.retain(|u| u != id);
         // The job's removal needs no write: the folder goes next.
         self.queue.changed();
@@ -1078,14 +1117,22 @@ impl Actor {
             return;
         };
         self.queue.start(&id);
-        let opts = RunOptions {
+        let opts = self.job_options(&id, &job);
+        self.start_run(Kind::Background, id, job.meta.lang, job.input, opts);
+    }
+
+    /// How a background job runs; a refresh asked with its `Enqueue` counts once.
+    fn job_options(&mut self, id: &str, job: &Job) -> RunOptions {
+        let (refresh, refresh_whisper) = self.refresh_once.remove(id).unwrap_or_default();
+        RunOptions {
             from: job.meta.from.clone(),
             to: Some(job.meta.lang.clone()),
             pin_model: job.meta.pin_model.clone(),
+            refresh,
+            refresh_whisper,
             start_secs: 0,
             ..Default::default()
-        };
-        self.start_run(Kind::Background, id, job.meta.lang, job.input, opts);
+        }
     }
 
     /// A run ended by itself.
