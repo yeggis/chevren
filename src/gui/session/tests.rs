@@ -1134,6 +1134,32 @@ fn delete_langs_drops_the_language_but_not_the_video() {
 }
 
 #[test]
+fn delete_seen_removes_the_video_only_when_nothing_new_appeared() {
+    let (rig, _engine, factory, _started_rx) = gate_rig(6, 100);
+    let srt = "1\n00:00:00,000 --> 00:00:01,000\nx\n";
+    for id in [A, B] {
+        seed(&rig.cache, id, JobState::Cancelled, 0);
+        std::fs::write(rig.cache.srt_path(id, "tr"), srt).unwrap();
+    }
+    // A language the dialog never showed lands next to B's "tr".
+    std::fs::write(rig.cache.srt_path(B, "de"), srt).unwrap();
+    let s = Session::start(factory, eframe::egui::Context::default(), false);
+    s.send(Command::DeleteSeen {
+        id: A.into(),
+        langs: vec!["tr".into()],
+    });
+    s.send(Command::DeleteSeen {
+        id: B.into(),
+        langs: vec!["tr".into()],
+    });
+    s.flush();
+    assert!(!rig.cache.video_dir_of(A).exists());
+    assert!(rig.cache.video_dir_of(B).is_dir());
+    assert!(!rig.cache.srt_path(B, "tr").exists());
+    assert!(rig.cache.srt_path(B, "de").exists());
+}
+
+#[test]
 fn background_whisper_missing_fails_job() {
     let (rig, factory) = rig(0);
     let (answered_tx, answered) = mpsc::channel();
@@ -1732,11 +1758,26 @@ async fn second_enqueue_keeps_job_and_notes() {
     actor.command(enq(A, Some("tr"), Some("en"))).await;
     let notes = actor.shared.notices.lock().unwrap().clone();
     assert_eq!(notes, vec![text::tx().enqueue_dup.to_string(); 2]);
+    // A redo asked for a video that is already waiting says it was not added.
+    actor
+        .command(Command::Enqueue {
+            input: crate::link::watch_url(B),
+            from: None,
+            to: None,
+            refresh: true,
+            refresh_whisper: false,
+        })
+        .await;
+    assert_eq!(
+        actor.shared.notices.lock().unwrap().last(),
+        Some(&text::tx().enqueue_dup_refresh.to_string())
+    );
+    assert!(!actor.refresh_once.contains_key(B));
     actor.stop_run().await;
 }
 
 #[tokio::test]
-async fn enqueue_refresh_counts_once_when_the_job_starts() {
+async fn enqueue_refresh_waits_for_real_work_and_never_leaks() {
     let (_rig, factory) = rig(0);
     let (mut actor, _ended, _prx) = actor_with(factory);
     let enq = |id: &str, refresh: bool, whisper: bool| Command::Enqueue {
@@ -1746,16 +1787,40 @@ async fn enqueue_refresh_counts_once_when_the_job_starts() {
         refresh,
         refresh_whisper: whisper,
     };
-    actor.command(enq(A, false, false)).await;
-    actor.command(enq(B, true, false)).await;
-    assert_eq!(actor.refresh_once.get(B), Some(&(true, false)));
-    assert!(!actor.refresh_once.contains_key(A));
+    actor.command(enq(A, true, false)).await;
+    actor.command(enq(B, false, true)).await;
+    assert_eq!(actor.refresh_once.get(A), Some(&(true, false)));
+    assert_eq!(actor.refresh_once.get(B), Some(&(false, true)));
     let job = actor.queue.get(B).cloned().unwrap();
     let o = actor.job_options(B, &job);
-    assert!(o.refresh && !o.refresh_whisper);
-    // Used up: a later start of the same job does not redo it again.
-    let o = actor.job_options(B, &job);
-    assert!(!o.refresh && !o.refresh_whisper);
+    assert!(!o.refresh && o.refresh_whisper);
+    // A is running; stopped before anything was translated: the ask stays.
+    actor.stop_run().await;
+    assert!(actor.refresh_once.contains_key(A));
+    // A is paused, B (asked too) takes over; once it translated, B's ask
+    // is spent, while A's stays for its next start.
+    actor.command(Command::Pause(A.into())).await;
+    assert_eq!(actor.active.as_ref().map(|a| a.job_id.as_str()), Some(B));
+    assert!(actor.refresh_once.contains_key(B));
+    actor.active.as_ref().unwrap().live.lock().unwrap().covered = Some(5);
+    actor.stop_run().await;
+    assert!(!actor.refresh_once.contains_key(B));
+    assert!(actor.refresh_once.contains_key(A));
+    actor.refresh_once.insert(B.into(), (false, true));
+    // A plain enqueue of a waiting video drops its old ask.
+    actor.command(Command::Pause(B.into())).await;
+    actor.command(enq(B, false, false)).await;
+    assert!(!actor.refresh_once.contains_key(B));
+    // Cancel, delete and the player each end the ask.
+    for (id, how) in [(A, "cancel"), (B, "delete"), (C, "open")] {
+        actor.refresh_once.insert(id.into(), (true, false));
+        match how {
+            "cancel" => actor.command(Command::Cancel(id.into())).await,
+            "delete" => actor.command(Command::Delete(id.into())).await,
+            _ => actor.command(open(&crate::link::watch_url(id))).await,
+        }
+        assert!(!actor.refresh_once.contains_key(id), "{how}");
+    }
     actor.stop_run().await;
 }
 

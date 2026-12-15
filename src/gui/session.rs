@@ -70,6 +70,13 @@ pub enum Command {
         id: String,
         langs: Vec<String>,
     },
+    /// The delete dialog was confirmed with every language it showed ticked:
+    /// the whole video goes only if no other language has appeared since;
+    /// otherwise just the ones the user saw.
+    DeleteSeen {
+        id: String,
+        langs: Vec<String>,
+    },
     /// Stops the run, forgets every job, then empties the cache. The result
     /// comes back through [`Session::take_cleared`].
     ClearCache,
@@ -856,6 +863,20 @@ impl Actor {
             }
             Command::Delete(id) => self.delete(&id).await,
             Command::DeleteLangs { id, langs } => self.delete_langs(&id, &langs).await,
+            Command::DeleteSeen { id, langs } => {
+                let nothing_else = self
+                    .deps
+                    .cache
+                    .listing()
+                    .ok()
+                    .and_then(|l| l.into_iter().find(|l| l.id == id))
+                    .is_none_or(|l| l.langs.iter().all(|(c, _)| langs.contains(c)));
+                if nothing_else {
+                    self.delete(&id).await;
+                } else {
+                    self.delete_langs(&id, &langs).await;
+                }
+            }
             Command::ClearCache => self.clear_cache().await,
         }
         self.sync();
@@ -881,6 +902,8 @@ impl Actor {
             .with_langs(from.clone(), to)
             .target_lang;
         self.queue.watch(&id, &input, &lang, from, pin_model);
+        // The player's own options rule now.
+        self.refresh_once.remove(&id);
         self.watched = Some(id.clone());
         self.start_run(Kind::Watching, id, lang, input, opts);
     }
@@ -907,10 +930,20 @@ impl Actor {
             .get(&id)
             .is_some_and(|j| matches!(j.meta.state, JobState::Running | JobState::Queued))
         {
-            self.notice(text::tx().enqueue_dup.to_string());
+            // A redo is not silently dropped: the note says it was not added.
+            let note = if refresh == (false, false) {
+                text::tx().enqueue_dup
+            } else {
+                text::tx().enqueue_dup_refresh
+            };
+            self.notice(note.to_string());
             return;
         }
-        if refresh != (false, false) {
+        // Only what this request asks counts; an older ask of the same video
+        // must not linger into a plain one.
+        if refresh == (false, false) {
+            self.refresh_once.remove(&id);
+        } else {
             self.refresh_once.insert(id.clone(), refresh);
         }
         let lang = Config::load_or_init(&self.deps.config_path)
@@ -956,7 +989,10 @@ impl Actor {
         }
         match how {
             Halt::Pause => self.queue.pause(id),
-            Halt::Cancel => self.queue.cancel(id),
+            Halt::Cancel => {
+                self.refresh_once.remove(id);
+                self.queue.cancel(id)
+            }
         };
         self.advance();
     }
@@ -968,6 +1004,7 @@ impl Actor {
             && let Some(job) = self.queue.get(&id)
             && self.deps.cache.is_complete(&id, &job.meta.lang)
         {
+            self.refresh_once.remove(&id);
             self.queue.finished(&id);
         }
     }
@@ -986,6 +1023,7 @@ impl Actor {
     /// The job failed. Without a `meta.json` there is no card to show it on
     /// and nowhere to save it: the job is dropped instead of retried forever.
     fn fail_job(&mut self, id: &str, msg: String) {
+        self.refresh_once.remove(id);
         if self.deps.cache.read_meta(id).is_some() {
             self.queue.failed(id, msg);
         } else {
@@ -1123,7 +1161,8 @@ impl Actor {
 
     /// How a background job runs; a refresh asked with its `Enqueue` counts once.
     fn job_options(&mut self, id: &str, job: &Job) -> RunOptions {
-        let (refresh, refresh_whisper) = self.refresh_once.remove(id).unwrap_or_default();
+        // Kept until the run did some work (see `stop_run`) or the job ends.
+        let (refresh, refresh_whisper) = self.refresh_once.get(id).copied().unwrap_or_default();
         RunOptions {
             from: job.meta.from.clone(),
             to: Some(job.meta.lang.clone()),
@@ -1144,6 +1183,9 @@ impl Actor {
         let Some(st) = self.stop_run().await else {
             return;
         };
+        if matches!(e.end, End::Finished | End::Failed) {
+            self.refresh_once.remove(&st.job_id);
+        }
         match e.end {
             End::Finished => {
                 if self.deps.cache.is_complete(&st.job_id, &st.lang) {
@@ -1294,6 +1336,11 @@ impl Actor {
         // The last value, whatever the throttle still held back.
         if live.dirty {
             self.write_coverage(&a.job_id, &a.lang, &mut live);
+        }
+        // The refresh did its work once something was translated; a run
+        // stopped before that leaves the ask for the next start.
+        if live.covered.is_some() {
+            self.refresh_once.remove(&a.job_id);
         }
         Some(Stopped {
             job_id: a.job_id,

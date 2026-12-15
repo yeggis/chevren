@@ -925,6 +925,24 @@ mod tests {
     }
 
     #[test]
+    fn a_running_wipe_is_polled_without_drawing_the_page() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut p = page(tmp.path());
+        let ctx = egui::Context::default();
+        let (tx, rx) = mpsc::channel();
+        p.wipe = Some(advanced::Wipe {
+            input: String::new(),
+            state: advanced::WipeState::Running(rx),
+        });
+        assert!(p.blocks_leaving());
+        assert!(!p.poll_wipe_end(&ctx));
+        assert!(p.blocks_leaving());
+        tx.send(Ok((3, false))).unwrap();
+        assert!(p.poll_wipe_end(&ctx));
+        assert!(!p.blocks_leaving());
+    }
+
+    #[test]
     fn a_key_test_whose_worker_died_is_a_failed_test() {
         let tmp = tempfile::tempdir().unwrap();
         let mut p = page(tmp.path());

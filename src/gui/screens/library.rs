@@ -64,6 +64,12 @@ pub enum LibraryAction {
         id: String,
         langs: Vec<String>,
     },
+    /// The delete dialog was confirmed with every language it showed ticked
+    /// (`seen`): the whole video, unless another language has appeared since.
+    DeleteSeen {
+        id: String,
+        seen: Vec<String>,
+    },
     /// The channel name was clicked (an https YouTube link).
     OpenUrl(String),
     Settings,
@@ -1155,7 +1161,13 @@ fn delete_dialog(l: &mut Launcher, ctx: &egui::Context, t: &Tokens) -> Option<Li
         }
         Some(DialogResult::Cancel) => None,
         Some(DialogResult::Confirm) => ask.outcome().map(|what| match what {
-            DeleteWhat::Video => LibraryAction::Menu(MenuItem::Delete, ask.id.clone()),
+            DeleteWhat::Video if ask.langs.is_empty() => {
+                LibraryAction::Menu(MenuItem::Delete, ask.id.clone())
+            }
+            DeleteWhat::Video => LibraryAction::DeleteSeen {
+                id: ask.id.clone(),
+                seen: ask.langs.iter().map(|(c, _, _)| c.clone()).collect(),
+            },
             DeleteWhat::Langs(langs) => LibraryAction::DeleteLangs {
                 id: ask.id.clone(),
                 langs,

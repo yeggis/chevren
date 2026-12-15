@@ -607,6 +607,7 @@ texts! {
     cancel: "Vazgeç", "Cancel";
     action_failed: "İşlem yapılamadı.", "The action failed.";
     enqueue_dup: "Bu video zaten sırada.", "This video is already queued.";
+    enqueue_dup_refresh: "Bu video zaten sırada; yeniden çeviri eklenmedi.", "This video is already queued; the re-translation was not added.";
     no_session: "Çeviri oturumu kapalı; uygulamayı yeniden açın.", "The translation session is closed; restart the app.";
 /// A background job that needs the speech model, which is not installed.
     job_err_whisper_missing: "Konuşma tanıma modeli yok", "The speech recognition model is missing";

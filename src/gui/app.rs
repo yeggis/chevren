@@ -249,7 +249,8 @@ fn needs_session(a: &LibraryAction) -> bool {
         LibraryAction::Open { .. }
         | LibraryAction::Enqueue { .. }
         | LibraryAction::Card(..)
-        | LibraryAction::DeleteLangs { .. } => true,
+        | LibraryAction::DeleteLangs { .. }
+        | LibraryAction::DeleteSeen { .. } => true,
         LibraryAction::Menu(item, _) => matches!(
             item,
             MenuItem::Delete
@@ -597,6 +598,10 @@ impl GuiApp {
         let incoming: Vec<_> = self.forwarded.try_iter().collect();
         for r in incoming {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if self.settings.as_ref().is_some_and(|p| p.blocks_leaving()) {
+                // The wipe cannot be left half way, and its page must stay.
+                continue;
+            }
             if self.playing {
                 // A video is open: it never changes by itself. Ask first.
                 let id = crate::source::youtube::video_id_from_url(&r.url);
@@ -1037,7 +1042,6 @@ impl GuiApp {
         {
             self.shell.route = Route::Settings;
             ctx.request_repaint();
-            self.open_settings();
             self.settings_screen(ctx);
             return;
         }
@@ -1138,6 +1142,11 @@ impl GuiApp {
             LibraryAction::DeleteLangs { id, langs } => {
                 if let Some(s) = &self.session {
                     s.send(Command::DeleteLangs { id, langs });
+                }
+            }
+            LibraryAction::DeleteSeen { id, seen } => {
+                if let Some(s) = &self.session {
+                    s.send(Command::DeleteSeen { id, langs: seen });
                 }
             }
             LibraryAction::Open {
@@ -1375,6 +1384,13 @@ impl eframe::App for GuiApp {
         self.pump(ctx);
         self.downloads.poll(ctx);
         self.sign_in_question(ctx);
+        // The personal-data wipe ends the program whichever page is on
+        // screen (a link that arrives meanwhile is ignored, see `pump`).
+        if let Some(page) = &mut self.settings
+            && page.poll_wipe_end(ctx)
+        {
+            std::process::exit(0);
+        }
 
         if !self.playing {
             self.launcher_screen(ctx);
@@ -1718,6 +1734,10 @@ mod detached_tests {
             LibraryAction::DeleteLangs {
                 id: id(),
                 langs: vec![],
+            },
+            LibraryAction::DeleteSeen {
+                id: id(),
+                seen: vec![],
             },
             LibraryAction::Menu(MenuItem::Delete, id()),
             LibraryAction::Menu(MenuItem::Retranslate, id()),

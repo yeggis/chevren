@@ -230,6 +230,13 @@ impl SettingsScreen {
         self.wipe.as_ref().is_some_and(|w| w.state.is_running())
     }
 
+    /// Polls the deletion without the page being drawn; true once it ended
+    /// well (the program should close).
+    pub(crate) fn poll_wipe_end(&mut self, ctx: &egui::Context) -> bool {
+        self.poll_wipe(ctx);
+        self.wiped
+    }
+
     pub(super) fn poll_wipe(&mut self, ctx: &egui::Context) {
         let Some(w) = &mut self.wipe else {
             return;
