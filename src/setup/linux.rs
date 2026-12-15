@@ -141,27 +141,52 @@ pub fn run_setup(watch: bool, remove: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
+
+    /// A named pipe nobody writes to: a reader blocks on it until the test
+    /// lets go, so no real sleep and no wall-clock threshold is needed.
+    fn blocking_pipe(dir: &Path) -> PathBuf {
+        let p = dir.join("block");
+        assert!(Command::new("mkfifo").arg(&p).status().unwrap().success());
+        p
+    }
+
+    /// Whether a reader is still waiting on `pipe`; opening it for writing
+    /// without blocking fails (ENXIO) when none is. Dropping the writer then
+    /// lets that reader end.
+    fn reader_waiting(pipe: &Path) -> bool {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(pipe)
+            .is_ok()
+    }
 
     #[test]
     fn a_helper_that_hangs_is_killed_at_the_limit() {
-        let r = run_within("sleep", &["30"], Duration::from_millis(200));
+        let t = tempfile::tempdir().unwrap();
+        let pipe = blocking_pipe(t.path());
+        // `cat` blocks opening the pipe; a zero limit is over at its first check.
+        let r = run_within("cat", &[&pipe.to_string_lossy()], Duration::ZERO);
         assert!(r.is_err());
     }
 
     #[test]
     fn a_grandchild_holding_the_pipe_does_not_void_the_limit() {
-        // The script's background `sleep` inherits stderr and outlives the
-        // script; neither the timeout path nor the normal one may wait for it.
-        let t0 = Instant::now();
-        let r = run_within("sh", &["-c", "sleep 3 & wait"], Duration::from_millis(200));
+        // The script's background `cat` inherits stderr and outlives the
+        // script; neither the timeout path nor the normal one may wait for it
+        // (they would never return: it blocks until the test lets it go).
+        let t = tempfile::tempdir().unwrap();
+        let pipe = blocking_pipe(t.path());
+        let script = r#"cat "$1" & wait"#;
+        let arg = pipe.to_string_lossy().into_owned();
+        let r = run_within("sh", &["-c", script, "sh", &arg], Duration::ZERO);
         assert!(r.is_err());
-        let r = run_within("sh", &["-c", "sleep 3 &"], RUN_LIMIT);
+        let r = run_within("sh", &["-c", r#"cat "$1" &"#, "sh", &arg], RUN_LIMIT);
         assert!(r.is_ok());
-        assert!(
-            t0.elapsed() < Duration::from_millis(2500),
-            "{:?}",
-            t0.elapsed()
-        );
+        // Both grandchildren were left alone, still waiting; let them end.
+        assert!(reader_waiting(&pipe));
     }
 
     #[test]
