@@ -409,7 +409,7 @@ fn firefox(e: &Entry, root: &Root) -> Vec<BrowserProfile> {
         let fallback = dir
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("Profil {}", idx + 1));
+            .unwrap_or_else(|| crate::messages::profile_n(idx + 1));
         let name = if p.name.is_empty() {
             &fallback
         } else {

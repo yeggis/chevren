@@ -15,6 +15,14 @@ pub fn kind_label(kind: &str) -> &str {
         (_, other) => other,
     }
 }
+/// A browser profile with no name of its own: "Profil 2" / "Profile 2".
+pub fn profile_n(n: usize) -> String {
+    match crate::i18n::lang() {
+        Lang::Tr => format!("Profil {n}"),
+        Lang::En => format!("Profile {n}"),
+    }
+}
+
 pub fn err_app_file(detail: &str) -> String {
     match crate::i18n::lang() {
         Lang::Tr => format!("app.toml okunamadı ({detail}); dosyayı düzelt ya da sil"),
@@ -906,6 +914,16 @@ pub fn info_first_sub(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unnamed_profile_is_numbered_in_the_interface_language() {
+        {
+            let _g = crate::i18n::test_lock(Lang::Tr);
+            assert_eq!(profile_n(2), "Profil 2");
+        }
+        let _g = crate::i18n::test_lock(Lang::En);
+        assert_eq!(profile_n(2), "Profile 2");
+    }
 
     /// Keys whose two texts are the same on purpose (names, symbols, codes).
     const ALLOW_SAME: &[&str] = &["usage_col_model"];
