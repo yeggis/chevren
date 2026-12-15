@@ -88,7 +88,7 @@ pub fn human_size(b: u64) -> String {
         format!("{b} B")
     } else {
         let n = format!("{v:.1}");
-        format!("{} {}", n.strip_suffix(".0").unwrap_or(&n), U[i])
+        crate::i18n::decimal_mark(format!("{} {}", n.strip_suffix(".0").unwrap_or(&n), U[i]))
     }
 }
 
@@ -197,6 +197,18 @@ pub fn execute(l: &Locations, items: &[Item]) -> std::io::Result<(usize, bool)> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn human_size_follows_the_language() {
+        let bytes = 1_572_864_000; // 1.46 GiB -> "1.5"
+        {
+            let _g = crate::i18n::test_lock(crate::i18n::Lang::Tr);
+            assert_eq!(human_size(bytes), "1,5 GB");
+            assert_eq!(human_size(2048), "2 KB");
+        }
+        let _g = crate::i18n::test_lock(crate::i18n::Lang::En);
+        assert_eq!(human_size(bytes), "1.5 GB");
+    }
+
     use super::*;
 
     fn locs(root: &Path) -> Locations {

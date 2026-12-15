@@ -133,6 +133,14 @@ pub fn lang() -> Lang {
     }
 }
 
+/// A number written for display (`"1.5 GB"`): Turkish uses the decimal comma.
+pub fn decimal_mark(s: String) -> String {
+    match lang() {
+        Lang::Tr => s.replace('.', ","),
+        Lang::En => s,
+    }
+}
+
 /// Sets the language in force from the stored choice.
 pub fn set(choice: UiLang) {
     set_lang(resolve(choice, system_locale().as_deref()));

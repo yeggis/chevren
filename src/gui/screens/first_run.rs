@@ -797,9 +797,12 @@ impl FirstRun {
         ui.add_space(24.0);
         self.buttons(ui, t, cands, dl, act);
         ui.add_space(12.0);
-        ui.vertical_centered(|ui| {
-            ui.label(text::help(tx.first_skip_note).color(t.text3));
-        });
+        // While a model downloads, "skip" is not on offer: no note either.
+        if self.pulling.is_none() {
+            ui.vertical_centered(|ui| {
+                ui.label(text::help(tx.first_skip_note).color(t.text3));
+            });
+        }
     }
 
     fn cloud_card(&mut self, ui: &mut egui::Ui, t: &Tokens, min_h: f32, act: &mut Act) -> f32 {
@@ -1038,6 +1041,10 @@ fn hardware_box(ui: &mut egui::Ui, t: &Tokens, title: &str, note: &str, warn: bo
         .inner_margin(Margin::symmetric(20, 16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // Title row 20 px high and no extra gap: title and note sit as
+            // far apart as a card's title and its line (Figma).
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.spacing_mut().interact_size.y = 20.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if warn {
@@ -1053,8 +1060,16 @@ fn hardware_box(ui: &mut egui::Ui, t: &Tokens, title: &str, note: &str, warn: bo
                     fg
                 }));
             });
-            ui.add_space(4.0);
-            ui.label(text::help(note).color(t.text2));
+            // The note starts under the title's text, not under the icon.
+            let indent = if warn { 24 } else { 0 };
+            egui::Frame::new()
+                .inner_margin(Margin {
+                    left: indent,
+                    ..Default::default()
+                })
+                .show(ui, |ui| {
+                    ui.label(text::help(note).color(t.text2));
+                });
         });
 }
 

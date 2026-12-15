@@ -121,11 +121,11 @@ pub fn is_installed_in(dir: &Path, info: &ModelInfo) -> bool {
 
 fn human_size(bytes: u64) -> String {
     let mb = bytes as f64 / 1_000_000.0;
-    if mb >= 1000.0 {
+    crate::i18n::decimal_mark(if mb >= 1000.0 {
         format!("{:.1} GB", mb / 1000.0)
     } else {
         format!("{mb:.0} MB")
-    }
+    })
 }
 
 /// One line per catalog entry: `name`, size, installed status (tab separated).
@@ -576,7 +576,14 @@ mod tests {
         assert!(tiny.contains("78 MB"), "{tiny}");
         assert!(tiny.ends_with(messages::mx().model_installed), "{tiny}");
         let big = out.lines().find(|l| l.starts_with("medium\t")).unwrap();
-        assert!(big.contains("1.5 GB"), "{big}");
+        // Turkish (the test default) writes the decimal comma, English the dot.
+        assert!(big.contains("1,5 GB"), "{big}");
+        {
+            let _g = crate::i18n::test_lock(crate::i18n::Lang::En);
+            let out = format_list(dir.path());
+            let big = out.lines().find(|l| l.starts_with("medium\t")).unwrap();
+            assert!(big.contains("1.5 GB"), "{big}");
+        }
         assert!(big.ends_with(messages::mx().model_not_installed), "{big}");
         let def = out.lines().find(|l| l.starts_with(DEFAULT_MODEL)).unwrap();
         assert!(def.starts_with(&format!("{DEFAULT_MODEL} *")));

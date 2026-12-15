@@ -169,10 +169,7 @@ pub fn size_label(mb: u64) -> String {
     } else {
         format!("{:.0} MB", bytes / 1e6)
     };
-    match lang() {
-        Lang::Tr => s.replace('.', ","),
-        Lang::En => s,
-    }
+    crate::i18n::decimal_mark(s)
 }
 
 /// The one-line note under a model's name.

@@ -894,7 +894,11 @@ pub fn err_mpv_nul() -> &'static str {
 /// "ilk altyazı: 1.2 sn" (time to the first subtitle).
 pub fn info_first_sub(secs: f64) -> String {
     match crate::i18n::lang() {
-        Lang::Tr => format!("{}: {secs:.1} sn", mx().info_first_sub),
+        Lang::Tr => format!(
+            "{}: {} sn",
+            mx().info_first_sub,
+            format!("{secs:.1}").replace('.', ",")
+        ),
         Lang::En => format!("{}: {secs:.1} s", mx().info_first_sub),
     }
 }

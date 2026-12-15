@@ -389,11 +389,11 @@ pub fn format_time(secs: u64) -> String {
 }
 
 fn human_size(b: u64) -> String {
-    if b >= 1_000_000 {
+    crate::i18n::decimal_mark(if b >= 1_000_000 {
         format!("{:.1} MB", b as f64 / 1e6)
     } else {
         format!("{:.1} KB", b as f64 / 1e3)
-    }
+    })
 }
 
 fn truncate(s: &str, max: usize) -> String {
