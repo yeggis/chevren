@@ -13,12 +13,16 @@ use crate::model_quality;
 mod catalog;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(not(any(target_os = "linux", windows)))]
+mod other;
 #[cfg(windows)]
 mod windows;
 
 pub use catalog::{CatalogModel, Source, Verified, catalog};
 #[cfg(target_os = "linux")]
 use linux as platform;
+#[cfg(not(any(target_os = "linux", windows)))]
+use other as platform;
 #[cfg(windows)]
 use windows as platform;
 
@@ -186,6 +190,50 @@ pub fn tiers(
         .collect()
 }
 
+/// Ollama names a model with its tag; no tag means `latest`.
+fn tagged(name: &str) -> String {
+    if name.contains(':') {
+        name.to_string()
+    } else {
+        format!("{name}:latest")
+    }
+}
+
+/// Whether two Ollama model names are the same model (`llama3` is
+/// `llama3:latest`). The one comparison first run and Settings both use.
+pub fn same_model(a: &str, b: &str) -> bool {
+    tagged(a) == tagged(b)
+}
+
+/// The quality table cut down to one language pair, so `tiers` ranks only what
+/// was measured for the pair the user translates.
+pub fn pair_table(from: &str, to: &str) -> model_quality::Table {
+    let full = model_quality::table();
+    let key = format!("{}-{}", from.to_lowercase(), to.to_lowercase());
+    model_quality::Table {
+        schema: full.schema,
+        measured: full.measured.clone(),
+        method: full.method.clone(),
+        pairs: full
+            .pairs
+            .iter()
+            .filter(|(k, _)| **k == key)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    }
+}
+
+/// The local translation models in tiers for this machine and this language
+/// pair. First run and Settings both rank through this, so a model is
+/// recommended only with a measurement for the pair.
+pub fn translation_tiers(
+    hw: &Hardware,
+    from: &str,
+    to: &str,
+) -> Vec<(&'static CatalogModel, Tier)> {
+    tiers(hw, Source::Ollama, &pair_table(from, to))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +252,37 @@ mod tests {
 
     fn tier_of(t: &[(&CatalogModel, Tier)], name: &str) -> Tier {
         t.iter().find(|(m, _)| m.name == name).unwrap().1
+    }
+
+    #[test]
+    fn recommendations_need_a_measurement_for_the_pair() {
+        let h = hw(Some(8192));
+        // en→tr is measured: something is recommended, with a measurement.
+        let en_tr = translation_tiers(&h, "en", "tr");
+        assert!(en_tr.iter().any(|(_, t)| *t == Tier::Recommended));
+        // tr→en has none: nothing is recommended, so no row can read both
+        // "recommended" and "not measured".
+        for (from, to) in [("tr", "en"), ("de", "fr"), ("en", "en")] {
+            let rows = translation_tiers(&h, from, to);
+            assert!(
+                rows.iter().all(|(_, t)| *t != Tier::Recommended),
+                "{from}-{to}"
+            );
+        }
+        for (m, t) in &en_tr {
+            if *t == Tier::Recommended {
+                let q = m.quality_ref.as_deref().unwrap();
+                assert!(model_quality::lookup("openai_compat", q, "en", "tr").is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn ollama_names_match_with_or_without_latest() {
+        assert!(same_model("llama3", "llama3:latest"));
+        assert!(same_model("gemma4:e4b", "gemma4:e4b"));
+        assert!(!same_model("gemma4:e4b", "gemma4:e2b"));
+        assert!(!same_model("llama3", "llama3:8b"));
     }
 
     #[test]
