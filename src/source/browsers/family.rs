@@ -166,27 +166,33 @@ mod tests {
     }
 
     #[test]
-    fn custom_profile_resolves_symlinks_and_rejects_bad_chars() {
+    fn custom_profile_rejects_bad_chars() {
         let base = tempfile::tempdir().unwrap();
         let real = base.path().join("real");
         std::fs::create_dir(&real).unwrap();
         std::fs::write(real.join("cookies.sqlite"), b"").unwrap();
-        #[cfg(unix)]
-        {
-            let link = base.path().join("link");
-            std::os::unix::fs::symlink(&real, &link).unwrap();
-            match custom_profile(&link).unwrap() {
-                YoutubeAuth::Browser { profile, .. } => assert_eq!(
-                    profile.as_deref(),
-                    std::fs::canonicalize(&real).unwrap().to_str()
-                ),
-                other => panic!("{other:?}"),
-            }
-        }
         let comma = base.path().join("a,b");
         std::fs::create_dir(&comma).unwrap();
         std::fs::write(comma.join("cookies.sqlite"), b"").unwrap();
         assert_eq!(custom_profile(&comma), Err(ProfileDirError::BadChars));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_profile_resolves_symlinks() {
+        let base = tempfile::tempdir().unwrap();
+        let real = base.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("cookies.sqlite"), b"").unwrap();
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        match custom_profile(&link).unwrap() {
+            YoutubeAuth::Browser { profile, .. } => assert_eq!(
+                profile.as_deref(),
+                std::fs::canonicalize(&real).unwrap().to_str()
+            ),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

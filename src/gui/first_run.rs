@@ -159,12 +159,17 @@ mod tests {
             back.engines.unwrap()[0].api_keys,
             vec!["SECRETKEY".to_string()]
         );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&p).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_saved_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("app.toml");
+        save_engine(&p, gemini_engine("SECRETKEY").unwrap()).unwrap();
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
