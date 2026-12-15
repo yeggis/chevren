@@ -16,7 +16,7 @@ mod speech;
 mod youtube;
 
 pub use advanced::delete_confirmed;
-pub use speech::HardwareProbe;
+pub use speech::{HardwareProbe, hardware_line, size_label, weak_hardware};
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};

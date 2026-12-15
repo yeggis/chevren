@@ -1259,6 +1259,11 @@ pub(super) fn open_url(url: &str) -> std::io::Result<()> {
     open_with_system(std::ffi::OsStr::new(url))
 }
 
+/// Opens the Google AI Studio key page (a fixed address, no input).
+pub(super) fn open_key_page() -> std::io::Result<()> {
+    open_with_system(std::ffi::OsStr::new("https://aistudio.google.com/apikey"))
+}
+
 /// Shows a folder in the system file manager (never blocks; no shell).
 pub(super) fn open_folder(dir: &Path) -> std::io::Result<()> {
     open_with_system(dir.as_os_str())

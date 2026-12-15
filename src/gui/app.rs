@@ -8,11 +8,12 @@ use std::time::{Duration, Instant};
 
 use eframe::{egui, egui_glow, glow};
 
-use super::first_run::{self, FirstRun, Outcome};
+use super::first_run;
 use super::keymap::{self, Action};
 use super::launcher::{self, Launcher};
 use super::mpv_ffi::MpvLib;
 use super::player_ui::{Cmd, Env, Media, PlayerUi, models_from_config, overlay_ass};
+use super::screens::first_run::{FirstRun, Outcome};
 use super::screens::jobs as jobs_screen;
 use super::screens::library::{self, LibraryAction};
 use super::screens::quota as quota_screen;
@@ -336,7 +337,7 @@ impl GuiApp {
         };
         let first_run =
             (start.is_none() && cfg_error.is_none() && first_run::needs_first_run(&cfg))
-                .then(|| FirstRun::new(&cc.egui_ctx));
+                .then(|| FirstRun::new(&cc.egui_ctx, &cfg.source_lang, &cfg.target_lang));
         let mut launcher = Launcher::new(&cc.egui_ctx, Cache::new(Cache::default_root()));
         let model = model_label(&cfg);
         if let Some(e) = cfg_error {
@@ -969,7 +970,7 @@ impl GuiApp {
                     let Some(fr) = &mut self.first_run else {
                         return;
                     };
-                    match fr.show(ui, &t, &settings_path) {
+                    match fr.show(ui, &t, &settings_path, &self.hardware, &mut self.downloads) {
                         Outcome::Stay => {}
                         Outcome::Skipped => self.first_run = None,
                         Outcome::Saved => {

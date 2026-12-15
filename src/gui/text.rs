@@ -259,6 +259,68 @@ pub fn set_found_n(n: usize) -> String {
     }
 }
 
+/// "Ollama bulundu · 3 model".
+pub fn fr_found_n(n: usize) -> String {
+    match lang() {
+        Lang::Tr => format!("Ollama bulundu · {n} model"),
+        Lang::En => format!("Ollama found · {n} {}", plural(n, "model", "models")),
+    }
+}
+
+/// "Kaydet ve başla · 6,6 GB indir" when a model has to be downloaded.
+pub fn fr_save_download(size: &str) -> String {
+    match lang() {
+        Lang::Tr => format!("Kaydet ve başla · {size} indir"),
+        Lang::En => format!("Save and start · download {size}"),
+    }
+}
+
+/// The tag of a model that is not installed yet.
+pub fn fr_to_download(size: &str) -> String {
+    match lang() {
+        Lang::Tr => format!("iner · {size}"),
+        Lang::En => format!("downloads · {size}"),
+    }
+}
+
+/// Progress line while a model is pulled.
+pub fn fr_pulling(name: &str, percent: u32) -> String {
+    match lang() {
+        Lang::Tr => format!("{name} iniyor · %{percent}"),
+        Lang::En => format!("Downloading {name} · {percent}%"),
+    }
+}
+
+/// The suggestion line under the hardware summary: a local model fits.
+pub fn fr_note_local(name: &str, installed: bool, size: &str) -> String {
+    match (lang(), installed) {
+        (Lang::Tr, true) => format!(
+            "Bu bilgisayarda çeviri {name} ile iyi çalışır; kurulu olduğu için onu seçtim. Gemini'yi sonra Ayarlar'dan ekleyebilirsin."
+        ),
+        (Lang::Tr, false) => format!(
+            "Bu bilgisayarda çeviri {name} ile iyi çalışır. Onu seçtim; “Kaydet ve başla” ile iner ({size}). İstersen Gemini'yi seç."
+        ),
+        (Lang::En, true) => format!(
+            "Translation runs well on this computer with {name}; it is installed, so I picked it. You can add Gemini later in Settings."
+        ),
+        (Lang::En, false) => format!(
+            "Translation runs well on this computer with {name}. I picked it; “Save and start” downloads it ({size}). Pick Gemini if you prefer."
+        ),
+    }
+}
+
+/// A local model would fit, but Ollama is not there.
+pub fn fr_note_no_ollama(name: &str) -> String {
+    match lang() {
+        Lang::Tr => format!(
+            "Bu bilgisayarda çeviri {name} ile iyi çalışır ama Ollama bulunamadı. Şimdilik Gemini ile başla."
+        ),
+        Lang::En => format!(
+            "Translation would run well here with {name}, but Ollama was not found. Start with Gemini for now."
+        ),
+    }
+}
+
 /// Status line of a saved key: only what the request counter knows.
 pub fn set_key_status(used: Option<u32>, exhausted: bool) -> String {
     match (lang(), used, exhausted) {
@@ -657,20 +719,34 @@ texts! {
     delete_body_record: "Videonun kaydı ve küçük resmi silinir. Video YouTube'da kalır.", "The video's record and thumbnail are deleted. The video stays on YouTube.";
     delete_body_some: "Yalnız seçilen çeviriler silinir; video ve küçük resim kalır.", "Only the selected translations are deleted; the video and thumbnail stay.";
     delete_body_all: "Seçilen çeviriler ve küçük resim silinir. Video YouTube'da kalır; istersen yeniden çevrilir.", "The selected translations and the thumbnail are deleted. The video stays on YouTube; you can translate it again.";
-    first_title: "Çeviri için bir yol seç.", "Choose a way to translate.";
-    first_cloud: "Bulut (Gemini)", "Cloud (Gemini)";
-    first_cloud_hint: "Google AI Studio'dan aldığın anahtarı yapıştır.", "Paste the key you got from Google AI Studio.";
     first_key_hint: "Gemini anahtarı", "Gemini key";
+    fr_title: "Çeviri için bir yol seç", "Choose a way to translate";
+    fr_sub: "İkisini de sonra Ayarlar'dan ekleyip değiştirebilirsin.", "You can add and change both later in Settings.";
+    fr_cloud_title: "Bulut · Gemini", "Cloud · Gemini";
+    fr_cloud_help: "Hızlı ve kaliteli. Ücretsiz anahtarla günde yüzlerce istek.", "Fast and good quality. Hundreds of requests a day with a free key.";
+    fr_local_title: "Bu bilgisayarda · Ollama", "On this computer · Ollama";
+    fr_local_help: "İnternetsiz çalışır. İlk satır biraz bekletir.", "Works without internet. The first line takes a moment.";
+    fr_get_key: "Anahtarı Google AI Studio'dan alırsın →", "Get the key from Google AI Studio →";
+    fr_get_key_tip: "Google AI Studio'nun anahtar sayfasını tarayıcıda açar", "Opens the Google AI Studio key page in your browser";
+    fr_model_name: "Model", "Model";
+    fr_tip_model: "Çeviriyi bu modelle yapar", "Translates with this model";
+    fr_tip_model_dl: "Bu modeli seçer; “Kaydet ve başla” indirir", "Chooses this model; “Save and start” downloads it";
+    fr_retry_tip: "Ollama'yı yeniden arar", "Looks for Ollama again";
+    fr_save: "Kaydet ve başla", "Save and start";
+    fr_save_tip: "Seçimi kaydeder ve uygulamayı açar", "Saves the choice and opens the app";
+    fr_save_need_key: "Önce anahtarı dene", "Test the key first";
+    fr_save_need_model: "Önce bir model seç", "Choose a model first";
+    fr_skip_tip: "Çeviri yolu olmadan devam eder; sonra Ayarlar'dan eklersin", "Continues without a translation engine; you add one later in Settings";
+    fr_pull_failed: "Model indirilemedi. Ollama açık mı, internet var mı?", "The model could not be downloaded. Is Ollama running, and are you online?";
+    fr_note_weak: "Bu bilgisayarın ekran kartı zayıf ya da yok; yerel model yavaş çalışır. Gemini ile başlamanı öneririz.", "This computer's graphics card is weak or missing; a local model would be slow. We suggest starting with Gemini.";
+    fr_note_unmeasured: "Bu bilgisayar için ölçülmüş bir yerel model yok. Gemini ile başlamak daha güvenli.", "There is no measured local model for this computer. Starting with Gemini is safer.";
     first_try: "Dene", "Test";
     first_trying: "Deneniyor…", "Testing…";
     first_key_ok: "Anahtar çalışıyor.", "The key works.";
-    first_local: "Bu bilgisayarda (Ollama)", "On this computer (Ollama)";
-    first_local_found: "Ollama bulundu. Bir model seç.", "Ollama found. Choose a model.";
     first_local_none: "Ollama bulunamadı. Açıksa ve model yüklüyse tekrar dene.", "Ollama not found. If it is running and a model is installed, try again.";
     first_local_empty: "Ollama açık ama yüklü model yok.", "Ollama is running but no model is installed.";
     first_local_checking: "Aranıyor…", "Looking…";
     first_retry: "Tekrar dene", "Try again";
-    first_save: "Kaydet", "Save";
     first_skip: "Şimdilik geç", "Skip for now";
     first_skip_note: "Geçersen insan yazımı Türkçe altyazılı videolar yine açılır.", "If you skip, videos with human-written subtitles in your language still open.";
     first_save_failed: "Ayar dosyası yazılamadı.", "The settings file could not be written.";
@@ -1012,6 +1088,7 @@ mod tests {
         "set_yt_path_hint",
         "set_ui_lang_tr",
         "set_ui_lang_en",
+        "fr_model_name",
     ];
 
     #[test]

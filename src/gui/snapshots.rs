@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, HashMap};
 use eframe::egui::{self, Color32, ColorImage};
 use egui_kittest::Harness;
 
+use super::connect::ConnectError;
 use super::launcher::{DeleteAsk, Launcher, ListState};
+use super::screens::first_run::{FirstRun, FirstRunState, Ollama as FrOllama, Way};
 use super::screens::library::{self, Env};
 use super::screens::settings::{
     Downloads, HardwareProbe, Ollama, SettingsCtx, SettingsScreen, SettingsSection,
@@ -59,10 +61,22 @@ enum Mode {
     SettingsAdvancedDelete,
     /// Library over a bright test pattern with the window background at 60 %.
     Alpha60,
+    /// First run on a fake 8 GB machine: the recommended model is installed, key tested.
+    FirstRunDefault,
+    /// First run on a machine without a GPU: Gemini is chosen.
+    FirstRunWeak,
+    /// First run with a key the service refused.
+    FirstRunKeyBad,
+    /// First run where Ollama was not found.
+    FirstRunNoOllama,
+    /// First run where the recommended model has to be downloaded.
+    FirstRunDownload,
+    /// First run, the download of the recommended model failed.
+    FirstRunPullFailed,
 }
 
 /// File-name stem of each snapshot state: `<screen>-<state>`.
-const STATES: [(&str, Mode); 20] = [
+const STATES: [(&str, Mode); 26] = [
     ("library-default", Mode::Default),
     ("library-empty", Mode::Empty),
     ("library-loading", Mode::Loading),
@@ -83,7 +97,54 @@ const STATES: [(&str, Mode); 20] = [
     ("settings-advanced", Mode::SettingsAdvanced),
     ("settings-advanced-delete", Mode::SettingsAdvancedDelete),
     ("library-default-alpha60", Mode::Alpha60),
+    ("first-run-default", Mode::FirstRunDefault),
+    ("first-run-weak", Mode::FirstRunWeak),
+    ("first-run-key-bad", Mode::FirstRunKeyBad),
+    ("first-run-no-ollama", Mode::FirstRunNoOllama),
+    ("first-run-download", Mode::FirstRunDownload),
+    ("first-run-pull-failed", Mode::FirstRunPullFailed),
 ];
+
+/// The first-run page of a state, built without any thread.
+fn first_run_page(mode: Mode) -> Option<FirstRun> {
+    let both = |names: &[&str]| FrOllama::Found(names.iter().map(|s| s.to_string()).collect());
+    Some(match mode {
+        Mode::FirstRunDefault => FirstRun::preset(
+            both(&["qwen3:8b", "gemma4:e4b"]),
+            "AIzaSyExampleKeyk3Fq",
+            Some(Ok(())),
+            Way::Local,
+            Some("gemma4:e4b"),
+            None,
+        ),
+        Mode::FirstRunWeak => {
+            FirstRun::preset(both(&["qwen3:8b"]), "", None, Way::Cloud, None, None)
+        }
+        Mode::FirstRunKeyBad => FirstRun::preset(
+            both(&["gemma4:e4b"]),
+            "AIzaSyNotARealKey",
+            Some(Err(ConnectError::BadKey)),
+            Way::Cloud,
+            None,
+            None,
+        ),
+        Mode::FirstRunNoOllama => {
+            FirstRun::preset(FrOllama::Missing, "", None, Way::Cloud, None, None)
+        }
+        Mode::FirstRunDownload => {
+            FirstRun::preset(both(&[]), "", None, Way::Local, Some("gemma4:e4b"), None)
+        }
+        Mode::FirstRunPullFailed => FirstRun::preset(
+            both(&[]),
+            "",
+            None,
+            Way::Local,
+            Some("gemma4:e4b"),
+            Some(FirstRunState::PullFailed),
+        ),
+        _ => return None,
+    })
+}
 
 /// The Settings category a state shows, `None` for the other screens.
 fn settings_section(mode: Mode) -> Option<SettingsSection> {
@@ -526,7 +587,7 @@ fn fake_youtube() -> (
 /// The machine the Speech states pretend to run on.
 fn fake_hardware(mode: Mode) -> crate::hardware::Hardware {
     use crate::hardware::{Gpu, Hardware, Vendor};
-    if mode == Mode::SettingsSpeechWeak {
+    if matches!(mode, Mode::SettingsSpeechWeak | Mode::FirstRunWeak) {
         return Hardware {
             gpu: None,
             ram_mb: Some(8192),
@@ -631,6 +692,7 @@ fn ui_snapshots() {
                 let scratch = scratch.clone();
                 let mut launcher: Option<Launcher> = None;
                 let mut settings: Option<SettingsScreen> = None;
+                let mut first_run: Option<FirstRun> = first_run_page(mode);
                 let mut downloads = Downloads::default();
                 let mut installed = false;
                 let mut shell_state = ShellState::default();
@@ -698,11 +760,22 @@ fn ui_snapshots() {
                             m if settings_section(m).is_some() => shell::Route::Settings,
                             _ => shell::Route::Library,
                         };
-                        shell::show(&ctx, &tokens, &mut shell_state, 2, quota);
+                        if first_run.is_none() {
+                            shell::show(&ctx, &tokens, &mut shell_state, 2, quota);
+                        }
                         let panel = || {
                             egui::CentralPanel::default().frame(egui::Frame::new().fill(tokens.bg))
                         };
                         match mode {
+                            _ if first_run.is_some() => {
+                                let probe = HardwareProbe::fixed(fake_hardware(mode));
+                                let path = scratch.join("app.toml");
+                                panel().show(&ctx, |ui| {
+                                    if let Some(f) = &mut first_run {
+                                        f.show(ui, &tokens, &path, &probe, &mut downloads);
+                                    }
+                                });
+                            }
                             Mode::Jobs => {
                                 panel().show(&ctx, |ui| {
                                     let env = jobs::Env {
