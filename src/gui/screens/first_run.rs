@@ -120,13 +120,32 @@ pub fn same_model(a: &str, b: &str) -> bool {
     tagged(a) == tagged(b)
 }
 
-/// The catalog's recommended local translation model for this machine; none for
-/// a weak or unknown one, and never an unmeasured model (`tiers` sees to that).
-pub fn recommended_model(hw: &Hardware) -> Option<&'static CatalogModel> {
+/// The quality table cut down to one language pair, so `tiers` ranks only what
+/// was measured for the pair the user translates.
+fn pair_table(from: &str, to: &str) -> model_quality::Table {
+    let full = model_quality::table();
+    let key = format!("{}-{}", from.to_lowercase(), to.to_lowercase());
+    model_quality::Table {
+        schema: full.schema,
+        measured: full.measured.clone(),
+        method: full.method.clone(),
+        pairs: full
+            .pairs
+            .iter()
+            .filter(|(k, _)| **k == key)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    }
+}
+
+/// The catalog's recommended local translation model for this machine and this
+/// language pair; none for a weak or unknown machine, and never a model without
+/// a measurement for the pair.
+pub fn recommended_model(hw: &Hardware, from: &str, to: &str) -> Option<&'static CatalogModel> {
     if weak_hardware(hw) {
         return None;
     }
-    tiers(hw, Source::Ollama, model_quality::table())
+    tiers(hw, Source::Ollama, &pair_table(from, to))
         .into_iter()
         .find(|(_, t)| *t == Tier::Recommended)
         .map(|(m, _)| m)
@@ -141,8 +160,8 @@ pub enum Preselect {
 
 /// Weak or unknown hardware starts on Gemini; a capable one on the recommended
 /// model (the installed spelling of its name when it is installed).
-pub fn preselect(hw: &Hardware, ollama_models: &[String]) -> Preselect {
-    match recommended_model(hw) {
+pub fn preselect(hw: &Hardware, ollama_models: &[String], from: &str, to: &str) -> Preselect {
+    match recommended_model(hw, from, to) {
         None => Preselect::Gemini,
         Some(m) => Preselect::Ollama(
             ollama_models
@@ -174,7 +193,7 @@ pub fn candidates(
     from: &str,
     to: &str,
 ) -> Vec<Candidate> {
-    let rec = hw.and_then(recommended_model);
+    let rec = hw.and_then(|h| recommended_model(h, from, to));
     let measured = |n: &str| quality_label(EngineKind::OpenaiCompat, n, from, to).is_some();
     let mut out: Vec<Candidate> = installed
         .iter()
@@ -223,11 +242,17 @@ pub enum Note {
     NoOllama(String),
 }
 
-pub fn note_for(hw: &Hardware, ollama_found: bool, installed: &[String]) -> Note {
+pub fn note_for(
+    hw: &Hardware,
+    ollama_found: bool,
+    installed: &[String],
+    from: &str,
+    to: &str,
+) -> Note {
     if weak_hardware(hw) {
         return Note::Weak;
     }
-    match recommended_model(hw) {
+    match recommended_model(hw, from, to) {
         None => Note::Unmeasured,
         Some(m) if !ollama_found => Note::NoOllama(m.name.clone()),
         Some(m) => Note::Local {
@@ -356,6 +381,13 @@ impl FirstRun {
         }
     }
 
+    /// The same page while `name` is being downloaded (snapshots).
+    #[cfg(test)]
+    pub(crate) fn pulling(mut self, name: &str) -> Self {
+        self.pulling = Some(name.to_string());
+        self
+    }
+
     /// A page in a given state, without any thread (snapshots and tests).
     #[cfg(test)]
     pub(crate) fn preset(
@@ -413,6 +445,15 @@ impl FirstRun {
         }
     }
 
+    /// The rows of the Ollama card. Without Ollama there is nothing to choose
+    /// (the recommended model could not be pulled either).
+    fn offered(&self, hw: Option<&Hardware>) -> Vec<Candidate> {
+        if matches!(self.ollama, Ollama::Missing) {
+            return Vec::new();
+        }
+        candidates(hw, &self.installed(), &self.from, &self.to)
+    }
+
     /// Once the scan and the probe have both answered, and only if the user has
     /// not chosen yet, the page starts on what suits this computer.
     fn maybe_preselect(&mut self, hw: Option<&Hardware>) {
@@ -425,7 +466,7 @@ impl FirstRun {
         let pre = if matches!(self.ollama, Ollama::Missing) {
             Preselect::Gemini
         } else {
-            preselect(hw, &self.installed())
+            preselect(hw, &self.installed(), &self.from, &self.to)
         };
         match pre {
             Preselect::Gemini => self.way = Way::Cloud,
@@ -501,6 +542,15 @@ impl FirstRun {
         Ok(())
     }
 
+    /// Writes the model a finished download installed, whatever the page shows
+    /// now: what was pulled is what is saved.
+    fn commit_pulled(&mut self, settings_path: &Path, name: &str) -> Result<(), FirstRunState> {
+        let engine = ollama_engine(name).map_err(|_| FirstRunState::SaveFailed)?;
+        save_engine(settings_path, engine).map_err(|_| FirstRunState::SaveFailed)?;
+        self.key.clear();
+        Ok(())
+    }
+
     /// The click on "Kaydet ve başla".
     fn start(
         &mut self,
@@ -517,7 +567,12 @@ impl FirstRun {
             // The user's click is what starts the download.
             let name = c.name.clone();
             dl.start_pull(ctx, OLLAMA_ROOT, &name);
-            self.pulling = Some(name);
+            // Only a download that really started locks the page.
+            if dl.pulling().is_some() {
+                self.pulling = Some(name);
+            } else {
+                self.problem = Some(FirstRunState::PullFailed);
+            }
             return Outcome::Stay;
         }
         match self.commit(settings_path, cands) {
@@ -532,8 +587,8 @@ impl FirstRun {
     /// Follows the download this page started; saves when it is done.
     fn follow_pull(
         &mut self,
+        ctx: &egui::Context,
         settings_path: &Path,
-        cands: &[Candidate],
         dl: &mut Downloads,
     ) -> Option<Outcome> {
         let name = self.pulling.clone()?;
@@ -553,15 +608,15 @@ impl FirstRun {
             }
             PullStep::Done => {
                 self.pulling = None;
-                // Installed now: the name is the one the page offered.
-                let mut now = cands.to_vec();
-                if let Some(c) = now.iter_mut().find(|c| same_model(&c.name, &name)) {
-                    c.installed = true;
-                }
-                match self.commit(settings_path, &now) {
+                match self.commit_pulled(settings_path, &name) {
                     Ok(()) => Some(Outcome::Saved),
                     Err(p) => {
+                        // The model is there now: look at Ollama's list again.
                         self.problem = Some(p);
+                        self.model = Some(name);
+                        self.way = Way::Local;
+                        self.ollama =
+                            Ollama::Checking(spawn(ctx, connect::ollama_models(OLLAMA_ROOT)));
                         None
                     }
                 }
@@ -581,8 +636,8 @@ impl FirstRun {
         self.poll();
         let hw = probe.get();
         self.maybe_preselect(hw.as_ref());
-        let cands = candidates(hw.as_ref(), &self.installed(), &self.from, &self.to);
-        if let Some(o) = self.follow_pull(settings_path, &cands, dl) {
+        let cands = self.offered(hw.as_ref());
+        if let Some(o) = self.follow_pull(&ctx, settings_path, dl) {
             return o;
         }
         let mut act = Act::default();
@@ -627,6 +682,19 @@ impl FirstRun {
         cands: &[Candidate],
         dl: &mut Downloads,
     ) -> Outcome {
+        if self.pulling.is_some() {
+            // The page is locked while a model downloads: only stopping it, or
+            // leaving, does anything.
+            if act.cancel_pull {
+                dl.cancel_pull();
+            }
+            if act.skip {
+                dl.cancel_pull();
+                self.pulling = None;
+                return Outcome::Skipped;
+            }
+            return Outcome::Stay;
+        }
         if act.edited_key {
             self.test = KeyTest::Idle;
             self.problem = None;
@@ -700,8 +768,11 @@ impl FirstRun {
                 hw,
                 matches!(self.ollama, Ollama::Found(_)),
                 &self.installed(),
+                &self.from,
+                &self.to,
             );
-            hardware_box(ui, t, &hardware_line(hw), &note_text(&note));
+            let warn = matches!(note, Note::Weak);
+            hardware_box(ui, t, &hardware_line(hw), &note_text(&note), warn);
             ui.add_space(16.0);
         }
         let min_h = if two { self.card_h } else { 0.0 };
@@ -733,13 +804,14 @@ impl FirstRun {
 
     fn cloud_card(&mut self, ui: &mut egui::Ui, t: &Tokens, min_h: f32, act: &mut Act) -> f32 {
         let tx = text::tx();
+        let locked = self.pulling.is_some();
         let selected = self.way == Way::Cloud;
         let state = self.card_state(Way::Cloud, &[]);
         let running = matches!(self.test, KeyTest::Running(_));
         let typed = !self.key.trim().is_empty();
         let key_good = self.key_ok();
         let key = &mut self.key;
-        card(ui, t, selected, min_h, |ui| {
+        card(ui, t, selected, !locked, min_h, |ui| {
             if card_head(ui, t, ph::CLOUD, true, tx.fr_cloud_title, tx.fr_cloud_help).clicked() {
                 act.pick_cloud = true;
             }
@@ -806,6 +878,7 @@ impl FirstRun {
         act: &mut Act,
     ) -> f32 {
         let tx = text::tx();
+        let locked = self.pulling.is_some();
         let selected = self.way == Way::Local;
         let state = self.card_state(Way::Local, cands);
         let chosen = self.model.clone();
@@ -815,7 +888,7 @@ impl FirstRun {
         };
         let checking = matches!(self.ollama, Ollama::Checking(_));
         let missing = matches!(self.ollama, Ollama::Missing);
-        card(ui, t, selected, min_h, |ui| {
+        card(ui, t, selected, !locked, min_h, |ui| {
             if card_head(ui, t, ph::CPU, false, tx.fr_local_title, tx.fr_local_help).clicked() {
                 act.pick_local = true;
             }
@@ -829,7 +902,7 @@ impl FirstRun {
             }
             for c in cands {
                 let on = chosen.as_deref().is_some_and(|m| same_model(m, &c.name));
-                if model_row(ui, t, c, on && selected) {
+                if model_row(ui, t, c, on && selected, !locked) {
                     act.pick_model = Some(c.name.clone());
                 }
                 ui.add_space(8.0);
@@ -859,12 +932,18 @@ impl FirstRun {
         let w = ui.available_width();
         if let Some(name) = &self.pulling {
             let frac = dl.pulling().map_or(0.0, |(_, f)| f);
+            let total_mb = cands
+                .iter()
+                .find(|c| same_model(&c.name, name))
+                .map_or(0, |c| c.size_mb);
+            let line = text::fr_pulling(
+                name,
+                (frac * 100.0).round() as u32,
+                &size_label((total_mb as f32 * frac) as u64),
+                &size_label(total_mb),
+            );
             ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(text::fr_pulling(name, (frac * 100.0).round() as u32))
-                        .font(medium(14.0))
-                        .color(t.text),
-                );
+                ui.label(RichText::new(line).font(medium(14.0)).color(t.text));
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
                     vec2(w.min(360.0), 8.0),
@@ -944,16 +1023,36 @@ struct Act {
 // Drawing helpers
 // ---------------------------------------------------------------------------
 
-/// The accent box: what this computer has and what is suggested.
-fn hardware_box(ui: &mut egui::Ui, t: &Tokens, title: &str, note: &str) {
+/// The box under the title: what this computer has and what is suggested. A
+/// weak machine gets the warning colours and a warning icon.
+fn hardware_box(ui: &mut egui::Ui, t: &Tokens, title: &str, note: &str, warn: bool) {
+    let (fill, edge, fg) = if warn {
+        (t.danger_c, mix(t.danger_c, t.danger, 0.55), t.danger)
+    } else {
+        (t.accent_c, mix(t.accent_c, t.accent, 0.55), t.text)
+    };
     egui::Frame::new()
-        .fill(t.accent_c)
-        .stroke(Stroke::new(1.0_f32, mix(t.accent_c, t.accent, 0.55)))
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, edge))
         .corner_radius(16)
         .inner_margin(Margin::symmetric(20, 16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).font(medium(14.0)).color(t.text));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if warn {
+                    ui.label(
+                        RichText::new(ph::WARNING)
+                            .font(icon_font(16.0))
+                            .color(t.danger),
+                    );
+                }
+                ui.label(RichText::new(title).font(medium(14.0)).color(if warn {
+                    t.text
+                } else {
+                    fg
+                }));
+            });
             ui.add_space(4.0);
             ui.label(text::help(note).color(t.text2));
         });
@@ -965,6 +1064,7 @@ fn card(
     ui: &mut egui::Ui,
     t: &Tokens,
     selected: bool,
+    enabled: bool,
     min_h: f32,
     body: impl FnOnce(&mut egui::Ui),
 ) -> f32 {
@@ -981,7 +1081,7 @@ fn card(
             ui.set_width(ui.available_width());
             ui.set_min_height(min_h);
             let top = ui.cursor().top();
-            body(ui);
+            ui.add_enabled_ui(enabled, body);
             used = ui.cursor().top() - top;
         });
     used
@@ -1047,12 +1147,11 @@ fn state_line(ui: &mut egui::Ui, t: &Tokens, state: FirstRunState) {
     }
 }
 
-/// One model: radio, name, and tags at the right. `true` when clicked.
-fn model_row(ui: &mut egui::Ui, t: &Tokens, c: &Candidate, selected: bool) -> bool {
+/// One model: radio, name, and tags. The name gets its width first; the tags
+/// take what is left at the right, or go to a second line when they do not fit.
+/// `true` when clicked.
+fn model_row(ui: &mut egui::Ui, t: &Tokens, c: &Candidate, selected: bool, enabled: bool) -> bool {
     let tx = text::tx();
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-    let fill = if selected { t.accent_c } else { t.raised };
-    ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
     let mut tags: Vec<(TagKind, String)> = Vec::new();
     if c.recommended {
         tags.push((TagKind::Accent, tx.hw_tier_recommended.to_string()));
@@ -1066,17 +1165,75 @@ fn model_row(ui: &mut egui::Ui, t: &Tokens, c: &Candidate, selected: bool) -> bo
     if !c.measured {
         tags.push((TagKind::Neutral, tx.set_unmeasured.to_string()));
     }
-    let mut right = ui.new_child(
-        UiBuilder::new()
-            .max_rect(Rect::from_min_max(
-                pos2(rect.left() + 44.0, rect.top()),
-                pos2(rect.right() - 12.0, rect.bottom()),
-            ))
-            .layout(Layout::right_to_left(Align::Center)),
+    let width_of = |ui: &egui::Ui, s: &str, f: egui::FontId| {
+        ui.fonts(|fo| fo.layout_no_wrap(s.to_string(), f, t.text).size().x)
+    };
+    let name_w = width_of(ui, &c.name, medium(14.0));
+    let tags_w: f32 = tags
+        .iter()
+        .map(|(_, l)| width_of(ui, l, medium(13.0)) + 20.0 + 6.0)
+        .sum();
+    let w = ui.available_width();
+    let left = 44.0;
+    let one_line = left + name_w + 12.0 + tags_w + 12.0 <= w;
+    let h = if one_line || tags.is_empty() {
+        ROW_H
+    } else {
+        ROW_H + 30.0
+    };
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(w, h),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
     );
-    right.spacing_mut().item_spacing.x = 6.0;
-    for (kind, label) in tags.iter().rev() {
-        tag_chip(&mut right, t, *kind, label);
+    // Lighter than the chips on it, so a neutral chip shows on a plain row.
+    let fill = if selected {
+        t.accent_c
+    } else {
+        mix(t.surface, t.raised, 0.5)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+    let name_y = if one_line || tags.is_empty() {
+        rect.center().y
+    } else {
+        rect.top() + ROW_H / 2.0
+    };
+    ui.painter().text(
+        pos2(rect.left() + left, name_y),
+        Align2::LEFT_CENTER,
+        &c.name,
+        medium(14.0),
+        t.text,
+    );
+    let tag_rect = if one_line {
+        Rect::from_min_max(
+            pos2(rect.left() + left, rect.top()),
+            pos2(rect.right() - 12.0, rect.bottom()),
+        )
+    } else {
+        Rect::from_min_max(
+            pos2(rect.left() + left, rect.top() + ROW_H - 6.0),
+            pos2(rect.right() - 12.0, rect.bottom() - 6.0),
+        )
+    };
+    let layout = if one_line {
+        Layout::right_to_left(Align::Center)
+    } else {
+        Layout::left_to_right(Align::Center)
+    };
+    let mut tag_ui = ui.new_child(UiBuilder::new().max_rect(tag_rect).layout(layout));
+    tag_ui.spacing_mut().item_spacing.x = 6.0;
+    if one_line {
+        for (kind, label) in tags.iter().rev() {
+            tag_chip(&mut tag_ui, t, *kind, label);
+        }
+    } else {
+        for (kind, label) in &tags {
+            tag_chip(&mut tag_ui, t, *kind, label);
+        }
     }
     let name_tip = if c.installed {
         tip(tx.fr_model_name, tx.fr_tip_model)
@@ -1084,19 +1241,14 @@ fn model_row(ui: &mut egui::Ui, t: &Tokens, c: &Candidate, selected: bool) -> bo
         tip(tx.fr_model_name, tx.fr_tip_model_dl)
     };
     let mut radio_ui = ui.new_child(UiBuilder::new().max_rect(Rect::from_center_size(
-        pos2(rect.left() + 24.0, rect.center().y),
+        pos2(rect.left() + 24.0, name_y),
         vec2(20.0, 20.0),
     )));
-    let r = radio(&mut radio_ui, t, selected, true, name_tip);
-    ui.painter().text(
-        pos2(rect.left() + 44.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        &c.name,
-        medium(14.0),
-        t.text,
-    );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+    let r = radio(&mut radio_ui, t, selected, enabled, name_tip);
+    (enabled
+        && resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked())
         || r.clicked()
 }
 
@@ -1123,27 +1275,35 @@ mod tests {
 
     #[test]
     fn preselect_weak_goes_gemini() {
-        assert_eq!(preselect(&Hardware::default(), &[]), Preselect::Gemini);
         assert_eq!(
-            preselect(&hw(None), &names(&["gemma4:e4b"])),
+            preselect(&Hardware::default(), &[], "en", "tr"),
+            Preselect::Gemini
+        );
+        assert_eq!(
+            preselect(&hw(None), &names(&["gemma4:e4b"]), "en", "tr"),
             Preselect::Gemini
         );
         // Under 4 GB even an installed model is not a good start.
         assert_eq!(
-            preselect(&hw(Some(2048)), &names(&["gemma4:e4b"])),
+            preselect(&hw(Some(2048)), &names(&["gemma4:e4b"]), "en", "tr"),
             Preselect::Gemini
         );
     }
 
     #[test]
     fn preselect_8gb_picks_recommended_installed() {
-        let p = preselect(&hw(Some(8192)), &names(&["qwen3:8b", "gemma4:e4b"]));
+        let p = preselect(
+            &hw(Some(8192)),
+            &names(&["qwen3:8b", "gemma4:e4b"]),
+            "en",
+            "tr",
+        );
         assert_eq!(p, Preselect::Ollama("gemma4:e4b".into()));
         // Not installed yet: still the catalog's name (the click downloads it).
-        let p = preselect(&hw(Some(8192)), &names(&["qwen3:8b"]));
+        let p = preselect(&hw(Some(8192)), &names(&["qwen3:8b"]), "en", "tr");
         assert_eq!(p, Preselect::Ollama("gemma4:e4b".into()));
         // The installed spelling wins.
-        let p = preselect(&hw(Some(8192)), &names(&["gemma4:e4b"]));
+        let p = preselect(&hw(Some(8192)), &names(&["gemma4:e4b"]), "en", "tr");
         assert_eq!(p, Preselect::Ollama("gemma4:e4b".into()));
     }
 
@@ -1237,10 +1397,13 @@ mod tests {
 
     #[test]
     fn the_note_follows_the_hardware() {
-        assert_eq!(note_for(&Hardware::default(), true, &[]), Note::Weak);
-        assert_eq!(note_for(&hw(Some(2048)), true, &[]), Note::Weak);
         assert_eq!(
-            note_for(&hw(Some(8192)), true, &names(&["gemma4:e4b"])),
+            note_for(&Hardware::default(), true, &[], "en", "tr"),
+            Note::Weak
+        );
+        assert_eq!(note_for(&hw(Some(2048)), true, &[], "en", "tr"), Note::Weak);
+        assert_eq!(
+            note_for(&hw(Some(8192)), true, &names(&["gemma4:e4b"]), "en", "tr"),
             Note::Local {
                 name: "gemma4:e4b".into(),
                 installed: true,
@@ -1248,20 +1411,20 @@ mod tests {
             }
         );
         assert!(matches!(
-            note_for(&hw(Some(8192)), true, &[]),
+            note_for(&hw(Some(8192)), true, &[], "en", "tr"),
             Note::Local {
                 installed: false,
                 ..
             }
         ));
         assert_eq!(
-            note_for(&hw(Some(8192)), false, &[]),
+            note_for(&hw(Some(8192)), false, &[], "en", "tr"),
             Note::NoOllama("gemma4:e4b".into())
         );
         let _g = test_lock(Lang::Tr);
         assert!(note_text(&Note::Weak).contains("Gemini"));
         assert!(
-            note_text(&note_for(&hw(Some(8192)), true, &[])).contains("6,6 GB"),
+            note_text(&note_for(&hw(Some(8192)), true, &[], "en", "tr")).contains("6,6 GB"),
             "the note names the download size"
         );
     }
@@ -1379,6 +1542,73 @@ mod tests {
         let c = candidates(None, &names(&["gemma4:e4b"]), "en", "tr");
         assert_eq!(f.card_state(Way::Local, &c), FirstRunState::PullFailed);
         assert_eq!(f.card_state(Way::Cloud, &c), FirstRunState::Ready);
+    }
+
+    #[test]
+    fn nothing_is_recommended_for_a_pair_without_measurements() {
+        // The table has en-tr only: a tr -> en user gets no recommendation and
+        // no preselected local model, whatever the hardware.
+        let h = hw(Some(8192));
+        assert!(recommended_model(&h, "en", "tr").is_some());
+        assert!(recommended_model(&h, "tr", "en").is_none());
+        assert_eq!(
+            preselect(&h, &names(&["gemma4:e4b"]), "tr", "en"),
+            Preselect::Gemini
+        );
+        let c = candidates(Some(&h), &names(&["gemma4:e4b"]), "tr", "en");
+        assert!(c.iter().all(|c| !c.recommended && !c.measured));
+        assert_eq!(note_for(&h, true, &[], "tr", "en"), Note::Unmeasured);
+    }
+
+    #[test]
+    fn without_ollama_no_model_row_is_offered() {
+        let f = FirstRun::with(Ollama::Missing, "en", "tr");
+        assert!(f.offered(Some(&hw(Some(8192)))).is_empty());
+        let f = FirstRun::with(Ollama::Found(vec![]), "en", "tr");
+        assert_eq!(f.offered(Some(&hw(Some(8192)))).len(), 1);
+    }
+
+    #[test]
+    fn what_was_pulled_is_what_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("app.toml");
+        // The page was switched to Gemini and another model during the pull.
+        let mut f = page(Way::Cloud, Some("qwen3:8b"), Some(Ok(())));
+        f.commit_pulled(&p, "gemma4:e4b").unwrap();
+        let s = crate::app_settings::AppSettings::load(&p).unwrap();
+        let e = &s.engines.unwrap()[0];
+        assert_eq!(e.models, vec!["gemma4:e4b".to_string()]);
+        assert!(e.api_keys.is_empty());
+    }
+
+    #[test]
+    fn a_locked_page_ignores_choices_but_can_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("app.toml");
+        let ctx = egui::Context::default();
+        let mut dl = Downloads::default();
+        let f = page(Way::Local, Some("gemma4:e4b"), None);
+        let mut f = f.pulling("gemma4:e4b");
+        let c = candidates(Some(&hw(Some(8192))), &names(&["gemma4:e4b"]), "en", "tr");
+        let act = Act {
+            pick_cloud: true,
+            pick_model: Some("qwen3:8b".into()),
+            save: true,
+            ..Act::default()
+        };
+        assert!(matches!(f.apply(act, &ctx, &p, &c, &mut dl), Outcome::Stay));
+        assert_eq!(f.way, Way::Local);
+        assert_eq!(f.model.as_deref(), Some("gemma4:e4b"));
+        assert!(!p.exists());
+        let act = Act {
+            skip: true,
+            ..Act::default()
+        };
+        assert!(matches!(
+            f.apply(act, &ctx, &p, &c, &mut dl),
+            Outcome::Skipped
+        ));
+        assert!(f.pulling.is_none());
     }
 
     /// A first start with nothing configured, in empty directories.

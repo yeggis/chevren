@@ -581,7 +581,10 @@ impl GuiApp {
                     .unwrap_or_else(|| r.url.trim_start_matches("https://").to_string());
                 self.ui.incoming(r.url, r.start_secs, label, same);
             } else {
-                self.first_run = None;
+                if self.first_run.take().is_some() {
+                    // A download the first-run page started stops with it.
+                    self.downloads.cancel_pull();
+                }
                 self.settings = None;
                 self.send_open(open_command(r, &self.default_langs));
             }

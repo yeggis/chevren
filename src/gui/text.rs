@@ -284,10 +284,10 @@ pub fn fr_to_download(size: &str) -> String {
 }
 
 /// Progress line while a model is pulled.
-pub fn fr_pulling(name: &str, percent: u32) -> String {
+pub fn fr_pulling(name: &str, percent: u32, done: &str, total: &str) -> String {
     match lang() {
-        Lang::Tr => format!("{name} iniyor · %{percent}"),
-        Lang::En => format!("Downloading {name} · {percent}%"),
+        Lang::Tr => format!("{name} iniyor · %{percent} · {done} / {total}"),
+        Lang::En => format!("Downloading {name} · {percent}% · {done} / {total}"),
     }
 }
 
@@ -295,16 +295,16 @@ pub fn fr_pulling(name: &str, percent: u32) -> String {
 pub fn fr_note_local(name: &str, installed: bool, size: &str) -> String {
     match (lang(), installed) {
         (Lang::Tr, true) => format!(
-            "Bu bilgisayarda çeviri {name} ile iyi çalışır; kurulu olduğu için onu seçtim. Gemini'yi sonra Ayarlar'dan ekleyebilirsin."
+            "Bu bilgisayarda çeviri {name} ile iyi çalışır ve kurulu. Gemini'yi sonra Ayarlar'dan ekleyebilirsin."
         ),
         (Lang::Tr, false) => format!(
-            "Bu bilgisayarda çeviri {name} ile iyi çalışır. Onu seçtim; “Kaydet ve başla” ile iner ({size}). İstersen Gemini'yi seç."
+            "Bu bilgisayarda çeviri {name} ile iyi çalışır. Onu seçersen “Kaydet ve başla” ile iner ({size}); Gemini de seçilebilir."
         ),
         (Lang::En, true) => format!(
-            "Translation runs well on this computer with {name}; it is installed, so I picked it. You can add Gemini later in Settings."
+            "Translation runs well on this computer with {name}, and it is installed. You can add Gemini later in Settings."
         ),
         (Lang::En, false) => format!(
-            "Translation runs well on this computer with {name}. I picked it; “Save and start” downloads it ({size}). Pick Gemini if you prefer."
+            "Translation runs well on this computer with {name}. If you choose it, “Save and start” downloads it ({size}); Gemini is also an option."
         ),
     }
 }
@@ -723,7 +723,7 @@ texts! {
     fr_title: "Çeviri için bir yol seç", "Choose a way to translate";
     fr_sub: "İkisini de sonra Ayarlar'dan ekleyip değiştirebilirsin.", "You can add and change both later in Settings.";
     fr_cloud_title: "Bulut · Gemini", "Cloud · Gemini";
-    fr_cloud_help: "Hızlı ve kaliteli. Ücretsiz anahtarla günde yüzlerce istek.", "Fast and good quality. Hundreds of requests a day with a free key.";
+    fr_cloud_help: "Hızlı ve kaliteli. Ücretsiz bir anahtarla başlayabilirsin.", "Fast and good quality. You can start with a free key.";
     fr_local_title: "Bu bilgisayarda · Ollama", "On this computer · Ollama";
     fr_local_help: "İnternetsiz çalışır. İlk satır biraz bekletir.", "Works without internet. The first line takes a moment.";
     fr_get_key: "Anahtarı Google AI Studio'dan alırsın →", "Get the key from Google AI Studio →";

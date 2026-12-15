@@ -73,10 +73,12 @@ enum Mode {
     FirstRunDownload,
     /// First run, the download of the recommended model failed.
     FirstRunPullFailed,
+    /// First run while the recommended model downloads (42 %).
+    FirstRunPulling,
 }
 
 /// File-name stem of each snapshot state: `<screen>-<state>`.
-const STATES: [(&str, Mode); 26] = [
+const STATES: [(&str, Mode); 27] = [
     ("library-default", Mode::Default),
     ("library-empty", Mode::Empty),
     ("library-loading", Mode::Loading),
@@ -103,6 +105,7 @@ const STATES: [(&str, Mode); 26] = [
     ("first-run-no-ollama", Mode::FirstRunNoOllama),
     ("first-run-download", Mode::FirstRunDownload),
     ("first-run-pull-failed", Mode::FirstRunPullFailed),
+    ("first-run-pulling", Mode::FirstRunPulling),
 ];
 
 /// The first-run page of a state, built without any thread.
@@ -142,6 +145,10 @@ fn first_run_page(mode: Mode) -> Option<FirstRun> {
             Some("gemma4:e4b"),
             Some(FirstRunState::PullFailed),
         ),
+        Mode::FirstRunPulling => {
+            FirstRun::preset(both(&[]), "", None, Way::Local, Some("gemma4:e4b"), None)
+                .pulling("gemma4:e4b")
+        }
         _ => return None,
     })
 }
@@ -673,8 +680,16 @@ fn ui_snapshots() {
     for (lang, suffix) in [(crate::i18n::Lang::Tr, ""), (crate::i18n::Lang::En, "-en")] {
         crate::i18n::set_lang(lang);
         for (stem, mode) in STATES {
-            for (w, h) in WIDTHS {
-                let name = format!("{stem}-{w}{suffix}.png");
+            // The two states with lower content also get a tall narrow window.
+            let tall = matches!(mode, Mode::FirstRunPullFailed | Mode::FirstRunPulling);
+            let sizes = WIDTHS.iter().copied().chain(tall.then_some((700, 1500)));
+            for (w, h) in sizes {
+                let tag = if h == 1500 {
+                    "700tall".to_string()
+                } else {
+                    w.to_string()
+                };
+                let name = format!("{stem}-{tag}{suffix}.png");
                 let tokens = if mode == Mode::Alpha60 {
                     theme::Tokens::dark().with_bg_alpha(0.6)
                 } else {
@@ -693,7 +708,11 @@ fn ui_snapshots() {
                 let mut launcher: Option<Launcher> = None;
                 let mut settings: Option<SettingsScreen> = None;
                 let mut first_run: Option<FirstRun> = first_run_page(mode);
-                let mut downloads = Downloads::default();
+                let mut downloads = if mode == Mode::FirstRunPulling {
+                    Downloads::preset_pull("gemma4:e4b", 420)
+                } else {
+                    Downloads::default()
+                };
                 let mut installed = false;
                 let mut shell_state = ShellState::default();
                 let mut harness = Harness::builder()

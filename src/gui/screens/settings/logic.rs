@@ -323,6 +323,22 @@ struct Download {
 }
 
 impl Downloads {
+    /// A pull that is `permille`/1000 done, without any thread (snapshots).
+    #[cfg(test)]
+    pub(crate) fn preset_pull(name: &str, permille: u32) -> Downloads {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        Downloads {
+            pull: Some(Pull {
+                name: name.to_string(),
+                rx,
+                cancel: None,
+                cancelled: false,
+                permille: Arc::new(AtomicU32::new(permille)),
+            }),
+            ..Default::default()
+        }
+    }
+
     pub fn active(&self) -> Option<&'static str> {
         self.cur.as_ref().map(|d| d.name)
     }
@@ -655,6 +671,10 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut d, tx) = fake_pull("gemma4:e2b");
         assert_eq!(d.pulling(), Some(("gemma4:e2b", 0.25)));
+        assert_eq!(
+            Downloads::preset_pull("gemma4:e2b", 420).pulling(),
+            Some(("gemma4:e2b", 0.42))
+        );
         d.poll(&ctx);
         assert!(d.pulling().is_some());
         tx.send(Ok(())).unwrap();
